@@ -109,7 +109,7 @@ class JSONStream:
         while True:
             try:
                 value, end = DECODER.raw_decode(self.buf, self.pos)
-                complete = ((end < len(self.buf) and self.buf[end] in " \t\r\n,]}") or
+                complete = ((end < len(self.buf) and self.buf[end] in " \t\r\n,:]}") or
                             (end == len(self.buf) and self.eof))
                 if complete:
                     if end - self.pos > limit:
