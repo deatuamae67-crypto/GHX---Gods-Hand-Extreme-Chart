@@ -4,6 +4,7 @@ import tempfile
 import unittest
 
 import ghx
+import validate_ghx
 
 
 class GHXTests(unittest.TestCase):
@@ -25,6 +26,7 @@ class GHXTests(unittest.TestCase):
             with self.subTest(profile=profile):
                 self.assertEqual(ghx.pack(self.src, self.dst, profile, block_size=45), 4)
                 self.assertEqual(ghx.verify(self.dst, self.src), 4)
+                self.assertEqual(validate_ghx.validate(self.dst)["actual_notes"], 4)
                 with ghx.Reader(self.dst) as r:
                     notes = list(r.records())
                     self.assertGreater(len(r.offsets), 1)
@@ -81,6 +83,8 @@ class GHXTests(unittest.TestCase):
                              ghx.FOOTER.pack(b"GHXE", offset, len(encoded), ghx.digest(encoded)))
         with self.assertRaises(ghx.GHXError):
             ghx.verify(self.dst)
+        with self.assertRaises(ValueError):
+            validate_ghx.validate(self.dst)
 
     def test_limit_and_source_mismatch(self):
         self.source('{"song":{"notes":[{"sectionNotes":[[1,2,0],[2,3,0]]}]}}')
