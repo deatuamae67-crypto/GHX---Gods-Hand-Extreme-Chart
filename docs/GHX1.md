@@ -27,4 +27,4 @@ Reference implementation caps raw/stored blocks at 8 MiB each, individual note p
 
 ## Validation
 
-Full validation checks framing, manifest hash, every block hash, record count, section membership and ordering, and exact end-of-stream. For equivalence to a source, independently enumerate the source notes and compare the normalized JSON metadata and each ordered record. Identical notes are not coalesced. The initial validator shares the reference decoder; a separately implemented validator remains a milestone.
+Full validation checks framing, manifest hash, every block hash, record count, section membership and ordering, and exact end-of-stream. For equivalence to a source, independently enumerate the source notes and compare the normalized JSON metadata and each ordered record. Identical notes are not coalesced. The reference verify command checks source equivalence. The separately implemented validate_ghx.py checks structure and independently enumerates every decoded record; it does not verify equivalence to a source file.
