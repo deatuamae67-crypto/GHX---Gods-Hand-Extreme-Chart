@@ -1,0 +1,504 @@
+"""GHX1 reference codec. Explicit, ordered, unit-valued note records."""
+import argparse
+import bz2
+from decimal import Decimal
+import hashlib
+import json
+import lzma
+import os
+from pathlib import Path
+import struct
+import tempfile
+import zlib
+from contextlib import contextmanager
+
+HEADER = struct.Struct("<4sI")
+BLOCK = struct.Struct("<4sB3sIII32s")
+FOOTER = struct.Struct("<4sQQ32s")
+RECORD = struct.Struct("<II")
+MAX_BLOCK = 8 << 20
+MAX_NOTE = 1 << 20
+MAX_META = 64 << 20
+DEFAULT_LIMIT = 10_000_000
+
+
+class GHXError(ValueError):
+    pass
+
+
+def fail(message):
+    raise GHXError(message)
+
+
+def digest(data):
+    return hashlib.sha256(data).digest()
+
+
+def unique(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            fail("duplicate JSON key: " + key)
+        result[key] = value
+    return result
+
+
+DECODER = json.JSONDecoder(parse_float=Decimal, object_pairs_hook=unique,
+                           parse_constant=lambda x: fail("non-finite JSON number"))
+
+
+def encode_json(value):
+    """JSON with exact decimal values; deliberately not byte-identical JSON."""
+    if isinstance(value, Decimal):
+        if not value.is_finite():
+            fail("non-finite decimal")
+        return str(value)
+    if isinstance(value, list):
+        return "[" + ",".join(map(encode_json, value)) + "]"
+    if isinstance(value, dict):
+        return "{" + ",".join(encode_json(k) + ":" + encode_json(v)
+                              for k, v in value.items()) + "}"
+    return json.dumps(value, ensure_ascii=True, allow_nan=False, separators=(",", ":"))
+
+
+def decode_json(data):
+    return DECODER.decode(data.decode("utf-8"))
+
+
+def validate_note(note):
+    number = lambda x: type(x) in (int, Decimal)
+    if (not isinstance(note, list) or len(note) < 3 or
+            not number(note[0]) or type(note[1]) is not int or
+            not number(note[2])):
+        fail("invalid Psych note: expected [time, lane, sustain, ...]")
+
+
+class JSONStream:
+    """Bounded incremental JSON reader. Only individual values are materialized."""
+    def __init__(self, source):
+        self.source = source
+        self.buf = ""
+        self.pos = 0
+        self.eof = False
+
+    def fill(self):
+        self.buf = self.buf[self.pos:]
+        self.pos = 0
+        chunk = self.source.read(65536)
+        self.buf += chunk
+        self.eof = not chunk
+
+    def peek(self):
+        while True:
+            while self.pos < len(self.buf) and self.buf[self.pos] in " \t\r\n":
+                self.pos += 1
+            if self.pos < len(self.buf):
+                return self.buf[self.pos]
+            if self.eof:
+                return ""
+            self.fill()
+
+    def expect(self, char):
+        if self.peek() != char:
+            fail("expected JSON token " + char)
+        self.pos += 1
+
+    def value(self, limit=MAX_META):
+        if not self.peek():
+            fail("unexpected end of JSON")
+        while True:
+            try:
+                value, end = DECODER.raw_decode(self.buf, self.pos)
+                complete = ((end < len(self.buf) and self.buf[end] in " \t\r\n,]}") or
+                            (end == len(self.buf) and self.eof))
+                if complete:
+                    if end - self.pos > limit:
+                        fail("JSON value exceeds limit")
+                    self.pos = end
+                    return value
+            except json.JSONDecodeError:
+                pass
+            if self.eof or len(self.buf) - self.pos > limit:
+                fail("invalid or oversized JSON value")
+            self.fill()
+
+    def object(self, member):
+        self.expect("{")
+        result = {}
+        if self.peek() == "}":
+            self.expect("}")
+            return result
+        while True:
+            key = self.value()
+            if not isinstance(key, str) or key in result:
+                fail("invalid or duplicate JSON key")
+            self.expect(":")
+            result[key] = member(key)
+            if self.peek() == "}":
+                self.expect("}")
+                return result
+            self.expect(",")
+
+    def array(self, item):
+        self.expect("[")
+        i = 0
+        if self.peek() == "]":
+            self.expect("]")
+            return
+        while True:
+            item(i)
+            i += 1
+            if self.peek() == "]":
+                self.expect("]")
+                return
+            self.expect(",")
+
+
+def parse_chart(source, emit):
+    stream = JSONStream(source)
+
+    def notes():
+        sections = []
+
+        def section(i):
+            def member(key):
+                if key != "sectionNotes":
+                    return stream.value()
+
+                def note(_):
+                    value = stream.value(MAX_NOTE)
+                    validate_note(value)
+                    emit(i, value)
+
+                stream.array(note)
+                return []
+            sections.append(stream.object(member))
+        stream.array(section)
+        return sections
+
+    def song_member(key):
+        return notes() if key == "notes" else stream.value()
+
+    chart = stream.object(lambda key: stream.object(song_member)
+                          if key == "song" else stream.value())
+    if stream.peek():
+        fail("trailing data after JSON")
+    sections_of(chart)
+    return chart
+
+
+def sections_of(chart):
+    if (not isinstance(chart, dict) or not isinstance(chart.get("song"), dict)
+            or not isinstance(chart["song"].get("notes"), list)):
+        fail("expected Psych song.notes array")
+    sections = chart["song"]["notes"]
+    for s in sections:
+        if not isinstance(s, dict) or ("sectionNotes" in s and s["sectionNotes"] != []):
+            fail("invalid section skeleton")
+    return sections
+
+
+def compress(raw, profile):
+    options = [(0, raw), (1, zlib.compress(raw, 1 if profile == "fast" else 9))]
+    if profile in ("balanced", "max"):
+        options.append((2, bz2.compress(raw, compresslevel=9)))
+    if profile == "max":
+        options.append((3, lzma.compress(raw, format=lzma.FORMAT_XZ, preset=6)))
+    return min(options, key=lambda x: (len(x[1]), x[0]))
+
+
+def decompress(codec, packed, size):
+    if codec == 0:
+        raw = packed
+    elif codec == 1:
+        d = zlib.decompressobj()
+        raw = d.decompress(packed, size + 1)
+        if not d.eof or d.unconsumed_tail or d.unused_data:
+            fail("invalid DEFLATE stream")
+    elif codec in (2, 3):
+        d = (bz2.BZ2Decompressor() if codec == 2 else
+             lzma.LZMADecompressor(format=lzma.FORMAT_XZ, memlimit=128 << 20))
+        raw = d.decompress(packed, max_length=size + 1)
+        if not d.eof or d.unused_data:
+            fail("invalid compressed stream")
+    else:
+        fail("unknown codec")
+    if len(raw) != size:
+        fail("decoded block size mismatch")
+    return raw
+
+
+@contextmanager
+def atomic_output(destination, binary=True):
+    path = Path(destination)
+    mode = "wb" if binary else "w"
+    kwargs = {} if binary else {"encoding": "utf-8", "newline": "\n"}
+    fd, name = tempfile.mkstemp(prefix=".ghx-", dir=path.parent)
+    try:
+        with os.fdopen(fd, mode, **kwargs) as f:
+            yield f
+        os.replace(name, path)
+    finally:
+        if os.path.exists(name):
+            os.unlink(name)
+
+
+def distinct(source, destination):
+    if Path(source).resolve() == Path(destination).resolve():
+        fail("source and destination must differ")
+    if Path(destination).exists() and os.path.samefile(source, destination):
+        fail("source and destination must differ")
+
+
+def pack(source, destination, profile="balanced", block_size=1 << 20):
+    if profile not in ("fast", "balanced", "max") or not 1 <= block_size <= MAX_BLOCK:
+        fail("invalid compression settings")
+    distinct(source, destination)
+    offsets, raw = [], bytearray()
+    count = total = 0
+    with open(source, encoding="utf-8") as src, atomic_output(destination) as out:
+        out.write(HEADER.pack(b"GHX1", 1))
+
+        def flush():
+            nonlocal count
+            if not count:
+                return
+            data = bytes(raw)
+            codec, stored = compress(data, profile)
+            offsets.append(out.tell())
+            out.write(BLOCK.pack(b"BLK1", codec, b"\0" * 3, count,
+                                 len(data), len(stored), digest(data)))
+            out.write(stored)
+            raw.clear()
+            count = 0
+
+        def emit(section, note):
+            nonlocal count, total
+            payload = encode_json(note).encode("utf-8")
+            if not 0 < len(payload) <= MAX_NOTE or section >= 2**32:
+                fail("note or section exceeds format limit")
+            record = RECORD.pack(section, len(payload)) + payload
+            if raw and len(raw) + len(record) > block_size:
+                flush()
+            raw.extend(record)
+            count += 1
+            total += 1
+
+        chart = parse_chart(src, emit)
+        flush()
+        manifest = encode_json({"chart": chart, "blocks": offsets,
+                                "notes": total}).encode("utf-8")
+        if len(manifest) > MAX_META:
+            fail("manifest exceeds limit")
+        offset = out.tell()
+        out.write(manifest)
+        out.write(FOOTER.pack(b"GHXE", offset, len(manifest), digest(manifest)))
+    return total
+
+
+def exact_read(f, size):
+    data = f.read(size)
+    if len(data) != size:
+        fail("truncated file")
+    return data
+
+
+class Reader:
+    def __init__(self, path):
+        self.file = open(path, "rb")
+        try:
+            self._open()
+        except BaseException:
+            self.file.close()
+            raise
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self.file.close()
+
+    def _open(self):
+        f = self.file
+        if HEADER.unpack(exact_read(f, HEADER.size)) != (b"GHX1", 1):
+            fail("unsupported GHX header")
+        size = f.seek(0, os.SEEK_END)
+        if size < HEADER.size + FOOTER.size:
+            fail("truncated GHX")
+        f.seek(-FOOTER.size, os.SEEK_END)
+        magic, start, length, checksum = FOOTER.unpack(exact_read(f, FOOTER.size))
+        if (magic != b"GHXE" or start < HEADER.size or not 0 < length <= MAX_META
+                or start + length + FOOTER.size != size):
+            fail("invalid manifest location")
+        f.seek(start)
+        raw = exact_read(f, length)
+        if digest(raw) != checksum:
+            fail("manifest hash mismatch")
+        self.manifest = decode_json(raw)
+        if not isinstance(self.manifest, dict) or set(self.manifest) != {"chart", "blocks", "notes"}:
+            fail("invalid manifest")
+        self.chart = self.manifest["chart"]
+        self.sections = sections_of(self.chart)
+        self.offsets = self.manifest["blocks"]
+        self.total = self.manifest["notes"]
+        self.end = start
+        if type(self.total) is not int or self.total < 0 or not isinstance(self.offsets, list):
+            fail("invalid manifest counts")
+        previous = HEADER.size - 1
+        for offset in self.offsets:
+            if type(offset) is not int or not previous < offset < start:
+                fail("invalid block offset")
+            previous = offset
+        if (self.offsets[0] if self.offsets else start) != HEADER.size:
+            fail("unexpected data before first block")
+
+    def block_records(self, i):
+        f = self.file
+        start = self.offsets[i]
+        end = self.offsets[i + 1] if i + 1 < len(self.offsets) else self.end
+        f.seek(start)
+        magic, codec, reserved, count, size, stored, checksum = BLOCK.unpack(
+            exact_read(f, BLOCK.size))
+        if (magic != b"BLK1" or reserved != b"\0" * 3 or not 0 < size <= MAX_BLOCK
+                or not 0 < stored <= MAX_BLOCK or not 0 < count <= size // RECORD.size
+                or start + BLOCK.size + stored != end):
+            fail("invalid block header")
+        raw = decompress(codec, exact_read(f, stored), size)
+        if digest(raw) != checksum:
+            fail("block hash mismatch")
+        pos = 0
+        for _ in range(count):
+            if pos + RECORD.size > len(raw):
+                fail("truncated record")
+            section, length = RECORD.unpack_from(raw, pos)
+            pos += RECORD.size
+            if (not 0 < length <= MAX_NOTE or pos + length > len(raw) or
+                    section >= len(self.sections) or "sectionNotes" not in self.sections[section]):
+                fail("invalid record length or section")
+            note = decode_json(raw[pos:pos + length])
+            validate_note(note)
+            pos += length
+            yield section, note
+        if pos != len(raw):
+            fail("trailing block data")
+
+    def records(self, limit=DEFAULT_LIMIT):
+        if type(limit) is not int or limit < 0 or self.total > limit:
+            fail("note limit exceeded; use an appropriate explicit validation budget")
+        seen, previous = 0, -1
+        for i in range(len(self.offsets)):
+            for section, note in self.block_records(i):
+                seen += 1
+                if seen > limit or seen > self.total or section < previous:
+                    fail("note count or section ordering mismatch")
+                previous = section
+                yield section, note
+        if seen != self.total:
+            fail("actual record count differs from manifest")
+
+
+def verify(path, source=None, limit=DEFAULT_LIMIT):
+    with Reader(path) as reader:
+        records = reader.records(limit)
+        if source is None:
+            return sum(1 for _ in records)
+        count = 0
+
+        def compare(section, note):
+            nonlocal count
+            actual = next(records, None)
+            if actual is None or actual[0] != section or encode_json(actual[1]) != encode_json(note):
+                fail("source note differs at index " + str(count))
+            count += 1
+
+        with open(source, encoding="utf-8") as f:
+            chart = parse_chart(f, compare)
+        if next(records, None) is not None or encode_json(chart) != encode_json(reader.chart):
+            fail("source chart metadata or length differs")
+        return count
+
+
+def unpack(source, destination, limit=DEFAULT_LIMIT):
+    distinct(source, destination)
+    with Reader(source) as reader, atomic_output(destination, binary=False) as out:
+        records = reader.records(limit)
+        current = next(records, None)
+
+        def obj(value, special):
+            out.write("{")
+            for i, (key, val) in enumerate(value.items()):
+                if i:
+                    out.write(",")
+                out.write(encode_json(key) + ":")
+                if key in special:
+                    special[key](val)
+                else:
+                    out.write(encode_json(val))
+            out.write("}")
+
+        def sections(values):
+            nonlocal current
+            out.write("[")
+            for i, section in enumerate(values):
+                if i:
+                    out.write(",")
+
+                def notes(_):
+                    nonlocal current
+                    out.write("[")
+                    first = True
+                    while current is not None and current[0] == i:
+                        if not first:
+                            out.write(",")
+                        out.write(encode_json(current[1]))
+                        first = False
+                        current = next(records, None)
+                    out.write("]")
+                obj(section, {"sectionNotes": notes})
+            out.write("]")
+
+        obj(reader.chart, {"song": lambda value: obj(value, {"notes": sections})})
+        if current is not None:
+            fail("unconsumed notes")
+        out.write("\n")
+        return reader.total
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    p = sub.add_parser("pack")
+    p.add_argument("source")
+    p.add_argument("destination")
+    p.add_argument("--profile", choices=["fast", "balanced", "max"], default="balanced")
+    for command in ("unpack", "verify"):
+        p = sub.add_parser(command)
+        p.add_argument("source")
+        if command == "unpack":
+            p.add_argument("destination")
+        else:
+            p.add_argument("--against")
+        p.add_argument("--max-notes", type=int, default=DEFAULT_LIMIT)
+    p = sub.add_parser("inspect")
+    p.add_argument("source")
+    args = parser.parse_args()
+    try:
+        if args.command == "pack":
+            n = pack(args.source, args.destination, args.profile)
+        elif args.command == "unpack":
+            n = unpack(args.source, args.destination, args.max_notes)
+        elif args.command == "verify":
+            n = verify(args.source, args.against, args.max_notes)
+        else:
+            with Reader(args.source) as reader:
+                print(json.dumps({"declared_notes": reader.total, "blocks": len(reader.offsets),
+                                  "status": "manifest checked; records not yet verified"}))
+            return 0
+        print("OK:", n, "individual notes")
+        return 0
+    except (OSError, ValueError, EOFError, zlib.error, lzma.LZMAError, RecursionError) as exc:
+        parser.exit(1, "GHX: " + str(exc) + "\n")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
