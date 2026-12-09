@@ -28,3 +28,6 @@ target_link_libraries(ghx-native PRIVATE ghx_native)
 
 add_executable(ghx-temporal-test tests/temporal_test.cpp)
 target_link_libraries(ghx-temporal-test PRIVATE ghx_native)
+
+add_executable(ghx-encoder-test tests/encoder_test.cpp)
+target_link_libraries(ghx-encoder-test PRIVATE ghx_native)
