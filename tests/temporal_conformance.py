@@ -9,6 +9,9 @@ import tempfile
 import zlib
 
 from native_conformance import archive
+import ghx
+import validate_ghx
+import json
 
 
 def encode_rows(rows):
@@ -77,6 +80,53 @@ def main():
         run("range",path,"1000","2000",ok=False)
         path.write_bytes(archive([]))
         assert run("range",path,"-1","1")==b""
+        # Revision 2 embeds bounds. Compare exact overlap against an independent
+        # Decimal scan, including crossing zero, endpoint equality, and duplicates.
+        groups=[
+            [(0,b"[-100,0,100]"),(0,b"[-100,0,100.001]"),(0,b"[0,1,0]")],
+            [(0,b"[1.234567890123456789,2,0.000000000000000001]"),
+             (0,b"[1.234567890123456789,2,0.000000000000000001]"),
+             (0,b"[1.234567890123456790,2,0]")],
+            [(1,b"[100,0,-1]"),(1,b"[10,0,1000]"),(1,b"[999,0,1]")]
+        ]
+        rows=[row for group in groups for row in group]
+        write(path,groups)
+        indexed=Path(tmp)/"indexed.ghx"
+        assert ghx.add_index(path,indexed)==9
+        assert validate_ghx.validate(indexed)["actual_notes"]==9
+        assert json.loads(run("validate",indexed))["actual_notes"]==9
+        def matches(note,lo,hi,overlap):
+            values=json.loads(note,parse_float=Decimal,parse_int=Decimal)
+            t,d=values[:3:2]
+            return lo<hi and t<hi and (t>=lo or (overlap and d>0 and t+d>lo))
+        for lo,hi in [("0","0.001"),("1.234567890123456789","1.234567890123456790"),
+                      ("1.234567890123456790","1.234567890123456791"),
+                      ("1000","1001"),("1010","1011"),("100","101"),("0","0"),("-100","-99")]:
+            for mode in ("range","overlap"):
+                expected=encode_rows([(s,n) for s,n in rows if matches(n,Decimal(lo),Decimal(hi),mode=="overlap")])
+                assert run(mode,indexed,lo,hi)==expected,(mode,lo,hi)
+                assert run(mode,indexed,lo,hi,"--trusted-index")==expected,(mode,lo,hi,"fast")
+                assert run(mode,path,lo,hi,"--trusted-index")==expected,(mode,lo,hi,"legacy fallback")
+        # A bad hash in an unrelated block is rejected by verified opening,
+        # but trusted opening may skip it. The fast mode is not certification.
+        raw=indexed.read_bytes()
+        with ghx.Reader(indexed) as reader:
+            meta=reader.manifest
+            off=reader.end
+            last=reader.offsets[-1]
+        bad=bytearray(raw); bad[last+20]^=1
+        indexed.write_bytes(bad)
+        run("range",indexed,"0","0.001",ok=False)
+        assert run("range",indexed,"0","0.001","--trusted-index")==encode_rows([(0,b"[0,1,0]")])
+        run("range",indexed,"100","101","--trusted-index",ok=False)
+        # Recomputed manifest SHA does not authenticate a false index.
+        meta["temporal"][0]=["10000","10001","10002"]
+        encoded=ghx.encode_json(meta).encode()
+        indexed.write_bytes(raw[:off]+encoded+ghx.FOOTER.pack(b"GHXE",off,len(encoded),ghx.digest(encoded)))
+        run("validate",indexed,ok=False)
+        run("range",indexed,"0","0.001",ok=False)
+        run("range",indexed,"10000","10001","--trusted-index",ok=False)
+        print("revision 2 indexed ranges, sustain overlaps and trust boundary OK",flush=True)
     print("temporal cross-language conformance passed (37 exact ranges + rejection cases)",flush=True)
 
 
