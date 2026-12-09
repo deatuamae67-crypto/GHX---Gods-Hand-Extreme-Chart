@@ -38,6 +38,31 @@ Result encode(S raw,U rows,WriterOptions options) {
     if(options.indexed) result.bounds=temporal_bounds(raw);
     return result;
 }
+std::vector<Result> segment(V raw,U rows,WriterOptions options,unsigned depth=2) {
+    std::vector<Result> whole;whole.push_back(encode(S(raw),rows,options));
+    if(!options.adaptive_blocks || !depth || raw.size()<2048)return whole;
+    std::size_t p=0,cut=0,distance=std::numeric_limits<std::size_t>::max();U count=0,left=0;
+    while(p<raw.size()) {
+        check(raw.size()-p>=8,"truncated segmentation record");
+        U n=0;for(unsigned i=0;i<4;++i)n|=U(static_cast<unsigned char>(raw[p+4+i]))<<(8*i);
+        check(n && n<=raw.size()-p-8,"invalid segmentation record");
+        p+=8+static_cast<std::size_t>(n);++count;
+        if(p>=1024 && raw.size()-p>=1024) {
+            auto d=p*2>raw.size()?p*2-raw.size():raw.size()-p*2;
+            if(d<distance){distance=d;cut=p;left=count;}
+        }
+    }
+    check(count==rows,"segmentation count mismatch");
+    if(!cut)return whole;
+    auto a=segment(raw.substr(0,cut),left,options,depth-1);
+    auto b=segment(raw.substr(cut),rows-left,options,depth-1);
+    std::size_t cost=0;
+    for(const auto& r:a)cost+=r.bytes.size()+64;
+    for(const auto& r:b)cost+=r.bytes.size()+64;
+    if(cost>=whole.front().bytes.size()+64)return whole;
+    for(auto& r:b)a.push_back(std::move(r));
+    return a;
+}
 // Keep only a smaller compressed envelope; avoid compressBound-sized
 // allocations and platform-dependent 32-bit zlib aggregate counters.
 S compress_manifest(V raw,unsigned prefix=4) {
@@ -158,7 +183,7 @@ struct Writer::Impl {
     U position=0,total=0,rows=0;
     std::uint32_t previous=0;
     bool finished=false,failed=false;
-    std::deque<std::future<Result>> pending;
+    std::deque<std::future<std::vector<Result>>> pending;
     S offsets,index;
     std::unique_ptr<PageSpool> spool;
     Impl(std::ostream& o,WriterOptions opts):out(o),options(opts) {
@@ -184,17 +209,17 @@ struct Writer::Impl {
         write(result.bytes);
     }
     void drain() {
-        auto result=pending.front().get();pending.pop_front();publish(std::move(result));
+        auto result=pending.front().get();pending.pop_front();for(auto& r:result)publish(std::move(r));
     }
     void flush() {
         if(!rows) return;
         auto count=rows;rows=0;
         S data;data.swap(raw);
-        if(options.workers==1) publish(encode(std::move(data),count,options));
+        if(options.workers==1) {for(auto& r:segment(data,count,options))publish(std::move(r));}
         else {
             auto opts=options;
             pending.push_back(std::async(std::launch::async,[data=std::move(data),count,opts]() mutable {
-                return encode(std::move(data),count,opts);
+                return segment(data,count,opts);
             }));
             if(pending.size()>=options.workers) drain();
         }

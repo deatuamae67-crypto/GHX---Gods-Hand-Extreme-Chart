@@ -196,7 +196,7 @@ std::array<unsigned char,32> source_digest(const std::filesystem::path& path) {
 }
 }
 OptimizationResult optimize_json(const std::filesystem::path& source,const std::filesystem::path& destination,
-                                 WriterOptions options,std::vector<std::size_t> sizes,std::vector<std::size_t> page_targets) {
+                                 WriterOptions options,std::vector<std::size_t> sizes,std::vector<std::size_t> page_targets,bool compare_segments) {
     check(!std::filesystem::exists(destination),"destination already exists");
     check(!sizes.empty() && sizes.size()<=16,"supply 1..16 block targets");
     std::sort(sizes.begin(),sizes.end());
@@ -212,7 +212,9 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
     Temp temp(destination);
     auto candidate=temp.dir/"candidate.ghx",winner=temp.dir/"winner.ghx";
     OptimizationResult best{};bool first=true;
-    for(auto n:sizes) for(auto width:page_targets) {
+    const auto strategies=compare_segments?std::vector<bool>{false,true}:std::vector<bool>{options.adaptive_blocks};
+    for(auto n:sizes) for(auto width:page_targets) for(bool adaptive:strategies) {
+        options.adaptive_blocks=adaptive;
         options.block_size=n;options.page_rows=width;
         if(compare_layouts)options.compressed_manifest=true; // flat compression already falls back to plain
         auto count=pack_json(source,candidate,options);
@@ -222,7 +224,7 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
         if(first || bytes<best.bytes) {
             if(!first) std::filesystem::remove(winner);
             std::filesystem::rename(candidate,winner);
-            best={count,n,bytes,width,width?3u:options.indexed?2u:1u,options.compressed_manifest};first=false;
+            best={count,n,bytes,width,width?3u:options.indexed?2u:1u,options.compressed_manifest,adaptive};first=false;
         } else std::filesystem::remove(candidate);
     }
     std::filesystem::create_hard_link(winner,destination);

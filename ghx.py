@@ -21,6 +21,7 @@ import ghx_binary
 import ghx_ieee
 import ghx_entropy
 import ghx_cross
+import ghx_segment
 from ghx_limits import manifest_budget, DEFAULT_MANIFEST_BYTES, COMPRESSED_MANIFEST_MAX
 
 try:
@@ -458,7 +459,7 @@ def write_manifest(out, raw, compressed=False):
 
 
 def pack(source, destination, profile="balanced", block_size=1 << 20, indexed=False,
-         compressed_manifest=False, max_notes=DEFAULT_LIMIT):
+         compressed_manifest=False, max_notes=DEFAULT_LIMIT, adaptive=False):
     if profile not in PROFILES or not 1 <= block_size <= MAX_BLOCK:
         fail("invalid compression settings")
     if type(max_notes) is not int or not 0 <= max_notes < 2**64:
@@ -475,16 +476,15 @@ def pack(source, destination, profile="balanced", block_size=1 << 20, indexed=Fa
             if not count:
                 return
             data = bytes(raw)
-            codec, stored = compress(data, profile)
-            offsets.append(out.tell())
-            out.write(BLOCK.pack(b"BLK1", codec, b"\0" * 3, count,
-                                 len(data), len(stored), digest(data)))
-            out.write(stored)
-            if indexed:
-                entry = bounds.values()
-                ghx_index.parse_entry(entry)
-                temporal.append(entry)
-                bounds = ghx_index.Bounds()
+            parts=ghx_segment.choose(data,count,lambda d:compress(d,profile),adaptive)
+            for part,rows,codec,stored in parts:
+                offsets.append(out.tell())
+                out.write(BLOCK.pack(b"BLK1",codec,b"\0"*3,rows,len(part),len(stored),digest(part)))
+                out.write(stored)
+                if indexed:
+                    entry=bounds.values() if len(parts)==1 else ghx_segment.bounds(part,decode_json,ghx_index.Bounds)
+                    ghx_index.parse_entry(entry);temporal.append(entry)
+            bounds=ghx_index.Bounds()
             raw.clear()
             count = 0
 
@@ -515,7 +515,7 @@ def pack(source, destination, profile="balanced", block_size=1 << 20, indexed=Fa
 
 
 def optimize(source, destination, profile="absolute", block_sizes=(262144, 1048576, 4194304, 8388608), indexed=False,
-             compressed_manifest=False, max_notes=DEFAULT_LIMIT):
+             compressed_manifest=False, max_notes=DEFAULT_LIMIT, adaptive=False):
     """Finite full-container search. Verify the winner before atomic publication."""
     distinct(source, destination)
     sizes = tuple(sorted(set(block_sizes)))
@@ -534,7 +534,7 @@ def optimize(source, destination, profile="absolute", block_sizes=(262144, 10485
         total = None
         for size in sizes:
             count = pack(source, candidate, profile, size, indexed=indexed,
-                         compressed_manifest=compressed_manifest,max_notes=max_notes)
+                         compressed_manifest=compressed_manifest,max_notes=max_notes,adaptive=adaptive)
             if fingerprint()!=initial:
                 fail("source changed during search")
             if total is not None and count != total:
@@ -855,6 +855,8 @@ def main():
     p.add_argument("destination")
     p.add_argument("--profile", choices=PROFILES, default="balanced")
     p.add_argument("--block-size", type=int, default=1 << 20, help="target uncompressed bytes per block")
+    p.add_argument("--adaptive-blocks",action="store_true")
+    p.add_argument("--optimize-segments",action="store_true",help="compare fixed and adaptive whole archives")
     p.add_argument("--optimize-blocks", nargs="+", type=int,
                    help="try these block targets and retain the smallest complete GHX")
     p.add_argument("--indexed", action="store_true", help="write revision 2 with persistent temporal bounds")
@@ -883,13 +885,19 @@ def main():
     args = parser.parse_args()
     try:
         if args.command == "pack":
+            if args.optimize_segments:
+                if args.adaptive_blocks:fail("conflicting segmentation options")
+                import ghx_paged
+                report=ghx_paged.optimize(args.source,args.destination,args.profile,args.optimize_blocks or [args.block_size],
+                           [0],args.indexed,args.max_notes,compare_segments=True)
+                print(json.dumps(report));return 0
             if args.optimize_blocks:
                 n, size = optimize(args.source, args.destination, args.profile, args.optimize_blocks, indexed=args.indexed,
-                                   compressed_manifest=args.compressed_manifest,max_notes=args.max_notes)
+                                   compressed_manifest=args.compressed_manifest,max_notes=args.max_notes,adaptive=args.adaptive_blocks)
                 print("Winning block target:", size)
             else:
                 n = pack(args.source, args.destination, args.profile, args.block_size, indexed=args.indexed,
-                         compressed_manifest=args.compressed_manifest,max_notes=args.max_notes)
+                         compressed_manifest=args.compressed_manifest,max_notes=args.max_notes,adaptive=args.adaptive_blocks)
         elif args.command == "index":
             n = add_index(args.source, args.destination, args.max_notes,args.compressed_manifest)
         elif args.command == "metadata":

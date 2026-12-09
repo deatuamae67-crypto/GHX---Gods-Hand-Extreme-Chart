@@ -17,6 +17,7 @@ import zlib
 
 import ghx
 import ghx_index
+import ghx_segment
 
 ENTRY=struct.Struct("<QQII32s")
 PAGE_ROWS_MAX=4096
@@ -254,7 +255,7 @@ class PageSpool:
 
 
 def pack(source,destination,profile="absolute",block_size=1<<20,page_rows=256,indexed=True,
-         max_notes=ghx.DEFAULT_LIMIT):
+         max_notes=ghx.DEFAULT_LIMIT,adaptive=False):
     """Write revision 3 directly; never build a complete flat block index."""
     if profile not in ghx.PROFILES or type(block_size) is not int or not 1<=block_size<=ghx.MAX_BLOCK:
         ghx.fail("invalid compression settings")
@@ -276,10 +277,14 @@ def pack(source,destination,profile="absolute",block_size=1<<20,page_rows=256,in
             def flush():
                 nonlocal count,bounds
                 if not count:return
-                data=bytes(raw);codec,stored=ghx.compress(data,profile)
-                spool.append(out.tell(),bounds.values() if indexed else None)
-                out.write(ghx.BLOCK.pack(b"BLK1",codec,b"\0"*3,count,len(data),len(stored),ghx.digest(data)))
-                out.write(stored);raw.clear();count=0;bounds=ghx_index.Bounds()
+                data=bytes(raw)
+                parts=ghx_segment.choose(data,count,lambda d:ghx.compress(d,profile),adaptive)
+                for part,rows,codec,stored in parts:
+                    entry=(bounds.values() if len(parts)==1 else ghx_segment.bounds(part,ghx.decode_json,ghx_index.Bounds)) if indexed else None
+                    spool.append(out.tell(),entry)
+                    out.write(ghx.BLOCK.pack(b"BLK1",codec,b"\0"*3,rows,len(part),len(stored),ghx.digest(part)))
+                    out.write(stored)
+                raw.clear();count=0;bounds=ghx_index.Bounds()
             def emit(section,note):
                 nonlocal count,total
                 if total>=max_notes:ghx.fail("note budget exceeded")
@@ -385,7 +390,8 @@ def restore(source,destination,max_notes=ghx.DEFAULT_LIMIT,compressed_manifest=T
 
 
 def optimize(source,destination,profile="absolute",block_sizes=(262144,1048576,4194304,8388608),
-             page_targets=(0,64,256,1024),indexed=True,max_notes=ghx.DEFAULT_LIMIT):
+             page_targets=(0,64,256,1024),indexed=True,max_notes=ghx.DEFAULT_LIMIT,
+             adaptive=False,compare_segments=False):
     """Compare complete validated archives with identical note and metadata semantics.
     0 selects a flat manifest (compressed only when smaller). Other targets
     select paged revision 3. An error aborts rather than silently dropping a candidate.
@@ -411,18 +417,19 @@ def optimize(source,destination,profile="absolute",block_sizes=(262144,1048576,4
         best=None;total=None;tested=0
         for size in sizes:
             for width in widths:
+              for use_adaptive in ((False,True) if compare_segments else (adaptive,)):
                 if width:
-                    count=pack(source,candidate,profile,size,width,indexed,max_notes)
+                    count=pack(source,candidate,profile,size,width,indexed,max_notes,use_adaptive)
                 else:
                     count=ghx.pack(source,candidate,profile,size,indexed=indexed,
-                                   compressed_manifest=True,max_notes=max_notes)
+                                   compressed_manifest=True,max_notes=max_notes,adaptive=use_adaptive)
                     if ghx.verify(candidate,source,limit=max_notes)!=count or \
                        validate_ghx.validate(candidate,max_notes)["actual_notes"]!=count:
                         ghx.fail("flat candidate verification failed")
                 if fingerprint()!=initial or (total is not None and count!=total):
                     ghx.fail("source changed during layout search")
                 total=count;tested+=1
-                key=(candidate.stat().st_size,size,width)
+                key=(candidate.stat().st_size,size,width,use_adaptive)
                 if best is None or key<best:
                     os.replace(candidate,winner);best=key
                 else:candidate.unlink()
@@ -431,7 +438,7 @@ def optimize(source,destination,profile="absolute",block_sizes=(262144,1048576,4
         if count!=total or fingerprint()!=initial:ghx.fail("final verification failed")
         os.link(winner,dest)
     return {"actual_notes":total,"bytes":best[0],"block_size":best[1],"page_rows":best[2],
-            "revision":3 if best[2] else 2 if indexed else 1,"candidates":tested,"valid":True}
+            "revision":3 if best[2] else 2 if indexed else 1,"adaptive":best[3],"candidates":tested,"valid":True}
 
 
 def main():
@@ -449,12 +456,15 @@ def main():
             q.add_argument("--block-sizes",nargs="+",type=int,default=[262144,1048576,4194304,8388608])
             q.add_argument("--page-targets",nargs="+",type=int,default=[0,64,256,1024])
             q.add_argument("--no-index",action="store_true")
+        if name in ("pack","optimize"):q.add_argument("--adaptive-blocks",action="store_true")
+        if name=="optimize":q.add_argument("--optimize-segments",action="store_true")
         if name!="inspect":q.add_argument("--max-notes",type=int,default=ghx.DEFAULT_LIMIT)
     a=p.parse_args()
     try:
-        if a.command=="pack":print(json.dumps({"actual_notes":pack(a.source,a.destination,a.profile,a.block_size,a.page_rows,not a.no_index,a.max_notes)}))
+        if a.command=="optimize" and a.adaptive_blocks and a.optimize_segments:ghx.fail("conflicting segmentation options")
+        if a.command=="pack":print(json.dumps({"actual_notes":pack(a.source,a.destination,a.profile,a.block_size,a.page_rows,not a.no_index,a.max_notes,a.adaptive_blocks)}))
         elif a.command=="optimize":
-            print(json.dumps(optimize(a.source,a.destination,a.profile,a.block_sizes,a.page_targets,not a.no_index,a.max_notes)))
+            print(json.dumps(optimize(a.source,a.destination,a.profile,a.block_sizes,a.page_targets,not a.no_index,a.max_notes,a.adaptive_blocks,a.optimize_segments)))
         elif a.command=="convert":print(json.dumps({"actual_notes":convert(a.source,a.destination,a.page_rows,a.max_notes)}))
         elif a.command=="restore":print(json.dumps({"actual_notes":restore(a.source,a.destination,a.max_notes)}))
         elif a.command=="verify":

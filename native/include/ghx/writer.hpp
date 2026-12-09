@@ -13,6 +13,7 @@ struct WriterOptions {
     std::uint64_t max_notes=default_note_budget;
     bool compressed_manifest=false;
     std::size_t page_rows=0; // zero: flat revision 1/2; 1..4096: revision 3
+    bool adaptive_blocks=false;
 };
 // Writes to a fresh binary stream. Caller owns publication/rollback and must
 // discard output on failure. finish() takes a Psych JSON skeleton (empty
@@ -39,9 +40,10 @@ struct OptimizationResult {
     std::size_t page_rows=0;
     unsigned revision=0;
     bool compressed_manifest=false;
+    bool adaptive=false;
 };
 // Compare full validated archives at a finite set of block targets.
 OptimizationResult optimize_json(const std::filesystem::path&, const std::filesystem::path&,
                                  WriterOptions, std::vector<std::size_t> block_sizes,
-                                 std::vector<std::size_t> page_targets={});
+                                 std::vector<std::size_t> page_targets={},bool compare_segments=false);
 }
