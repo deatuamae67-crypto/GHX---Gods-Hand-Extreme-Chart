@@ -38,7 +38,33 @@ def forced(raw):
     return bytes(head+body)
 
 
+def forced_plane():
+    import ghx_ieee as ieee
+    from test_ieee import make_rows
+    from test_entropy import forced as force_entropy
+    data=bytes(i%4 for i in range(512))
+    raw=make_rows([ieee.render(0x3ff0000000000000|b,0) for b in data])
+    packed=ghx_context.encode(data)
+    assert len(packed)<len(data)
+    # Force raw-word predictor, 8 planes; only the lowest byte uses
+    # the new context codec. Other planes are stored or implicit zero.
+    numeric=bytearray((0,0,0,8,8,20));c.put(numeric,len(packed));numeric+=packed
+    for p in range(1,8):
+        b=(0x3ff0000000000000>>(8*p))&255
+        if not b:numeric.append(0)
+        else:
+            numeric+=bytes((8,0));c.put(numeric,len(data));numeric+=bytes([b])*len(data)
+    return raw,force_entropy(raw,numeric)
+
+
 class ContextTests(unittest.TestCase):
+    def test_forced_context_plane(self):
+        raw,packed=forced_plane()
+        for decoder in (ghx.decompress,v.decode):
+            self.assertEqual(decoder(20,packed,len(raw)),raw)
+            with self.assertRaises(ValueError):decoder(18,packed,len(raw))
+
+
     def test_byte_streams(self):
         rng=random.Random(113)
         cases=(b"\0",bytes(range(256)),bytes(1500),b"abcdexabcdey"*200,

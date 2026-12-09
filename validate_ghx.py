@@ -389,7 +389,7 @@ def ieee_text(word,style):
     return (sign+digits[:point]+"."+digits[point:]).encode()
 
 
-def inverse_entropy(data,rows):
+def inverse_entropy(data,rows,high=False):
     """Independent plane inverse, using integer-only IEEE rendering."""
     pos=0
     mask=2**64-1
@@ -416,8 +416,9 @@ def inverse_entropy(data,rows):
         if w==0:continue
         require(w<=8,"invalid plane width")
         codec=read(1)[0];stored=var();n=(rows*w+7)//8
-        require(codec in (0,1,7,9,12) and 0<stored<=n<=8*1024**2,"invalid plane framing")
-        raw=decode(codec,read(stored),n)
+        require((codec in (0,1,7,9,12) or (high and codec==20)) and 0<stored<=n<=8*1024**2,"invalid plane framing")
+        payload=read(stored)
+        raw=inverse_high_context(payload,n) if codec==20 else decode(codec,payload,n)
         acc=used=j=0
         for i in range(rows):
             while used<w:
@@ -646,7 +647,7 @@ def inverse_binary(data, expected, ieee=False, entropy=False, high_context=False
     for mode,codec,n,stored in entries:
         payload=take(stored)
         column=inverse_high_context(payload,n) if codec==20 else decode(codec,payload,n)
-        columns.append(inverse_entropy(column,rows) if mode==3 else inverse_ieee(column,rows) if mode==2 else numeric(column) if mode else column)
+        columns.append(inverse_entropy(column,rows,high_context) if mode==3 else inverse_ieee(column,rows) if mode==2 else numeric(column) if mode else column)
         require(24+sum(map(len,columns))<=limit,"expanded columns exceed limit")
     require(pos==len(data),"trailing binary directory data")
     return inverse_columns(struct.pack("<6I",rows,*map(len,columns))+b"".join(columns),expected)

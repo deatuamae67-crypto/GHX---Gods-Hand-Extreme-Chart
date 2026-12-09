@@ -462,7 +462,7 @@ std::vector<S> ieee_candidates(const std::vector<V>& tokens) {
     }
     return result;
 }
-S entropy_plane(V plane) {
+S entropy_plane(V plane,bool high=false) {
     unsigned width=0;for(unsigned char b:plane)width=std::max(width,bit_width(b));
     if(!width)return S(1,'\0');
     S best;
@@ -470,7 +470,7 @@ S entropy_plane(V plane) {
         S raw;
         if(w==8)raw=plane;
         else {BinaryBits bits{raw};for(unsigned char b:plane)bits.put(b,w);bits.finish();}
-        std::array<std::pair<unsigned,S>,5> candidates{{{0,raw},{1,deflate_bytes(raw,9)},{7,zstd(raw,9)},{9,rans(raw)},{12,raw.size()>=512?context(raw):S{}}}};
+        std::array<std::pair<unsigned,S>,6> candidates{{{0,raw},{1,deflate_bytes(raw,9)},{7,zstd(raw,9)},{9,rans(raw)},{12,raw.size()>=512?context(raw):S{}},{20,high && raw.size()>=32 && raw.size()<=4096?high_context(raw):S{}}}};
         for(auto& item:candidates) {
             if(item.second.empty())continue;
             S entry;entry.push_back(char(w));entry.push_back(char(item.first));var(entry,item.second.size());entry+=item.second;
@@ -479,7 +479,7 @@ S entropy_plane(V plane) {
     }
     return best;
 }
-std::vector<S> entropy_candidates(const std::vector<V>& tokens) {
+std::vector<S> entropy_candidates(const std::vector<V>& tokens,bool high=false) {
     std::vector<U> values;unsigned styles=3;
     for(auto token:tokens) {
         if(token.empty() || token.size()>1100)return {};
@@ -510,7 +510,7 @@ std::vector<S> entropy_candidates(const std::vector<V>& tokens) {
         for(unsigned p=0;p<planes;++p) {
             S plane;plane.reserve(res.size());
             for(auto r:res)plane.push_back(char((r>>(shift+8*p))&255));
-            out+=entropy_plane(plane);
+            out+=entropy_plane(plane,high);
         }
         if(out.size()<=max_block)result.push_back(std::move(out));
     }
@@ -573,7 +573,7 @@ S binary_encode(V raw,V filtered,unsigned max_mode=1,bool high=false) {
             }
         }
         if(max_mode>=3 && i>=1 && i<=3) {
-            for(auto& candidate:entropy_candidates(tokens[i-1])) {
+            for(auto& candidate:entropy_candidates(tokens[i-1],high)) {
                 if(candidate.size()<best.payload.size()) {
                     mode=3;length=candidate.size();best={0,std::move(candidate)};
                 }

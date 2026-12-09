@@ -394,7 +394,7 @@ S ieee_numeric(V data,U rows) {
     }
     check(c.done(),"trailing IEEE column");return out;
 }
-S entropy_numeric(V data,U rows) {
+S entropy_numeric(V data,U rows,bool high=false) {
     Cursor c{data};
     unsigned style=c.byte(),predictor=c.byte(),shift=c.byte(),planes=c.byte();
     check(style<=1 && predictor<=5 && shift<=63 && planes<=(71-shift)/8,"invalid entropy header");
@@ -403,9 +403,10 @@ S entropy_numeric(V data,U rows) {
         unsigned w=c.byte();if(!w)continue;
         check(w<=8,"invalid entropy plane width");
         unsigned codec=c.byte();U stored=c.var(),n=(rows*w+7)/8;
-        check((codec==0 || codec==1 || codec==7 || codec==9 || codec==12) && stored>0 && stored<=n && n<=max_block,
+        check((codec==0 || codec==1 || codec==7 || codec==9 || codec==12 || (high && codec==20)) && stored>0 && stored<=n && n<=max_block,
               "invalid entropy plane framing");
-        auto raw=decode_block(codec,c.take(std::size_t(stored)),std::size_t(n));
+        auto payload=c.take(std::size_t(stored));
+        auto raw=codec==20?high_context(payload,std::size_t(n)):decode_block(codec,payload,std::size_t(n));
         unsigned acc=0,used=0;std::size_t j=0;
         for(auto& r:residual) {
             while(used<w){acc|=unsigned(static_cast<unsigned char>(raw[j++]))<<used;used+=8;}
@@ -444,7 +445,7 @@ S binary_columns(V data,std::size_t n,unsigned max_mode=1,bool high=false) {
         auto e=entries[i];
         auto payload=c.take(static_cast<std::size_t>(e.stored));
         auto raw=e.codec==20?high_context(payload,static_cast<std::size_t>(e.length)):decode_block(e.codec,payload,static_cast<std::size_t>(e.length));
-        columns[i]=e.mode==3?entropy_numeric(raw,rows):e.mode==2?ieee_numeric(raw,rows):e.mode?binary_numeric(raw,rows):std::move(raw);views[i]=columns[i];
+        columns[i]=e.mode==3?entropy_numeric(raw,rows,high):e.mode==2?ieee_numeric(raw,rows):e.mode?binary_numeric(raw,rows):std::move(raw);views[i]=columns[i];
         total+=columns[i].size();check(total<=max_block,"expanded binary columns exceed limit");
     }
     check(c.done(),"trailing binary directory");return restore(rows,views,n);

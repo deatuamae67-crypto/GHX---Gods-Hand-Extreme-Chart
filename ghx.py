@@ -342,7 +342,10 @@ def compress(raw, profile):
             except ValueError:
                 pass
     if profile=="absolute" and len(filtered)<=MAX_BLOCK:
-        cache={}
+        cache={};plane_cache={}
+        def encode_context_plane(data):
+            if data not in plane_cache:plane_cache[data]=ghx_context.encode(data)
+            return plane_cache[data]
         def choose_context(data):
             if data not in cache:
                 chosen=choose_column(data)
@@ -353,9 +356,8 @@ def compress(raw, profile):
             return cache[data]
         try:
             candidate=ghx_binary.encode(raw,filtered,choose_context,ghx_ieee.candidates,
-                                         lambda tokens:ghx_entropy.candidates(tokens,zstd))
-            if len(candidate)<len(best[1]) and ghx_binary.decode(candidate,len(raw),decompress,
-                    ghx_ieee.expand,ghx_entropy.expand,ghx_context.decode)==raw:
+                                         lambda tokens:ghx_entropy.candidates(tokens,zstd,encode_context_plane))
+            if len(candidate)<len(best[1]) and decompress(20,candidate,len(raw))==raw:
                 offer(20,candidate)
         except ValueError:
             pass
@@ -366,7 +368,8 @@ def decompress(codec, packed, size):
     if not 0 < size <= MAX_BLOCK:
         fail("invalid decoded size")
     if codec == 20:
-        return ghx_binary.decode(packed,size,decompress,ghx_ieee.expand,ghx_entropy.expand,ghx_context.decode)
+        return ghx_binary.decode(packed,size,decompress,ghx_ieee.expand,
+                                 lambda d,n,u:ghx_entropy.expand(d,n,u,ghx_context.decode),ghx_context.decode)
     if codec == 19:
         return ghx_cross.decode(packed,size,decompress)
     if codec == 18:

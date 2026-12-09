@@ -25,7 +25,7 @@ def residuals(values,predictor):
         yield fold(r) if predictor>=4 else r
         gap=(v-last)&MASK;last=v
 
-def encode_plane(data,zstd=None):
+def encode_plane(data,zstd=None,context_encoder=None):
     # The symbols are bytes. Bit packing is a separate reversible option.
     width=max(data).bit_length()
     if not width:return b"\0"
@@ -38,12 +38,14 @@ def encode_plane(data,zstd=None):
         if zstd is not None:
             packed=zstd.ZstdCompressor(level=9,write_content_size=True,write_checksum=True).compress(raw)
             if zstd.get_frame_parameters(packed).window_size<=c.LIMIT:candidates.append((7,packed))
+        if context_encoder is not None and 32<=len(raw)<=4096:
+            candidates.append((20,context_encoder(raw)))
         for codec,packed in candidates:
             entry=bytearray((w,codec));c.put(entry,len(packed));entry.extend(packed)
             if best is None or len(entry)<len(best):best=entry
     return bytes(best)
 
-def candidates(tokens,zstd=None):
+def candidates(tokens,zstd=None,context_encoder=None):
     parsed=ieee.words(tokens)
     if parsed is None:return
     style,values=parsed
@@ -57,10 +59,10 @@ def candidates(tokens,zstd=None):
         out=bytearray((style,predictor,shift,nplanes))
         for p in range(nplanes):
             plane=bytes((r>>(shift+8*p))&255 for r in res)
-            out+=encode_plane(plane,zstd)
+            out+=encode_plane(plane,zstd,context_encoder)
         if len(out)<=c.LIMIT:yield bytes(out)
 
-def expand(data,count,unpack):
+def expand(data,count,unpack,context_decoder=None):
     cur=c.Cursor(data)
     style,predictor,shift,nplanes=cur.take(4)
     if style>1 or predictor>5 or shift>63 or nplanes>8 or nplanes>(64-shift+7)//8:
@@ -71,8 +73,9 @@ def expand(data,count,unpack):
         if w==0:continue
         if w>8:raise ValueError("invalid entropy plane width")
         codec=cur.take(1)[0];stored=cur.var();size=(count*w+7)//8
-        if codec not in SUB or not 0<stored<=size<=c.LIMIT:raise ValueError("invalid entropy plane")
-        raw=unpack(codec,cur.take(stored),size)
+        if (codec not in SUB and not (codec==20 and context_decoder is not None)) or not 0<stored<=size<=c.LIMIT:raise ValueError("invalid entropy plane")
+        payload=cur.take(stored)
+        raw=context_decoder(payload,size) if codec==20 else unpack(codec,payload,size)
         for i,b in enumerate(unbits(c.Cursor(raw),count,w)):
             x=b<<(shift+8*p)
             if x>MASK:raise ValueError("entropy residual overflow")
