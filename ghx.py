@@ -176,7 +176,7 @@ class JSONStream:
             self.expect(",")
 
 
-def parse_chart(source, emit):
+def parse_chart(source, emit, emit_section=None):
     stream = JSONStream(source)
 
     def notes():
@@ -194,7 +194,9 @@ def parse_chart(source, emit):
 
                 stream.array(note)
                 return []
-            sections.append(stream.object(member))
+            value=stream.object(member)
+            if emit_section is None:sections.append(value)
+            else:emit_section(i,value)
         stream.array(section)
         return sections
 

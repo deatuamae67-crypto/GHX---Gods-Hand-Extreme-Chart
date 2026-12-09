@@ -19,6 +19,7 @@ import ghx
 import ghx_index
 import ghx_segment
 import ghx_trained
+import ghx_sections
 
 ENTRY=struct.Struct("<QQII32s")
 PAGE_ROWS_MAX=4096
@@ -127,12 +128,12 @@ class PagedReader(ghx.Reader):
     def _open(self):
         f=self.file
         magic,revision=ghx.HEADER.unpack(ghx.exact_read(f,8))
-        if magic!=b"GHX1" or revision not in (3,4,5):ghx.fail("expected paged revision 3/4/5")
+        if magic!=b"GHX1" or revision not in (3,4,5,6):ghx.fail("expected paged revision 3/4/5/6")
         size=f.seek(0,os.SEEK_END)
         if size<60:ghx.fail("truncated paged archive")
         f.seek(size-52)
         tag,start,length,checksum=ghx.FOOTER.unpack(ghx.exact_read(f,52))
-        if tag!=(b"GHP5" if revision==5 else b"GHP4" if revision==4 else b"GHP3") or not 8<=start<=size-52 or not ROOT.size<length<=ghx.manifest_budget()+ROOT.size or start+length+52!=size:
+        if tag!=(b"GHP6" if revision==6 else b"GHP5" if revision==5 else b"GHP4" if revision==4 else b"GHP3") or not 8<=start<=size-52 or not ROOT.size<length<=ghx.manifest_budget()+ROOT.size or start+length+52!=size:
             ghx.fail("invalid paged root bounds")
         f.seek(start);stored=ghx.exact_read(f,length)
         if ghx.digest(stored)!=checksum:ghx.fail("paged root hash mismatch")
@@ -144,9 +145,11 @@ class PagedReader(ghx.Reader):
         root=ghx.decode_json(expand(stored[ROOT.size:],n,mode))
         keys={"chart","notes","blocks","page_rows","block_end","directory","directory_sha256","indexed"}
         if revision==5:keys.add("models")
+        if revision==6:keys.update(ghx_sections.KEYS)
         if type(root) is not dict or set(root)!=keys:ghx.fail("invalid paged root schema")
         self.models=ghx_trained.check_models(root["models"]) if revision==5 else None
-        self.chart=root["chart"];self.sections=ghx.sections_of(self.chart)
+        self.root_chart=root["chart"];self.sections=ghx.sections_of(self.root_chart)
+        if revision==6 and self.sections:ghx.fail("section-paged root notes must be empty")
         self.total=root["notes"];self.block_count=root["blocks"];self.page_rows=root["page_rows"]
         self.end=root["block_end"];self.directory=root["directory"]
         self.indexed=root["indexed"]
@@ -156,7 +159,9 @@ class PagedReader(ghx.Reader):
         if not 1<=self.page_rows<=PAGE_ROWS_MAX or type(self.indexed) is not bool:
             ghx.fail("invalid paged layout")
         self.page_count=(self.block_count+self.page_rows-1)//self.page_rows
-        if not 8<=self.end<=self.directory<=start or self.directory+self.page_count*ENTRY.size!=start:
+        block_directory_end=self.directory+self.page_count*ENTRY.size
+        directory_end=root["section_start"] if revision==6 else start
+        if type(directory_end) is not int or not 8<=self.end<=self.directory<=directory_end<=start or block_directory_end!=directory_end:
             ghx.fail("invalid directory extent")
         if self.block_count>(self.end-8)//(36 if revision>=4 else 53) or self.block_count>self.total:
             ghx.fail("impossible block count")
@@ -176,10 +181,19 @@ class PagedReader(ghx.Reader):
             next_page+=stored_len;previous=first
         if next_page!=self.directory or h.hexdigest()!=expected:
             ghx.fail("directory extent or hash mismatch")
+        if revision==6:self.sections=ghx_sections.Sections(f,root,start,block_directory_end,self.cache_pages)
         self.revision=revision;self.compressed_manifest=bool(mode)
         self.manifest=root
         self.offsets=Column(self,0)
         self.temporal=Column(self,1) if self.indexed else None
+
+    @property
+    def chart(self):
+        """Explicit full metadata materialization for compatibility callers."""
+        if self.revision!=6:return self.root_chart
+        song=dict(self.root_chart["song"]);song["notes"]=list(self.sections)
+        result=dict(self.root_chart);result["song"]=song
+        return result
 
     def decode_payload(self,codec,payload,size):
         if codec==27:
@@ -245,7 +259,8 @@ class PageSpool:
         self.pages.write(stored)
         self.pending.clear();self.pending_bytes=2;self.first=None
 
-    def finish(self,out,chart,total):
+    def finish(self,out,chart,total,sections=None):
+        if sections is not None and (not self.compact_blocks or self.models is not None):ghx.fail("section pages require untrained compact blocks")
         self.flush()
         block_end=out.tell()
         self.pages.seek(0)
@@ -262,10 +277,13 @@ class PageSpool:
             "page_rows":self.page_rows,"block_end":block_end,"directory":directory,
             "directory_sha256":h.hexdigest(),"indexed":self.indexed}
         if self.models is not None:metadata["models"]=self.models
+        if sections is not None:
+            if ghx.sections_of(chart):ghx.fail("section-paged root notes must be empty")
+            metadata.update(sections.finish(out))
         root=ghx.encode_json(metadata).encode("utf-8")
         if len(root)>ghx.manifest_budget():ghx.fail("root exceeds metadata budget")
         stored=envelope(root);offset=out.tell();out.write(stored)
-        out.write(ghx.FOOTER.pack(b"GHP5" if self.models is not None else b"GHP4" if self.compact_blocks else b"GHP3",offset,len(stored),ghx.digest(stored)))
+        out.write(ghx.FOOTER.pack(b"GHP6" if sections is not None else b"GHP5" if self.models is not None else b"GHP4" if self.compact_blocks else b"GHP3",offset,len(stored),ghx.digest(stored)))
 
 
 def write_block(out,codec,rows,size,checksum,payload,compact=False):
@@ -276,7 +294,7 @@ def write_block(out,codec,rows,size,checksum,payload,compact=False):
 
 
 def pack(source,destination,profile="absolute",block_size=1<<20,page_rows=256,indexed=True,
-         max_notes=ghx.DEFAULT_LIMIT,adaptive=False,compact_blocks=False):
+         max_notes=ghx.DEFAULT_LIMIT,adaptive=False,compact_blocks=False,section_rows=None):
     """Write revision 3 directly; never build a complete flat block index."""
     if profile not in ghx.PROFILES or type(block_size) is not int or not 1<=block_size<=ghx.MAX_BLOCK:
         ghx.fail("invalid compression settings")
@@ -287,14 +305,19 @@ def pack(source,destination,profile="absolute",block_size=1<<20,page_rows=256,in
     ghx.distinct(source,destination);dest=Path(destination)
     if dest.exists() or dest.is_symlink():ghx.fail("destination exists")
     import validate_paged
+    if section_rows is not None:
+        if type(section_rows) is not int or not 1<=section_rows<=4096:ghx.fail("invalid section rows")
+        compact_blocks=True
     with tempfile.TemporaryDirectory(prefix=".ghx-paged-pack-",dir=dest.parent) as tmp:
         candidate=Path(tmp)/"candidate.ghx"
         expected=hashlib.sha256();raw=bytearray();count=total=0
         bounds=ghx_index.Bounds()
         with open(source,encoding="utf-8") as src,candidate.open("wb") as out, \
-                tempfile.TemporaryFile(dir=tmp) as pages,tempfile.TemporaryFile(dir=tmp) as entries:
+                tempfile.TemporaryFile(dir=tmp) as pages,tempfile.TemporaryFile(dir=tmp) as entries, \
+                tempfile.TemporaryFile(dir=tmp) as section_pages,tempfile.TemporaryFile(dir=tmp) as section_entries:
             spool=PageSpool(pages,entries,page_rows,indexed,compact_blocks)
-            out.write(ghx.HEADER.pack(b"GHX1",4 if compact_blocks else 3))
+            section_spool=ghx_sections.SectionSpool(section_pages,section_entries,section_rows) if section_rows is not None else None
+            out.write(ghx.HEADER.pack(b"GHX1",6 if section_spool is not None else 4 if compact_blocks else 3))
             def flush():
                 nonlocal count,bounds
                 if not count:return
@@ -314,13 +337,15 @@ def pack(source,destination,profile="absolute",block_size=1<<20,page_rows=256,in
                 if raw and len(raw)+len(record)>block_size:flush()
                 if indexed:bounds.add(note)
                 raw.extend(record);expected.update(record);count+=1;total+=1
-            chart=ghx.parse_chart(src,emit);flush()
-            spool.finish(out,chart,total);out.flush();os.fsync(out.fileno())
+            chart=ghx.parse_chart(src,emit,section_spool.append if section_spool is not None else None);flush()
+            spool.finish(out,chart,total,section_spool);out.flush();os.fsync(out.fileno())
         report=validate_paged.validate(candidate,max_notes)
         if report["actual_notes"]!=total or report["record_sha256"]!=expected.hexdigest():
             ghx.fail("independent record digest mismatch")
         with PagedReader(candidate) as reader:
-            if ghx.encode_json(reader.chart)!=ghx.encode_json(chart):ghx.fail("root metadata mismatch")
+            if ghx.encode_json(reader.root_chart)!=ghx.encode_json(chart):ghx.fail("root metadata mismatch")
+            if section_spool is not None and (report["section_page_sha256"]!=section_spool.digest.hexdigest() or len(reader.sections)!=section_spool.count):
+                ghx.fail("section metadata digest mismatch")
         os.link(candidate,dest)
     return total
 
@@ -392,7 +417,7 @@ def reframe(source,destination,compact_blocks=True,page_rows=None,max_notes=ghx.
     if dest.exists() or dest.is_symlink():ghx.fail("destination exists")
     report=validate_paged.validate(source,max_notes)
     with PagedReader(source) as reader,tempfile.TemporaryDirectory(prefix=".ghx-reframe-",dir=dest.parent) as tmp:
-        if reader.revision==5:ghx.fail("use restore for trained archives; reframing would lose the bank")
+        if reader.revision in (5,6):ghx.fail("use restore for trained or section-paged archives; reframing would lose metadata")
         width=reader.page_rows if page_rows is None else page_rows
         if type(width) is not int or not 1<=width<=PAGE_ROWS_MAX:ghx.fail("invalid page rows")
         candidate=Path(tmp)/"candidate.ghx"
@@ -423,7 +448,8 @@ def restore(source,destination,max_notes=ghx.DEFAULT_LIMIT,compressed_manifest=T
     if dest.exists() or dest.is_symlink():ghx.fail("destination exists")
     source_report=validate_paged.validate(source,max_notes);n=source_report["actual_notes"]
     with PagedReader(source) as reader, tempfile.TemporaryDirectory(prefix=".ghx-unpage-",dir=dest.parent) as tmp:
-        meta={"chart":reader.chart,"notes":n,"blocks":[]}
+        chart=reader.chart
+        meta={"chart":chart,"notes":n,"blocks":[]}
         if reader.indexed:meta["temporal"]=[[str(x) for x in row] for row in reader.temporal]
         candidate=Path(tmp)/"candidate.ghx"
         with candidate.open("wb") as out:
@@ -441,7 +467,7 @@ def restore(source,destination,max_notes=ghx.DEFAULT_LIMIT,compressed_manifest=T
         if validate_ghx.validate(candidate,max_notes)["actual_notes"]!=n:ghx.fail("restore validation failed")
         ordered=hashlib.sha256()
         with ghx.Reader(candidate) as restored:
-            if ghx.encode_json(restored.chart)!=ghx.encode_json(reader.chart):
+            if ghx.encode_json(restored.chart)!=ghx.encode_json(chart):
                 ghx.fail("restore metadata mismatch")
             for i in range(len(restored.offsets)):
                 codec,count,size,checksum,payload=restored.block_payload(i)
@@ -525,6 +551,7 @@ def main():
             q.add_argument("--page-rows",type=int)
         if name=="pack":
             q.add_argument("--compact-blocks",action="store_true")
+            q.add_argument("--section-rows",type=int,help="experimental revision 6; page section metadata")
             q.add_argument("--profile",choices=ghx.PROFILES,default="absolute")
             q.add_argument("--block-size",type=int,default=1<<20)
             q.add_argument("--no-index",action="store_true")
@@ -541,7 +568,7 @@ def main():
     a=p.parse_args()
     try:
         if a.command=="optimize" and a.adaptive_blocks and a.optimize_segments:ghx.fail("conflicting segmentation options")
-        if a.command=="pack":print(json.dumps({"actual_notes":pack(a.source,a.destination,a.profile,a.block_size,a.page_rows,not a.no_index,a.max_notes,a.adaptive_blocks,a.compact_blocks)}))
+        if a.command=="pack":print(json.dumps({"actual_notes":pack(a.source,a.destination,a.profile,a.block_size,a.page_rows,not a.no_index,a.max_notes,a.adaptive_blocks,a.compact_blocks,a.section_rows)}))
         elif a.command=="optimize":
             print(json.dumps(optimize(a.source,a.destination,a.profile,a.block_sizes,a.page_targets,not a.no_index,a.max_notes,a.adaptive_blocks,a.optimize_segments,a.optimize_headers)))
         elif a.command=="convert":print(json.dumps({"actual_notes":convert(a.source,a.destination,a.page_rows,a.max_notes)}))
@@ -553,7 +580,7 @@ def main():
         else:
             with PagedReader(a.source) as r:
                 print(json.dumps({"revision":r.revision,"declared_notes":r.total,"blocks":len(r.offsets),"pages":r.page_count,
-                                  "indexed":r.indexed,"status":"root and directory checked; notes not verified"}))
+                                  "indexed":r.indexed,"sections":len(r.sections),"status":"root and directories checked; notes not verified"}))
     except (ValueError,OSError,EOFError,zlib.error,RecursionError) as e:
         p.exit(1,"GHX paged: "+str(e)+"\n")
 

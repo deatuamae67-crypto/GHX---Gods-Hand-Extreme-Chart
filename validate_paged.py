@@ -82,15 +82,60 @@ def trained(data,expected,models):
     return inverse_columns(struct.pack("<6I",rows,*map(len,columns))+b"".join(columns),expected)
 
 
+class SectionPages:
+    """Independent validation and single-page cache; no reference reader import."""
+    def __init__(self,f,root,start,block_directory_end):
+        self.f=f
+        self.count,self.rows,self.begin,self.directory=(root[k] for k in ("section_count","section_rows","section_start","section_directory"))
+        require(all(type(x) is int for x in (self.count,self.rows,self.begin,self.directory)) and
+                0<=self.count<=2**32 and 1<=self.rows<=4096 and
+                block_directory_end==self.begin<=self.directory<=start,"invalid section bounds")
+        self.pages=(self.count+self.rows-1)//self.rows
+        require(self.directory+48*self.pages==start,"invalid section directory extent")
+        h=hashlib.sha256();pos=self.begin;f.seek(self.directory)
+        for _ in range(self.pages):
+            entry=read_exact(f,48);h.update(entry)
+            offset,stored,raw,_=struct.unpack("<QII32s",entry)
+            require(offset==pos and 0<stored<=raw<=8*1024**2 and stored<=self.directory-pos,"invalid section entry")
+            pos+=stored
+        require(pos==self.directory and h.hexdigest()==root["section_directory_sha256"],"invalid section directory hash")
+        self.cached=-1;self.values=[]
+        digest=hashlib.sha256()
+        for i in range(self.pages):
+            data,values=self.read_page(i)
+            digest.update(struct.pack("<Q",len(data)));digest.update(data)
+        self.digest=digest.hexdigest()
+
+    def read_page(self,i):
+        self.f.seek(self.directory+i*48)
+        pos,stored,raw,checksum=struct.unpack("<QII32s",read_exact(self.f,48))
+        self.f.seek(pos);data=read_exact(self.f,stored)
+        require(hashlib.sha256(data).digest()==checksum,"bad section page hash")
+        data=expand(data,raw);values=load_json(data)
+        require(type(values) is list and len(values)==min(self.rows,self.count-i*self.rows) and
+                all(type(s) is dict and ("sectionNotes" not in s or s["sectionNotes"]==[]) for s in values),
+                "invalid section page skeleton")
+        return data,values
+
+    def __len__(self):return self.count
+
+    def __getitem__(self,i):
+        require(0<=i<self.count,"invalid section ordinal")
+        p,j=divmod(i,self.rows)
+        if p!=self.cached:
+            _,self.values=self.read_page(p);self.cached=p
+        return self.values[j]
+
+
 def validate(path,max_notes=10_000_000):
     require(type(max_notes) is int and max_notes>=0,"invalid note budget")
     with open(path,"rb") as f:
         magic,revision=struct.unpack("<4sI",read_exact(f,8))
-        require(magic==b"GHX1" and revision in (3,4,5),"unsupported paged header")
+        require(magic==b"GHX1" and revision in (3,4,5,6),"unsupported paged header")
         size=f.seek(0,os.SEEK_END);require(size>=60,"short archive")
         f.seek(size-52)
         tag,start,length,checksum=struct.unpack("<4sQQ32s",read_exact(f,52))
-        require(tag==(b"GHP5" if revision==5 else b"GHP4" if revision==4 else b"GHP3") and 8<=start and 9<length<=manifest_budget()+9 and start+length+52==size,"bad root extent")
+        require(tag==(b"GHP6" if revision==6 else b"GHP5" if revision==5 else b"GHP4" if revision==4 else b"GHP3") and 8<=start and 9<length<=manifest_budget()+9 and start+length+52==size,"bad root extent")
         f.seek(start);stored=read_exact(f,length)
         require(hashlib.sha256(stored).digest()==checksum,"bad root hash")
         mode,n=struct.unpack_from("<BQ",stored)
@@ -99,6 +144,7 @@ def validate(path,max_notes=10_000_000):
         root=load_json(expand(stored[9:],n))
         keys={"chart","notes","blocks","page_rows","block_end","directory","directory_sha256","indexed"}
         if revision==5:keys.add("models")
+        if revision==6:keys.update(("section_count","section_rows","section_start","section_directory","section_directory_sha256"))
         require(type(root) is dict and set(root)==keys,"invalid root")
         models=root.get("models")
         if revision==5:
@@ -116,7 +162,8 @@ def validate(path,max_notes=10_000_000):
         indexed=root["indexed"]
         require(type(indexed) is bool and expected<=max_notes and 1<=rows<=4096 and 8<=end<=directory<=start,"invalid root limits")
         pages=(blocks+rows-1)//rows
-        require(directory+56*pages==start and blocks<=(end-8)//(36 if revision>=4 else 53) and blocks<=expected,"invalid directory extent")
+        directory_end=root["section_start"] if revision==6 else start
+        require(type(directory_end) is int and directory+56*pages==directory_end<=start and blocks<=(end-8)//(36 if revision>=4 else 53) and blocks<=expected,"invalid directory extent")
         require(blocks or (end==8 and expected==0),"invalid empty file")
         h=hashlib.sha256();f.seek(directory);page_pos=end;previous=7
         for i in range(pages):
@@ -125,6 +172,9 @@ def validate(path,max_notes=10_000_000):
             require(pos==page_pos and 0<stored_len<=raw_len<=8*1024**2 and previous<first<end and (i!=0 or first==8),"invalid directory entry")
             page_pos+=stored_len;previous=first
         require(page_pos==directory and h.hexdigest()==root["directory_sha256"],"directory hash or length mismatch")
+        if revision==6:
+            require(not sections,"section-paged root notes must be empty")
+            sections=SectionPages(f,root,start,directory_end)
         physical=8;previous_section=-1;total=0;record_digest=hashlib.sha256()
         for i in range(pages):
             f.seek(directory+56*i)
@@ -197,4 +247,6 @@ def validate(path,max_notes=10_000_000):
                 require(found==declared and (not indexed or bounds==(low,high,latest)),"block count or bounds mismatch")
                 physical=limit
         require(physical==end and total==expected,"final extent or count mismatch")
-        return {"actual_notes":total,"blocks":blocks,"pages":pages,"record_sha256":record_digest.hexdigest(),"valid":True}
+        result={"actual_notes":total,"blocks":blocks,"pages":pages,"record_sha256":record_digest.hexdigest(),"valid":True}
+        if revision==6:result.update(section_count=len(sections),section_page_sha256=sections.digest)
+        return result
