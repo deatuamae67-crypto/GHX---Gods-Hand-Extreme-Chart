@@ -2,6 +2,9 @@ from decimal import Decimal
 import random
 import struct
 import unittest
+import zlib
+import ghx_mixed
+import ghx_rans
 
 import ghx
 import ghx_binary
@@ -24,7 +27,35 @@ def forced(raw,numeric):
     return bytes(head)+b"".join(streams)
 
 
+def forced_models():
+    # Test each permitted byte codec as a plane, not merely as a whole block.
+    # IEEE words have only the low byte nonconstant; all values are finite.
+    data=bytes((i%8)*17 for i in range(2048))
+    words=[0x3ff0000000000000|b for b in data]
+    raw=make_rows([ieee.render(w,0) for w in words])
+    models=[(0,data),(1,zlib.compress(data,9)),(9,ghx_rans.encode(data)),
+            (12,ghx_mixed.context_encode(data))]
+    if ghx.zstd is not None:
+        models.append((7,ghx.zstd.ZstdCompressor(write_checksum=True).compress(data)))
+    for codec,packed in models:
+        assert len(packed)<=len(data)
+        numeric=bytearray((0,0,0,8,8,codec));c.put(numeric,len(packed));numeric+=packed
+        # Six intervening bytes of the constant exponent word, then top byte.
+        for p in range(1,8):
+            b=(0x3ff0000000000000>>(8*p))&255
+            if not b:numeric.append(0)
+            else:
+                numeric+=bytes((8,0));c.put(numeric,len(data));numeric+=bytes([b])*len(data)
+        yield codec,raw,forced(raw,numeric)
+
+
 class EntropyTests(unittest.TestCase):
+    def test_force_plane_models(self):
+        for codec,raw,payload in forced_models():
+            for decode in (ghx.decompress,validator.decode):
+                self.assertEqual(decode(18,payload,len(raw)),raw,codec)
+
+
     def test_six_predictors_exact(self):
         words=[0,1,2,(1<<52)-1,1<<52,0x3fb999999999999a,
                0x7fefffffffffffff,0x8000000000000000,0x8000000000000001,

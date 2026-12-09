@@ -132,6 +132,8 @@ def main():
             path.write_bytes(archive([(18,ieee_raw,packed,len(tokens))]))
             assert run("records",path)==ieee_raw
             print("native entropy predictor",numeric[1],"OK",flush=True)
+        # All six entropy predictors have a finite, explicit record stream.
+        assert len(list(ghx_entropy.candidates(tokens,ghx.zstd)))==6
         # Multiple blocks, global ordering, empty chart and truncation.
         first=b"".join(struct.pack("<II",0,len(n))+n for n in (b"[0,0,0]",b"[1,0,0]"))
         second=struct.pack("<II",1,7)+b"[2,1,0]"

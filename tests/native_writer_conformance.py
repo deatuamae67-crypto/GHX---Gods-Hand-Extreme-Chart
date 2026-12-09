@@ -14,7 +14,7 @@ from native_conformance import rows as fixture_rows
 from test_ieee import exact_tokens, make_rows, forced as force_ieee
 import ghx_ieee
 import ghx_entropy
-from test_entropy import forced as force_entropy
+from test_entropy import forced as force_entropy, forced_models
 
 
 def main():
@@ -72,6 +72,12 @@ def main():
                 forced_path.write_bytes(force_entropy(raw,numeric))
                 subprocess.run([str(args.encoder_test.resolve()),"--decode","18",
                                 str(forced_path),str(fixture)],check=True,timeout=60)
+        for codec,raw,packed in forced_models():
+            fixture.write_bytes(raw)
+            forced_path=root/"entropy-model.bin";forced_path.write_bytes(packed)
+            subprocess.run([str(args.encoder_test.resolve()),"--decode","18",
+                            str(forced_path),str(fixture)],check=True,timeout=60)
+            print("native entropy plane codec",codec,"OK",flush=True)
         print("native IEEE and entropy extreme-value render tests passed",flush=True)
         src=root/"source.json"
         rng=random.Random(921)
