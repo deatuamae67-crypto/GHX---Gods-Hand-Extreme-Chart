@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -21,6 +22,8 @@ public:
     explicit Reader(const std::filesystem::path& path);
     Reader(const Reader&) = delete;
     Reader& operator=(const Reader&) = delete;
+    unsigned revision() const noexcept { return revision_; }
+    const std::vector<std::array<std::string,3>>& temporal_index() const noexcept { return temporal_; }
     std::uint64_t declared_notes() const noexcept { return total_; }
     std::size_t blocks() const noexcept { return offsets_.size(); }
     const std::string& manifest_json() const noexcept { return manifest_; }
@@ -34,6 +37,8 @@ public:
                             std::uint64_t budget = default_note_budget);
 private:
     std::ifstream file_;
+    unsigned revision_ = 1;
+    std::vector<std::array<std::string,3>> temporal_;
     std::uint64_t manifest_offset_ = 0, total_ = 0;
     std::string manifest_;
     std::vector<std::uint64_t> offsets_;
