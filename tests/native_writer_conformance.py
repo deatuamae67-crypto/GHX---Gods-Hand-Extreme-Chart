@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 
 import ghx
+import ghx_edit
 import validate_ghx
 from native_conformance import rows as fixture_rows
 
@@ -70,6 +71,40 @@ def main():
                         assert run("overlap",dst,"0","1000")==run("overlap",dst,"0","1000","--trusted-index")
                 assert outputs[0]==outputs[1],(profile,indexed,"parallel order differs")
                 print("native writer",profile,"indexed",indexed,"OK",flush=True)
+        # Optimize complete validated archives, with deterministic tie breaking.
+        choices=(4096,8192,16384)
+        candidates=[]
+        for target in choices:
+            path=root/f"candidate-{target}.ghx"
+            run("pack",src,path,"--profile","balanced","--workers",2,
+                "--indexed","--block-size",target)
+            candidates.append((path.stat().st_size,target,path))
+        size,target,winner=min(candidates)
+        optimized=root/"optimized.ghx"
+        report=json.loads(run("pack",src,optimized,"--profile","balanced","--workers",2,
+                              "--indexed","--optimize-blocks",*choices))
+        assert report["actual_notes"]==count
+        assert report["bytes"]==size and report["block_size"]==target
+        assert optimized.read_bytes()==winner.read_bytes()
+        assert validate_ghx.validate(optimized)["actual_notes"]==count
+        # The Python transactional editor must interoperate with native archives
+        # and preserve untouched compressed block bytes.
+        edited=root/"edited.ghx"
+        with ghx.Reader(optimized) as reader:
+            expected=list(reader.records())
+        result=ghx_edit.edit(optimized,edited,{"operations":[
+            {"op":"delete","index":1},
+            {"op":"replace","index":2,"section":0,"note":[12,3,200]},
+            {"op":"insert","index":2,"section":0,"note":[11,3,0]}
+        ]},"fast",4096)
+        expected[2]=(0,[12,3,200])
+        expected[1]=(0,[11,3,0])
+        with ghx.Reader(edited) as reader:
+            assert list(reader.records())==expected
+        assert result["copied_blocks"]>0
+        assert json.loads(run("validate",edited))["actual_notes"]==count
+        assert run("overlap",edited,"0","1000")==run("overlap",edited,"0","1000","--trusted-index")
+        print("native optimizer and selective editor interoperability passed",flush=True)
         dst=root/"bad.ghx"
         for bad in ['{"song":{"notes":[{"sectionNotes":[[1,2]]}]}}',
                     '{"song":{"notes":[{"sectionNotes":[[1,2,0],[1 2,3,4]]}]}}',
