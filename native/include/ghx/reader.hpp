@@ -23,7 +23,8 @@ inline constexpr std::uint64_t default_note_budget = 10000000;
 class Reader {
 public:
     // trust_directory skips global directory hashing; only for immutable, previously verified archives.
-    explicit Reader(const std::filesystem::path& path,bool trust_directory=false);
+    explicit Reader(const std::filesystem::path& path,bool trust_directory=false,
+                    std::uint64_t logical_size=0);
     Reader(const Reader&) = delete;
     Reader& operator=(const Reader&) = delete;
     unsigned revision() const noexcept { return revision_; }

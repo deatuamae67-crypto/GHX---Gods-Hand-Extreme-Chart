@@ -207,11 +207,12 @@ void note_shape(V data) {
 }
 }
 void validate_note_json(V data) { note_shape(data); }
-Reader::Reader(const std::filesystem::path& path,bool trust_directory):file_(path,std::ios::binary),trusted_directory_(trust_directory) {
+Reader::Reader(const std::filesystem::path& path,bool trust_directory,U logical_size):file_(path,std::ios::binary),trusted_directory_(trust_directory) {
     check(bool(file_),"cannot open GHX");
     file_.seekg(0,std::ios::end);
     auto end=file_.tellg(); check(end>=std::streampos(60),"truncated GHX");
     U size=static_cast<U>(static_cast<std::streamoff>(end));
+    if(logical_size){check(logical_size>=60 && logical_size<=size,"invalid logical archive extent");size=logical_size;}
     seek(file_,0); auto header=read(file_,8);
     auto revision=le(header,4,4);
     check(V(header).substr(0,4)=="GHX1" && (revision==1 || revision==2 || revision==3 || revision==4 || revision==5 || revision==6 || revision==7),"unsupported GHX header");

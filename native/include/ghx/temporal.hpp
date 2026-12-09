@@ -25,6 +25,15 @@ void verify_hierarchy(const std::filesystem::path& archive,const std::filesystem
 HierarchyStats query_hierarchy(const std::filesystem::path& archive,const std::filesystem::path& index,
                                std::string_view begin,std::string_view end,const NoteVisitor& visitor,
                                std::uint64_t budget=default_note_budget,QueryMode mode=QueryMode::starts);
+// Single-file GHXH envelope: exact GHX prefix, GHXI bytes, 24-byte trailer.
+void embed_hierarchy(const std::filesystem::path& archive,const std::filesystem::path& output,
+                     std::uint64_t budget=default_note_budget);
+void verify_embedded_hierarchy(const std::filesystem::path& path,std::uint64_t budget=default_note_budget);
+void extract_embedded_archive(const std::filesystem::path& path,const std::filesystem::path& output,
+                              std::uint64_t budget=default_note_budget);
+HierarchyStats query_embedded_hierarchy(const std::filesystem::path& path,std::string_view begin,
+                                        std::string_view end,const NoteVisitor& visitor,
+                                        std::uint64_t budget=default_note_budget,QueryMode mode=QueryMode::starts);
 struct StreamingStats {
     std::uint64_t hits=0, misses=0, decoded_blocks=0, evictions=0;
     std::size_t cached_bytes=0, cached_blocks=0;

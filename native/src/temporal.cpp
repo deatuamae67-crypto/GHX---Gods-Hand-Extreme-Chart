@@ -456,21 +456,23 @@ S hread(std::ifstream& in,U pos,std::size_t size){
     in.clear();in.seekg(static_cast<std::streamoff>(pos));
     S out(size,'\0');check(bool(in.read(out.data(),static_cast<std::streamsize>(size))),"hierarchy read failed");return out;
 }
-S hfile_hash(const std::filesystem::path& path){
+S hfile_hash(const std::filesystem::path& path,U extent=0){
     std::ifstream in(path,std::ios::binary);check(bool(in),"cannot open file for fingerprint");
     std::unique_ptr<EVP_MD_CTX,decltype(&EVP_MD_CTX_free)> ctx(EVP_MD_CTX_new(),EVP_MD_CTX_free);
     check(ctx && EVP_DigestInit_ex(ctx.get(),EVP_sha256(),nullptr)==1,"fingerprint init failed");
     std::array<char,65536> buf{};
-    while(in){in.read(buf.data(),static_cast<std::streamsize>(buf.size()));auto n=in.gcount();
-        if(n)check(EVP_DigestUpdate(ctx.get(),buf.data(),static_cast<std::size_t>(n))==1,"fingerprint update failed");}
-    check(in.eof() && !in.bad(),"fingerprint read failed");
+    U left=extent?extent:std::filesystem::file_size(path);
+    while(left){auto n=std::min<U>(left,buf.size());
+        check(bool(in.read(buf.data(),static_cast<std::streamsize>(n))),"fingerprint read failed");
+        check(EVP_DigestUpdate(ctx.get(),buf.data(),static_cast<std::size_t>(n))==1,"fingerprint update failed");left-=n;}
     std::array<unsigned char,32> bytes{};unsigned n=0;
     check(EVP_DigestFinal_ex(ctx.get(),bytes.data(),&n)==1 && n==32,"fingerprint final failed");
     return S(reinterpret_cast<const char*>(bytes.data()),32);
 }
 struct HBinding { U size; S footer; };
-HBinding hbinding(const std::filesystem::path& path){
-    auto size=std::filesystem::file_size(path);check(size>=60,"truncated source");
+HBinding hbinding(const std::filesystem::path& path,U extent=0){
+    auto physical=std::filesystem::file_size(path);auto size=extent?extent:physical;
+    check(size>=60 && size<=physical,"truncated source");
     std::ifstream in(path,std::ios::binary);check(bool(in),"cannot open source");
     return {size,hread(in,size-52,52)};
 }
@@ -509,12 +511,14 @@ struct HTreeWriter {
     }
 };
 struct HTreeReader {
-    std::ifstream in;U size=0,pages=0,width=0,node_end=0;HRef root;S fingerprint;
-    HTreeReader(const std::filesystem::path& path,const HBinding& source,Reader& reader):in(path,std::ios::binary){
+    std::ifstream in;U size=0,pages=0,width=0,node_end=0,base=0;HRef root;S fingerprint;
+    HTreeReader(const std::filesystem::path& path,const HBinding& source,Reader& reader,U offset=0,U length=0):in(path,std::ios::binary),base(offset){
         check(bool(in),"cannot open hierarchy");
-        size=std::filesystem::file_size(path);
-        check(size>=8+hierarchy_footer && hread(in,0,8)==S("GHXI\x01\0\0\0",8),"invalid hierarchy header");
-        node_end=size-hierarchy_footer;auto f=hread(in,node_end,hierarchy_footer);
+        auto physical=std::filesystem::file_size(path);
+        check(base<=physical,"invalid hierarchy region");
+        size=length?length:physical-base;
+        check(size<=physical-base && size>=8+hierarchy_footer && hread(in,base,8)==S("GHXI\x01\0\0\0",8),"invalid hierarchy header");
+        node_end=size-hierarchy_footer;auto f=hread(in,base+node_end,hierarchy_footer);
         check(V(f).substr(0,4)=="GHIE" && hget(f,4,8)==source.size &&
               V(f).substr(12,52)==source.footer,"hierarchy source binding mismatch");
         fingerprint=f.substr(64,32);pages=hget(f,96,8);width=hget(f,104,8);root=href(f,112);
@@ -526,7 +530,7 @@ struct HTreeReader {
     HNode node(const HRef& ref,bool internal,U ceiling){
         check(ref.offset>=8 && ref.offset<=ceiling && ref.size>0 && ref.size<=max_block &&
               ref.size<=ceiling-ref.offset,"invalid hierarchy node extent");
-        auto data=hread(in,ref.offset,ref.size);check(hhash(data)==ref.digest,"hierarchy node hash mismatch");
+        auto data=hread(in,base+ref.offset,ref.size);check(hhash(data)==ref.digest,"hierarchy node hash mismatch");
         HNode result;std::size_t pos=0;
         for(auto& token:result.bounds){
             auto n=hget(data,pos,4);pos+=4;
@@ -597,10 +601,12 @@ void build_hierarchy(const std::filesystem::path& archive,const std::filesystem:
     check(hfile_hash(archive)==fingerprint,"source changed during hierarchy build");
     std::filesystem::create_hard_link(path,index);
 }
-HierarchyStats query_hierarchy(const std::filesystem::path& archive,const std::filesystem::path& index,
-                                V start,V stop,const NoteVisitor& visitor,U budget,QueryMode mode){
+namespace {
+HierarchyStats query_region(const std::filesystem::path& archive,const std::filesystem::path& index,
+                            V start,V stop,const NoteVisitor& visitor,U budget,QueryMode mode,
+                            U archive_size=0,U index_offset=0,U index_size=0){
     auto begin=Time::parse(start),end=Time::parse(stop);check(!(end<begin),"reversed time interval");
-    Reader reader(archive,true);HTreeReader tree(index,hbinding(archive),reader);
+    Reader reader(archive,true,archive_size);HTreeReader tree(index,hbinding(archive,archive_size),reader,index_offset,index_size);
     check(reader.declared_notes()<=budget,"declared note count exceeds budget");
     HierarchyStats stats;
     auto visit=[&](auto&& self,const HRef& ref,U lo,U hi,U ceiling)->void{
@@ -625,6 +631,74 @@ HierarchyStats query_hierarchy(const std::filesystem::path& archive,const std::f
     };
     if(tree.pages && begin<end)visit(visit,tree.root,0,tree.pages,tree.node_end);
     return stats;
+}
+
+struct EmbeddedExtent { U archive,index; };
+EmbeddedExtent embedded_extent(const std::filesystem::path& path){
+    auto size=std::filesystem::file_size(path);check(size>=60+164+24,"truncated embedded archive");
+    std::ifstream in(path,std::ios::binary);check(bool(in),"cannot open embedded archive");
+    auto trailer=hread(in,size-24,24);
+    check(V(trailer).substr(0,4)=="GHXH" && hget(trailer,4,4)==1,"invalid GHXH trailer");
+    auto a=hget(trailer,8,8),i=hget(trailer,16,8);
+    check(a>=60 && i>=164 && a<=size-24 && i==size-24-a,"invalid embedded extents");
+    return {a,i};
+}
+void hcopy(const std::filesystem::path& source,std::ostream& out,U extent){
+    std::ifstream in(source,std::ios::binary);check(bool(in),"cannot open source for copy");
+    std::array<char,65536> buf{};
+    while(extent){auto n=std::min<U>(extent,buf.size());
+        check(bool(in.read(buf.data(),static_cast<std::streamsize>(n))),"source copy read failed");
+        out.write(buf.data(),static_cast<std::streamsize>(n));check(bool(out),"source copy write failed");extent-=n;}
+}
+}
+HierarchyStats query_hierarchy(const std::filesystem::path& archive,const std::filesystem::path& index,
+                                V start,V stop,const NoteVisitor& visitor,U budget,QueryMode mode){
+    return query_region(archive,index,start,stop,visitor,budget,mode);
+}
+void verify_embedded_hierarchy(const std::filesystem::path& path,U budget){
+    auto extent=embedded_extent(path);
+    auto fingerprint=hfile_hash(path,extent.archive);
+    Reader reader(path,false,extent.archive);
+    HTreeReader tree(path,hbinding(path,extent.archive),reader,extent.archive,extent.index);
+    check(fingerprint==tree.fingerprint,"embedded source fingerprint mismatch");
+    reader.visit_all({},budget);
+    if(tree.pages)check(tree.verify(tree.root,0,tree.pages,tree.node_end,reader).first==8,"hierarchy leading gap");
+    check(hfile_hash(path,extent.archive)==fingerprint,"embedded archive changed during verification");
+}
+void embed_hierarchy(const std::filesystem::path& archive,const std::filesystem::path& output,U budget){
+    check(!std::filesystem::exists(output),"embedded destination exists");
+    HTemp temp(output);auto index=temp.dir/"index.ghxi",candidate=temp.dir/"embedded.ghx";
+    build_hierarchy(archive,index,budget);
+    auto a=std::filesystem::file_size(archive),i=std::filesystem::file_size(index);
+    check(a<=std::numeric_limits<U>::max()-24 && i<=std::numeric_limits<U>::max()-24-a,"embedded extent overflow");
+    {
+        std::ofstream out(candidate,std::ios::binary);check(bool(out),"cannot create embedded archive");
+        hcopy(archive,out,a);hcopy(index,out,i);
+        S trailer="GHXH";hput(trailer,1,4);hput(trailer,a,8);hput(trailer,i,8);
+        out.write(trailer.data(),static_cast<std::streamsize>(trailer.size()));
+        out.close();check(bool(out),"embedded archive close failed");
+    }
+    verify_embedded_hierarchy(candidate,budget);
+    check(hfile_hash(archive)==hfile_hash(candidate,a),"source changed during embedding");
+    std::filesystem::create_hard_link(candidate,output);
+}
+void extract_embedded_archive(const std::filesystem::path& path,const std::filesystem::path& output,U budget){
+    check(!std::filesystem::exists(output),"extraction destination exists");
+    verify_embedded_hierarchy(path,budget);
+    auto extent=embedded_extent(path);auto fingerprint=hfile_hash(path,extent.archive);
+    HTemp temp(output);auto candidate=temp.dir/"archive.ghx";
+    {
+        std::ofstream out(candidate,std::ios::binary);check(bool(out),"cannot create extracted archive");
+        hcopy(path,out,extent.archive);out.close();check(bool(out),"extracted archive close failed");
+    }
+    check(hfile_hash(candidate)==fingerprint,"extracted prefix differs");
+    {Reader reader(candidate);reader.visit_all({},budget);}
+    std::filesystem::create_hard_link(candidate,output);
+}
+HierarchyStats query_embedded_hierarchy(const std::filesystem::path& path,V start,V stop,
+                                       const NoteVisitor& visitor,U budget,QueryMode mode){
+    auto e=embedded_extent(path);
+    return query_region(path,path,start,stop,visitor,budget,mode,e.archive,e.archive,e.index);
 }
 
 }
