@@ -36,10 +36,18 @@ def main():
         for kind in ("regular","dense","typed","irregular"):
             src=root/(kind+".json")
             fixture(src,kind,args.notes)
+            baseline=root/(kind+"-v11.ghx")
+            start=perf_counter()
+            ghx.pack(src,baseline,"v11-absolute")
+            assert ghx.verify(baseline,src)==args.notes
+            assert validate_ghx.validate(baseline)["actual_notes"]==args.notes
+            print(json.dumps({"fixture":kind,"format":"GHX v0.11","notes":args.notes,
+                              "bytes":baseline.stat().st_size,"seconds":perf_counter()-start,"verified":True}),flush=True)
             archive=root/(kind+".ghx")
             start=perf_counter()
             ghx.pack(src,archive,"absolute")
             elapsed=perf_counter()-start
+            assert archive.stat().st_size<=baseline.stat().st_size
             assert ghx.verify(archive,src)==args.notes
             assert validate_ghx.validate(archive)["actual_notes"]==args.notes
             with ghx.Reader(archive) as reader:
