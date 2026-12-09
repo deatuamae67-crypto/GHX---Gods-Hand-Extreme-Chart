@@ -16,6 +16,37 @@ def expand(stored,n):
     return raw
 
 
+def decode_page(data,first,count,indexed):
+    if data[:4]!=b"PGD1":return load_json(data)
+    cursor=4
+    def var():
+        nonlocal cursor
+        result=0
+        for j in range(10):
+            require(cursor<len(data),"truncated compact integer")
+            b=data[cursor];cursor+=1
+            require(j<9 or b<=1,"compact integer overflow")
+            result+=(b%128)*128**j
+            if b<128:
+                require(not j or b!=0,"noncanonical compact integer")
+                return result
+        raise ValueError("unterminated compact integer")
+    entries=[[first]]
+    for _ in range(count-1):
+        gap=var();offset=entries[-1][0]+gap
+        require(gap>0 and offset<2**64,"invalid compact gap")
+        entries.append([offset])
+    if indexed:
+        for e in entries:e.append([])
+        for _ in range(3):
+            for e in entries:
+                size=var()
+                require(0<size<=1024**2 and size<=len(data)-cursor,"invalid compact bound")
+                e[1].append(data[cursor:cursor+size].decode("ascii"));cursor+=size
+    require(cursor==len(data),"trailing compact bytes")
+    return entries
+
+
 def validate(path,max_notes=10_000_000):
     require(type(max_notes) is int and max_notes>=0,"invalid note budget")
     with open(path,"rb") as f:
@@ -56,7 +87,7 @@ def validate(path,max_notes=10_000_000):
             require(first==physical,"page first block mismatch")
             f.seek(pos);stored=read_exact(f,stored_len)
             require(hashlib.sha256(stored).digest()==checksum,"bad page hash")
-            entries=load_json(expand(stored,raw_len))
+            entries=decode_page(expand(stored,raw_len),first,min(rows,blocks-i*rows),indexed)
             require(type(entries) is list and len(entries)==min(rows,blocks-i*rows),"invalid page row count")
             for entry in entries:
                 require(type(entry) is list and len(entry)==(2 if indexed else 1) and type(entry[0]) is int and entry[0]==physical,"invalid block offset")

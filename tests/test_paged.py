@@ -47,6 +47,21 @@ class PagedTests(unittest.TestCase):
             with self.assertRaises(ValueError):paged.convert(source,dest)
             with self.assertRaises(ValueError):validate_paged.validate(dest,99)
 
+    def test_compact_page(self):
+        rows=[[8,["0","1","2"]],[100,["2","3","4"]],[2**40,["5","6","7"]]]
+        raw=paged.compact_page(rows,True)
+        for decoder in (paged.decode_page,validate_paged.decode_page):
+            self.assertEqual(decoder(raw,8,3,True),rows)
+            for bad in (raw[:-1],raw+b"\0",b"PGD1\0",b"PGD1\x80\0"):
+                with self.assertRaises(ValueError):decoder(bad,8,3,True)
+        raw=b"PGD1"
+        for decoder in (paged.decode_page,validate_paged.decode_page):
+            self.assertEqual(decoder(raw,8,1,False),[[8]])
+        json_page=ghx.encode_json(rows).encode()
+        stored,n=paged.encode_page(json_page,True)
+        self.assertLessEqual(len(stored),min(len(json_page),len(zlib.compress(json_page,9))))
+        self.assertEqual(paged.decode_page(paged.expand(stored,n,len(stored)<n),8,3,True),rows)
+
     def test_direct_pack(self):
         for indexed in (False,True):
             source,dest,direct=[self.root/f"{indexed}-direct-{x}.ghx" for x in ("source","converted","packed")]
@@ -96,7 +111,7 @@ class PagedTests(unittest.TestCase):
             self.assertEqual(r.page_count,1)
             pos,first,stored_len,raw_len,_=r.entry(0)
             r.file.seek(pos)
-            rows=ghx.decode_json(paged.expand(ghx.exact_read(r.file,stored_len),raw_len,stored_len<raw_len))
+            rows=paged.decode_page(paged.expand(ghx.exact_read(r.file,stored_len),raw_len,stored_len<raw_len),first,len(r.offsets),True)
             rows[0][1]=["0","0","0"]
             root=dict(r.manifest)
             prefix=b.read_bytes()[:r.end]

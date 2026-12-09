@@ -40,6 +40,69 @@ def expand(data,n,compressed):
     return raw
 
 
+def put_var(out,n):
+    if not 0<=n<2**64:ghx.fail("page integer overflow")
+    while n>=128:out.append((n&127)|128);n>>=7
+    out.append(n)
+
+
+def compact_page(rows,indexed):
+    """Delta-coded block offsets; bounds remain individually encoded."""
+    out=bytearray(b"PGD1")
+    previous=rows[0][0]
+    for row in rows[1:]:
+        put_var(out,row[0]-previous);previous=row[0]
+    if indexed:
+        for column in range(3):
+            for row in rows:
+                token=row[1][column].encode("ascii")
+                put_var(out,len(token));out.extend(token)
+    return bytes(out)
+
+
+def encode_page(raw,indexed):
+    if not 0<len(raw)<=PAGE_BYTES_MAX:ghx.fail("page exceeds 8 MiB; choose fewer rows")
+    compact=compact_page(ghx.decode_json(raw),indexed)
+    candidates=[]
+    for data in (raw,compact):
+        if len(data)>PAGE_BYTES_MAX:continue
+        compressed=zlib.compress(data,9)
+        stored=compressed if len(compressed)<len(data) else data
+        candidates.append((stored,len(data)))
+    return min(candidates,key=lambda x:(len(x[0]),x[1]))
+
+
+def decode_page(raw,first,count,indexed):
+    if not raw.startswith(b"PGD1"):return ghx.decode_json(raw)
+    pos=4
+    def var():
+        nonlocal pos
+        n=0
+        for i in range(10):
+            if pos>=len(raw):ghx.fail("truncated compact page varint")
+            b=raw[pos];pos+=1
+            if i==9 and b>1:ghx.fail("compact page integer overflow")
+            n|=(b&127)<<(7*i)
+            if b<128:
+                if i and b==0:ghx.fail("noncanonical compact page varint")
+                return n
+        ghx.fail("unterminated compact page varint")
+    rows=[[first]]
+    for _ in range(count-1):
+        gap=var()
+        if not gap or rows[-1][0]+gap>=2**64:ghx.fail("invalid compact page gap")
+        rows.append([rows[-1][0]+gap])
+    if indexed:
+        for row in rows:row.append([])
+        for column in range(3):
+            for row in rows:
+                n=var()
+                if not 0<n<=ghx_index.MAX_TOKEN or n>len(raw)-pos:ghx.fail("invalid compact bound")
+                row[1].append(raw[pos:pos+n].decode("ascii"));pos+=n
+    if pos!=len(raw):ghx.fail("trailing compact page data")
+    return rows
+
+
 class Column(Sequence):
     def __init__(self,reader,index):self.reader,self.index=reader,index
     def __len__(self):return self.reader.block_count
@@ -124,8 +187,8 @@ class PagedReader(ghx.Reader):
         pos,first,stored_len,raw_len,checksum=self.entry(i)
         self.file.seek(pos);stored=ghx.exact_read(self.file,stored_len)
         if ghx.digest(stored)!=checksum:ghx.fail("page hash mismatch")
-        rows=ghx.decode_json(expand(stored,raw_len,stored_len<raw_len))
         count=min(self.page_rows,self.block_count-i*self.page_rows)
+        rows=decode_page(expand(stored,raw_len,stored_len<raw_len),first,count,self.indexed)
         ceiling=self.entry(i+1)[1] if i+1<self.page_count else self.end
         if type(rows) is not list or len(rows)!=count:ghx.fail("invalid page row count")
         result=[];previous=first-1
@@ -164,9 +227,8 @@ class PageSpool:
     def flush(self):
         if not self.pending:return
         raw=b"["+b",".join(self.pending)+b"]"
-        packed=zlib.compress(raw,9)
-        stored=packed if len(packed)<len(raw) else raw
-        self.entries.write(ENTRY.pack(self.pages.tell(),self.first,len(stored),len(raw),ghx.digest(stored)))
+        stored,raw_len=encode_page(raw,self.indexed)
+        self.entries.write(ENTRY.pack(self.pages.tell(),self.first,len(stored),raw_len,ghx.digest(stored)))
         self.pages.write(stored)
         self.pending.clear();self.pending_bytes=2;self.first=None
 
@@ -270,9 +332,8 @@ def convert(source,destination,page_rows=256,max_notes=ghx.DEFAULT_LIMIT):
                     raw=ghx.encode_json(rows).encode("utf-8")
                     if not 0<len(raw)<=PAGE_BYTES_MAX:
                         ghx.fail("page exceeds 8 MiB; choose fewer rows")
-                    packed=zlib.compress(raw,9)
-                    stored=packed if len(packed)<len(raw) else raw
-                    entry=ENTRY.pack(out.tell(),rows[0][0],len(stored),len(raw),ghx.digest(stored))
+                    stored,raw_len=encode_page(raw,reader.temporal is not None)
+                    entry=ENTRY.pack(out.tell(),rows[0][0],len(stored),raw_len,ghx.digest(stored))
                     directory.write(entry);h.update(entry);out.write(stored)
                 directory_start=out.tell();directory.seek(0)
                 for data in iter(lambda:directory.read(1<<20),b""):out.write(data)
