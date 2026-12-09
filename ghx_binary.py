@@ -1,0 +1,187 @@
+"""Codec 16: independent packed numeric columns; no note-level repeat commands."""
+import struct
+import ghx_columns as c
+
+LIMIT=c.LIMIT
+SUB=(0,1,2,3,7,9,12,13)
+CHUNK=128
+MASK=(1<<64)-1
+
+
+def bits(values,width):
+    acc=used=0
+    out=bytearray()
+    for v in values:
+        acc |= v<<used
+        used+=width
+        while used>=8:
+            out.append(acc&255);acc>>=8;used-=8
+    if used:out.append(acc)
+    return bytes(out)
+
+
+def unbits(cursor,count,width):
+    if not 0<=width<=64:raise ValueError("invalid bit width")
+    data=cursor.take((count*width+7)//8)
+    acc=used=p=0
+    mask=(1<<width)-1
+    for _ in range(count):
+        while used<width:
+            acc|=data[p]<<used;p+=1;used+=8
+        yield acc&mask
+        acc>>=width;used-=width
+    if acc:raise ValueError("nonzero bit padding")
+
+
+def numeric_candidates(tokens):
+    parsed=[c.fixed_token(t) for t in tokens]
+    if any(v is None for v in parsed):return
+    scale=max(s for s,n in parsed)
+    values=[n*10**(scale-s) for s,n in parsed]
+    if any(abs(x)>10**18 for x in values):return
+    scales=[s for s,n in parsed]
+    def minimum(v):
+        s=scale
+        while s and v%10==0:v//=10;s-=1
+        return s
+    if all(s==minimum(v) for s,v in zip(scales,values)):
+        style=0;extra=b""
+    elif len(set(scales))==1:
+        style=1;extra=bytes([scales[0]])
+    else:
+        style=2;extra=bits(scales,4)
+    for order in range(4):
+        prev=gap=0;res=[]
+        for v in values:
+            if order==3:r=(v&MASK)^(prev&MASK)
+            else:r=c.signed(v-(0 if order==0 else prev if order==1 else prev+gap))
+            res.append(r);gap=v-prev;prev=v
+        for method in range(3):
+            out=bytearray([scale,style,order,method]);out+=extra
+            for i in range(0,len(res),CHUNK):
+                chunk=res[i:i+CHUNK]
+                width=max(chunk).bit_length()
+                if method==0:
+                    out.append(width);out+=bits(chunk,width)
+                elif method==1:
+                    # Rice quotient is bounded; choose the smallest bit cost.
+                    k=min(range(64),key=lambda k:sum((v>>k)+1+k for v in chunk))
+                    if max(chunk)>>k>127:break
+                    out.append(k)
+                    acc=used=0
+                    for v in chunk:
+                        q=v>>k
+                        acc|=((1<<q)|((v&((1<<k)-1))<<(q+1)))<<used
+                        used+=q+1+k
+                        while used>=8:out.append(acc&255);acc>>=8;used-=8
+                    if used:out.append(acc)
+                else:
+                    width=(width+7)//8
+                    out.append(width)
+                    for b in range(width):out.extend((v>>(8*b))&255 for v in chunk)
+                if len(out)>LIMIT:break
+            else:
+                yield bytes(out)
+
+
+def expand_numeric(data,count):
+    cur=c.Cursor(data)
+    scale,style,order,method=cur.take(4)
+    if scale>12 or style>2 or order>3 or method>2:raise ValueError("invalid binary column header")
+    if style==1:
+        s=cur.take(1)[0];scales=[s]*count
+    elif style==2:scales=list(unbits(cur,count,4))
+    else:scales=None
+    out=bytearray();prev=gap=0
+    for i in range(0,count,CHUNK):
+        n=min(CHUNK,count-i);width=cur.take(1)[0]
+        if method==0:res=unbits(cur,n,width)
+        elif method==2:
+            if width>8:raise ValueError("invalid plane width")
+            planes=cur.take(width*n)
+            res=(sum(planes[b*n+j]<<(8*b) for b in range(width)) for j in range(n))
+        else:
+            if width>63:raise ValueError("invalid Rice parameter")
+            def rice():
+                acc=used=0
+                def bit():
+                    nonlocal acc,used
+                    if not used:acc=cur.take(1)[0];used=8
+                    v=acc&1;acc>>=1;used-=1
+                    return v
+                for _ in range(n):
+                    q=0
+                    while not bit():
+                        q+=1
+                        if q>127:raise ValueError("Rice quotient exceeds limit")
+                    v=(q<<width)+sum(bit()<<b for b in range(width))
+                    if v>MASK:raise ValueError("Rice residual overflow")
+                    yield v
+                if acc:raise ValueError("nonzero Rice padding")
+            res=rice()
+        for j,r in enumerate(res):
+            if order==3:
+                v=(prev&MASK)^r
+                if v>>63:v-=1<<64
+            else:v=(0 if order==0 else prev if order==1 else prev+gap)+c.unsign(r)
+            if abs(v)>10**18:raise ValueError("binary coefficient out of range")
+            gap=v-prev;prev=v
+            s=scale if scales is None else scales[i+j]
+            if s>scale:raise ValueError("invalid original scale")
+            if scales is None:
+                while s and v%10==0:v//=10;s-=1
+            else:
+                v,rem=divmod(v,10**(scale-s))
+                if rem:raise ValueError("inexact original scale")
+            token=c.spelling(s,v)
+            out.append(13);c.put_blob(out,token)
+            if len(out)>LIMIT:raise ValueError("expanded column exceeds limit")
+    if not cur.done():raise ValueError("trailing binary column")
+    return bytes(out)
+
+
+def encode(raw,filtered,choose):
+    count,*sizes=c.HEAD.unpack_from(filtered)
+    tokens=[[] for _ in range(3)]
+    p=0
+    while p<len(raw):
+        _,n=c.REC.unpack_from(raw,p);p+=8
+        fields=raw[p+1:p+n-1].split(b",",3);p+=n
+        for target,field in zip(tokens,fields[:3]):target.append(field)
+    head=bytearray();c.put(head,count);body=bytearray();p=24
+    for i,n in enumerate(sizes):
+        data=filtered[p:p+n];p+=n
+        codec,packed=choose(data)
+        best=(0,codec,data,packed)
+        if 1<=i<=3:
+            # Try all transforms, but compress only the four shortest plus
+            # the best byte-plane candidate; retain original column fallback.
+            candidates=sorted(numeric_candidates(tokens[i-1]),key=len)
+            selected=candidates[:4]
+            plane=next((x for x in candidates if x[3]==2),None)
+            if plane is not None and plane not in selected:selected.append(plane)
+            for candidate in selected:
+                sub,stored=choose(candidate)
+                if len(stored)<len(best[3]):best=(1,sub,candidate,stored)
+        mode,codec,data,packed=best
+        head.extend((mode,codec));c.put(head,len(data));c.put(head,len(packed))
+        body.extend(packed)
+    return bytes(head+body)
+
+
+def decode(data,expected,unpack):
+    cur=c.Cursor(data);count=cur.var()
+    if not 0<count<=expected//8:raise ValueError("invalid binary row count")
+    entries=[]
+    for i in range(5):
+        mode,codec=cur.take(2);n=cur.var();stored=cur.var()
+        if mode not in (0,1) or (mode and i not in (1,2,3)) or codec not in SUB or not 0<stored<=n<=LIMIT:
+            raise ValueError("invalid binary entry")
+        entries.append((mode,codec,n,stored))
+    columns=[]
+    for mode,codec,n,stored in entries:
+        col=unpack(codec,cur.take(stored),n)
+        columns.append(expand_numeric(col,count) if mode else col)
+        if 24+sum(map(len,columns))>LIMIT:raise ValueError("expanded columns exceed limit")
+    if not cur.done():raise ValueError("trailing binary payload")
+    return c.restore(c.HEAD.pack(count,*map(len,columns))+b"".join(columns),expected)
