@@ -52,4 +52,12 @@ PYTHONPATH=. python tests/native_conformance.py build/native/ghx-native
 
 The test script forces every codec ID and compares decoded records byte-for-byte, exercises malformed archives, and tests actual Python encoder output. It does not establish record-list eligibility or performance at extreme scale.
 
+To compare full structural validation against the Python validator (median wall-clock time, including native process start):
+
+~~~sh
+python native_benchmark.py build/native/ghx-native chart.ghx --repeats 3
+~~~
+
+This benchmark does not include rendering, gameplay, chart compression or temporal seeking. The fixture used in CI is synthetic and has 100,000 explicitly enumerated notes.
+
 Dependencies are linked rather than vendored: zlib, bzip2, liblzma, Zstandard, OpenSSL and RapidJSON. Their own licensing terms apply; review dependencies and notices before redistributing binaries.
