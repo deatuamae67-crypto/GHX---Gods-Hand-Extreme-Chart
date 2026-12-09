@@ -1,0 +1,93 @@
+"""Independent revision 3 validator. Does not import ghx or ghx_paged."""
+import hashlib
+import os
+import struct
+import zlib
+from decimal import Decimal
+from ghx_limits import manifest_budget
+from validate_ghx import require,read_exact,load_json,decode,temporal_number,temporal_end
+
+
+def expand(stored,n):
+    if len(stored)==n:return stored
+    require(0<len(stored)<n,"invalid page compressed size")
+    z=zlib.decompressobj();raw=z.decompress(stored,n+1)
+    require(len(raw)==n and z.eof and not z.unused_data and not z.unconsumed_tail,"invalid compressed page")
+    return raw
+
+
+def validate(path,max_notes=10_000_000):
+    require(type(max_notes) is int and max_notes>=0,"invalid note budget")
+    with open(path,"rb") as f:
+        require(read_exact(f,8)==b"GHX1\x03\0\0\0","unsupported paged header")
+        size=f.seek(0,os.SEEK_END);require(size>=60,"short archive")
+        f.seek(size-52)
+        tag,start,length,checksum=struct.unpack("<4sQQ32s",read_exact(f,52))
+        require(tag==b"GHP3" and 8<=start and 9<length<=manifest_budget()+9 and start+length+52==size,"bad root extent")
+        f.seek(start);stored=read_exact(f,length)
+        require(hashlib.sha256(stored).digest()==checksum,"bad root hash")
+        mode,n=struct.unpack_from("<BQ",stored)
+        require(mode in (0,1) and 0<n<=manifest_budget(),"invalid root envelope")
+        require((len(stored)-9==n) if mode==0 else (len(stored)-9<n),"invalid root storage")
+        root=load_json(expand(stored[9:],n))
+        require(type(root) is dict and set(root)=={"chart","notes","blocks","page_rows","block_end","directory","directory_sha256","indexed"},"invalid root")
+        chart=root["chart"]
+        require(type(chart) is dict and type(chart.get("song")) is dict,"invalid chart")
+        sections=chart["song"].get("notes")
+        require(type(sections) is list and all(type(x) is dict and ("sectionNotes" not in x or x["sectionNotes"]==[]) for x in sections),"invalid skeleton")
+        expected,blocks,rows,end,directory=(root[k] for k in ("notes","blocks","page_rows","block_end","directory"))
+        require(all(type(x) is int and 0<=x<2**64 for x in (expected,blocks,rows,end,directory)),"invalid root integers")
+        indexed=root["indexed"]
+        require(type(indexed) is bool and expected<=max_notes and 1<=rows<=4096 and 8<=end<=directory<=start,"invalid root limits")
+        pages=(blocks+rows-1)//rows
+        require(directory+56*pages==start and blocks<=(end-8)//53 and blocks<=expected,"invalid directory extent")
+        require(blocks or (end==8 and expected==0),"invalid empty file")
+        h=hashlib.sha256();f.seek(directory);page_pos=end;previous=7
+        for i in range(pages):
+            entry=read_exact(f,56);h.update(entry)
+            pos,first,stored_len,raw_len,_=struct.unpack("<QQII32s",entry)
+            require(pos==page_pos and 0<stored_len<=raw_len<=8*1024**2 and previous<first<end and (i!=0 or first==8),"invalid directory entry")
+            page_pos+=stored_len;previous=first
+        require(page_pos==directory and h.hexdigest()==root["directory_sha256"],"directory hash or length mismatch")
+        physical=8;previous_section=-1;total=0
+        for i in range(pages):
+            f.seek(directory+56*i)
+            pos,first,stored_len,raw_len,checksum=struct.unpack("<QQII32s",read_exact(f,56))
+            require(first==physical,"page first block mismatch")
+            f.seek(pos);stored=read_exact(f,stored_len)
+            require(hashlib.sha256(stored).digest()==checksum,"bad page hash")
+            entries=load_json(expand(stored,raw_len))
+            require(type(entries) is list and len(entries)==min(rows,blocks-i*rows),"invalid page row count")
+            for entry in entries:
+                require(type(entry) is list and len(entry)==(2 if indexed else 1) and type(entry[0]) is int and entry[0]==physical,"invalid block offset")
+                bounds=None
+                if indexed:
+                    b=entry[1]
+                    require(type(b) is list and len(b)==3 and all(type(x) is str for x in b),"invalid temporal entry")
+                    bounds=tuple(map(temporal_number,b))
+                    require(bounds[0]<=bounds[1]<=bounds[2],"invalid temporal ordering")
+                require(physical+52<=end,"truncated block")
+                f.seek(physical);header=read_exact(f,52)
+                require(header[:4]==b"BLK1" and header[5:8]==b"\0\0\0","bad block header")
+                declared,raw_size,packed_size=struct.unpack_from("<III",header,8)
+                require(0<raw_size<=8*1024**2 and 0<packed_size<=8*1024**2 and 0<declared<=raw_size//8 and physical+52+packed_size<=end,"bad block size")
+                raw=decode(header[4],read_exact(f,packed_size),raw_size)
+                require(hashlib.sha256(raw).digest()==header[20:52],"block hash mismatch")
+                cursor=found=0;low=high=latest=None
+                while cursor<len(raw):
+                    require(cursor+8<=len(raw),"truncated record")
+                    section,n=struct.unpack_from("<II",raw,cursor);cursor+=8
+                    require(0<n<=1024**2 and cursor+n<=len(raw) and previous_section<=section<len(sections) and "sectionNotes" in sections[section],"invalid record extent")
+                    note=load_json(raw[cursor:cursor+n]);cursor+=n
+                    require(type(note) is list and len(note)>=3 and type(note[0]) in (int,Decimal) and type(note[1]) is int and type(note[2]) in (int,Decimal),"invalid note")
+                    if indexed:
+                        t=temporal_number(str(note[0]));e=temporal_end(note)
+                        low=t if low is None else min(low,t)
+                        high=t if high is None else max(high,t)
+                        latest=e if latest is None else max(latest,e)
+                    previous_section=section;found+=1;total+=1
+                    require(total<=expected and total<=max_notes,"count exceeded")
+                require(found==declared and (not indexed or bounds==(low,high,latest)),"block count or bounds mismatch")
+                physical+=52+packed_size
+        require(physical==end and total==expected,"final extent or count mismatch")
+        return {"actual_notes":total,"blocks":blocks,"pages":pages,"valid":True}
