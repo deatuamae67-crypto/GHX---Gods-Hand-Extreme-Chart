@@ -72,6 +72,7 @@ int main(int argc,char** argv) {
                         else if(value=="balanced")options.profile=ghx::CompressionProfile::balanced;
                         else if(value=="max")options.profile=ghx::CompressionProfile::maximum;
                         else if(value=="absolute")options.profile=ghx::CompressionProfile::absolute;
+                        else if(value=="v38-absolute")options.profile=ghx::CompressionProfile::v38_absolute;
                         else throw std::runtime_error("invalid edit profile");
                     }else throw std::runtime_error("unknown edit option");
                 }

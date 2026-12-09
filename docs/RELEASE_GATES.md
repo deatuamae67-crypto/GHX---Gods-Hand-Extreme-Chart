@@ -244,3 +244,11 @@ change. See [OVERHEAD_RESEARCH.md](OVERHEAD_RESEARCH.md).
 The v0.37 predictor tests and v0.35 native/reference conformance passed
 on Windows/Linux; synthetic Absolute predictor gains justify continued
 research, not automatic production adoption.
+
+## v0.39 — codec 30 production candidate
+
+Python/C++ high-order predictors and independent streaming inverse,
+Absolute integration, v38-absolute compatibility, and forced mode
+conformance are implemented. IDs 28/29 remain research-only. The seven
+container revisions are unchanged. See [PREDICTOR_CODEC.md](PREDICTOR_CODEC.md).
+Actual CI and real corpus evaluation remain release requirements.

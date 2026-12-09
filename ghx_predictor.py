@@ -113,6 +113,7 @@ def descriptor(data,codec,payload):
     return bytes(out)
 
 def encode(raw,policy="all",maximum=False):
+    if policy not in ("fixed","context","all") or not 0<len(raw)<=c.LIMIT:raise ValueError("invalid predictor input")
     rows=parse_rows(raw);count=len(rows);lanes=[r[2] for r in rows]
     section=bytearray();tail=bytearray();previous=0
     for r in rows:
@@ -140,9 +141,11 @@ def encode(raw,policy="all",maximum=False):
     for data in streams:
         codec,payload=choose(data,cache,maximum)
         head+=descriptor(data,codec,payload);body+=payload
+    if len(head)+len(body)>c.LIMIT:raise ValueError("predictor payload exceeds limit")
     return bytes(head+body),used
 
 def unpack_columns(payload,expected,decoder):
+    if not 0<len(payload)<=c.LIMIT:raise ValueError("invalid predictor payload size")
     cur=c.Cursor(payload);count=cur.var();entries=[];total=0
     if not 0<expected<=c.LIMIT or not 0<count<=expected//8:raise ValueError("invalid predictor row count")
     for i in range(5):

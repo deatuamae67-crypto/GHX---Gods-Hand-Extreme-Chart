@@ -37,6 +37,17 @@ int main(int argc,char** argv) {
             out.close();if(!out)throw std::runtime_error("training fixture write failed");
             return 0;
         }
+        if(argc==5 && std::string(argv[1])=="--encode"){
+            std::ifstream in(argv[3],std::ios::binary);
+            if(!in)throw std::runtime_error("cannot open raw fixture");
+            std::string raw((std::istreambuf_iterator<char>(in)),{});
+            auto codec=static_cast<unsigned>(std::stoul(argv[2]));
+            auto payload=ghx::encode_block_as(codec,raw);
+            std::ofstream out(argv[4],std::ios::binary);
+            out.write(payload.data(),static_cast<std::streamsize>(payload.size()));
+            out.close();if(!out)throw std::runtime_error("forced encoding write failed");
+            return 0;
+        }
         if(argc==5 && std::string(argv[1])=="--decode") {
             std::ifstream packed_file(argv[3],std::ios::binary), raw_file(argv[4],std::ios::binary);
             if(!packed_file || !raw_file) throw std::runtime_error("cannot open decode fixture");

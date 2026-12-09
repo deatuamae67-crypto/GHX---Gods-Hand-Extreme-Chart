@@ -513,3 +513,9 @@ extraction are supported. See [HIERARCHY.md](docs/HIERARCHY.md).
 `ghx-native edit source.ghx target.ghx plan.json` preserves untouched physical
 blocks and existing metadata while applying explicit original-ordinal edits.
 See [NATIVE_EDIT.md](docs/NATIVE_EDIT.md).
+
+### Higher-order prediction (v0.39)
+
+Codec 30 adds exact higher-order and adaptive numerical prediction to
+Absolute. Use `v38-absolute` to retain the previous candidate set.
+See [PREDICTOR_CODEC.md](docs/PREDICTOR_CODEC.md).

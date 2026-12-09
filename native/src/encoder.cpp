@@ -737,7 +737,7 @@ S predictor_stream(const std::vector<std::array<V,3>>& rows,unsigned field,unsig
         unsigned best=5;
         for(unsigned o=first;o<=last;++o)if(valid[o] && (best==5 || options[o].size()<options[best].size()))best=o;
         if(best==5)return {};
-        if(adaptive)out.push_back(char(best));
+        if(adaptive){if(out.size()==max_block)return {};out.push_back(char(best));}
         if(options[best].size()>max_block-out.size())return {};
         out+=options[best];
     }
