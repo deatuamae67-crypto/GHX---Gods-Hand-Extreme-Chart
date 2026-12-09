@@ -8,8 +8,9 @@ remain the stable interoperable formats.
 
 Revision 3 is experimental, not a frozen wire contract. Python writers and
 Python/C++ readers support it, including native exact temporal queries.
-Native writers, transactional editor and THR converter do not yet directly
-write revision 3. Restore to revision 1/2 for those tools. No engine integration or external record-list
+Native writers support revision 3 in v0.19. The transactional editor and
+THR converter do not yet directly write revision 3. Restore to revision
+1/2 for those tools. No engine integration or external record-list
 evaluation is performed before the standalone format is complete.
 
 ## Layout
@@ -79,7 +80,7 @@ validation of the entire archive. The native temporal engine supports verified o
 trusted-index opening for revision 3. The latter is not full certification:
 unvisited blocks and their bounds remain unverified. A visited indexed
 block always has its actual temporal bounds independently recomputed.
-Persistent hierarchical indexing and native writing remain outstanding.
+Persistent hierarchical indexing remains outstanding.
 
 ## Commands
 
@@ -147,4 +148,42 @@ ghx-native overlap chart-paged.ghx 1000 2000
 
 The root chart skeleton is still materialized and the page cache is separate
 from the note block cache and the optional summary budget. This is not a
-total RSS limit. The current native writer still emits revisions 1/2.
+total RSS limit. Native pack emits revision 3 when explicitly requested (v0.19).
+
+
+## Native writer and layout search (v0.19)
+
+```sh
+ghx-native pack chart.json paged.ghx --profile absolute --indexed --page-rows 256
+ghx-native pack chart.json best.ghx --profile absolute --indexed --optimize-layouts --optimize-blocks 262144 1048576
+python ghx_paged.py optimize chart.json best-python.ghx --profile absolute --block-sizes 262144 1048576 --page-targets 0 64 256 1024
+```
+
+The native writer's page_rows option selects revision 3 if positive.
+It uses temporary disk streams for pages and fixed entries, retaining
+only the current page and bounded pending block compression jobs. It
+compares the four permitted page candidates, writes the directory with
+absolute offsets and computes its SHA-256 incrementally. The root is
+always compressed if smaller, irrespective of the flat manifest option.
+The 8 MiB page bound is enforced conservatively before retaining rows;
+large bounds may require a smaller page width. Root metadata remains
+in memory. The native writer preserves source numeric spellings and
+JSON string spellings but strips irrelevant whitespace; its ordered
+record digest is computed from these parsed records. Decoding must
+match that digest before publication. Both writers use no-overwrite
+publication for the layout search.
+
+The layout search is finite and opt-in. The native CLI compares page
+widths 0,64,256,1024, where 0 means the flat compressed-manifest writer
+with plain fallback. Python accepts up to eight explicit widths and
+both implementations accept at most sixteen block targets. Indexing,
+note budget and compression profile remain constant across candidates.
+Ties select smaller block size then smaller width (flat first). The
+winner is selected by total file bytes, not block payload size alone.
+The source fingerprint is checked throughout the search. Candidates
+are re-encoded separately; no global optimum outside the tested space
+is claimed. Resource or validation failures abort the operation rather
+than silently skipping configurations. Native flat indexed validation
+still has the older flat temporal index budget. For such huge inputs,
+use direct paged packing instead of the mixed-layout search. The root
+skeleton and section metadata are not paged yet.

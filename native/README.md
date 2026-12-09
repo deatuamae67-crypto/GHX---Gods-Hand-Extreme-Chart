@@ -276,5 +276,21 @@ The Reader loads one directory page at a time and authenticates the entire
 directory by streaming. The default TemporalReader validates all records
 then optionally retains page summaries within its index budget. Small
 budgets fall back to page scans. Trusted-index opening is not validation.
-See [PAGED.md](../docs/PAGED.md) for the full limitations. Native pack
-still writes revisions 1/2, not revision 3.
+See [PAGED.md](../docs/PAGED.md) for the full limitations. Native pack also writes experimental revision 3 when --page-rows is set (v0.19).
+
+
+## v0.19 native paged writing
+
+Set WriterOptions::page_rows to 1..4096 or use --page-rows N to write
+revision 3. Zero keeps the legacy flat writer. The paged writer spools to
+OS temporary files and bounds its current page; large bound strings can
+require a smaller page width. Root metadata is still materialized.
+--optimize-layouts compares a flat compressed-manifest candidate and
+page widths 64, 256, 1024, at each supplied --optimize-blocks target (or
+just the chosen/default block target). All retain the same indexed flag
+and codec profile. The result reports the selected revision and page_rows.
+Native JSON packing compares the SHA-256 of parsed source record bytes
+with the SHA-256 of every decoded record, in order, before publication.
+It preserves individual record identity, not original JSON whitespace.
+The search needs additional time and temporary disk space. A failed
+candidate aborts the search without publishing partial output.

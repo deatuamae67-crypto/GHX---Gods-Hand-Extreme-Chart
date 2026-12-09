@@ -338,12 +338,33 @@ loads the chart skeleton and scans directory entries when opening.
 See [PAGED.md](docs/PAGED.md) for wire details, commands and limitations.
 This is experimental and optional; revision 1/2 remains the stable format.
 Native revision 3 reading and exact temporal queries are supported, with
-optional derived page summaries under the index budget. Native writing,
-persistent hierarchy, section metadata paging and large real-chart
-validation are outstanding. The format's
+optional derived page summaries under the index budget. Native writing is now implemented in v0.19; persistent hierarchy, section
+metadata paging and large real-chart validation remain outstanding. The format's
 primary goal remains maximum practical lossless compression with every
 individual note preserved. Engine integration and external record-list
 evaluation remain deferred until standalone completion.
 
 Native revision 3 commands are documented in [PAGED.md](docs/PAGED.md).
 The new in-memory page-summary level adds zero bytes to the archive.
+
+
+## v0.19 — native paged writing and full-layout optimization
+
+```sh
+ghx-native pack chart.json chart.ghx --profile absolute --indexed --page-rows 256 --workers 4
+ghx-native pack chart.json smallest.ghx --profile absolute --indexed --optimize-layouts --optimize-blocks 262144 1048576 4194304 8388608
+python ghx_paged.py optimize chart.json smallest-python.ghx --profile absolute --block-sizes 262144 1048576 4194304 8388608 --page-targets 0 64 256 1024
+```
+
+The native writer spools directory pages and fixed entries to temporary disk,
+selects JSON or PGD1 with optional DEFLATE per page, and uses the existing
+revision 3 root envelope. It verifies the complete ordered source-record
+SHA-256 against decoded records before publication. Layout search compares
+full archive sizes across the requested block targets and flat (compressed
+manifest with plain fallback) or paged layouts. The native CLI tests widths
+0, 64, 256, 1024; the Python CLI allows explicit widths. Indexing must be held
+constant across candidates. Ties prefer smaller block targets and then
+smaller page widths. This finite search is opt-in and does not guarantee
+mathematical global optimality. It re-encodes notes for each candidate and
+fails closed if a candidate cannot be constructed or verified. The previous
+pack defaults are unchanged. Revision 3 remains experimental; see PAGED.md.
