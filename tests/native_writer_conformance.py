@@ -1,0 +1,87 @@
+"""Cross-language native writer conformance; all inputs are explicit notes."""
+import argparse
+from decimal import Decimal
+import json
+from pathlib import Path
+import random
+import subprocess
+import tempfile
+
+import ghx
+import validate_ghx
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary",type=Path)
+    args=parser.parse_args()
+    binary=str(args.binary.resolve())
+    def run(*cmd,ok=True):
+        p=subprocess.run([binary,*map(str,cmd)],capture_output=True,timeout=120)
+        if (p.returncode==0)!=ok:
+            raise AssertionError((cmd,p.returncode,p.stderr.decode(errors="replace")))
+        return p.stdout
+    with tempfile.TemporaryDirectory() as tmp:
+        root=Path(tmp)
+        src=root/"source.json"
+        rng=random.Random(921)
+        rows=[[i*125,i%8,0,"Normal",{"tag":"a,b"}] for i in range(600)]
+        rows += [[rng.randrange(-1000,1000),rng.randrange(8),rng.randrange(250),
+                  rng.choice(["Alt","Normal","Custom"])] for _ in range(300)]
+        # Lexical numeric precision, UTF-8, nested values, escaped keys.
+        source='{"extra":{"number":1.2345678901234567890123456789},"s\\u006fng":{"events":[[0,["a,b"]]],"notes":[{"sectionNotes":['
+        source+=','.join(['[1.234567890123456789,3,0,"same"]']*2+
+                         ['[-0.000,2,1E-20]','[1.000,7,0,"árvore"]',
+                          '[1.234567890123456789,3,100000000000000000000000]']+
+                         [json.dumps(n,ensure_ascii=False) for n in rows])
+        source+=']},{"sectionNotes":[]},{"mustHitSection":false},{"sectionNotes":[[1,2,3]]}]}}'
+        src.write_text(source,encoding="utf-8")
+        count=len(rows)+6
+        for profile in ("fast","balanced","max","absolute"):
+            for indexed in (False,True):
+                outputs=[]
+                for workers in (1,3):
+                    dst=root/f"{profile}-{indexed}-{workers}.ghx"
+                    options=["--profile",profile,"--workers",workers,"--block-size",8192]
+                    if indexed: options.append("--indexed")
+                    assert json.loads(run("pack",src,dst,*options))["actual_notes"]==count
+                    assert validate_ghx.validate(dst)["actual_notes"]==count
+                    # Compare parsed JSON values, not JSON escape spellings.
+                    out=root/"restored.json"
+                    ghx.unpack(dst,out)
+                    assert ghx.DECODER.decode(source)==ghx.DECODER.decode(out.read_text(encoding="utf-8"))
+                    assert json.loads(run("validate",dst))["actual_notes"]==count
+                    outputs.append(dst.read_bytes())
+                    with ghx.Reader(dst) as reader:
+                        assert reader.revision==(2 if indexed else 1)
+                        assert len(reader.offsets)>1
+                    if indexed:
+                        assert run("overlap",dst,"0","1000")==run("overlap",dst,"0","1000","--trusted-index")
+                assert outputs[0]==outputs[1],(profile,indexed,"parallel order differs")
+                print("native writer",profile,"indexed",indexed,"OK",flush=True)
+        dst=root/"bad.ghx"
+        for bad in ['{"song":{"notes":[{"sectionNotes":[[1,2]]}]}}',
+                    '{"song":{"notes":[{"sectionNotes":[[1,2,0],[1 2,3,4]]}]}}',
+                    '{"song":{"notes":[{"sectionNotes":[[1,2,0]],"sectionNotes":[]}]}}',
+                    '{"song":{"notes":[]},"extra":NaN}',
+                    '{"song":{"notes":[]}} trailing',
+                    '{"song":{"notes":[{"sectionNotes":[[1,2,0,{"x":1,"x":2}]]}]}}']:
+            src.write_text(bad,encoding="utf-8")
+            run("pack",src,dst,ok=False)
+            assert not dst.exists()
+        src.write_text('{"song":{"notes":[{"sectionNotes":[[0,1,0],[0,1,0]]}]}}',encoding="utf-8")
+        run("pack",src,dst,"--max-notes",1,ok=False)
+        assert not dst.exists()
+        dst.write_bytes(b"existing")
+        run("pack",src,dst,ok=False)
+        assert dst.read_bytes()==b"existing"
+        src.write_text('{"song":{"notes":[]}}',encoding="utf-8")
+        empty=root/"empty.ghx"
+        run("pack",src,empty,"--indexed")
+        assert validate_ghx.validate(empty)["actual_notes"]==0
+        assert not list(root.glob(".ghx-write-*"))
+    print("native writer cross-language conformance passed",flush=True)
+
+
+if __name__=="__main__":
+    main()
