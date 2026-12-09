@@ -4,7 +4,7 @@ Experimental standalone lossless FNF chart container for [God's Hand of Principa
 
 **Every note exists. Every note counts once. Every note is preserved.**
 
-GHX1 v0.21 preserves one explicit serialized note record per original note, including identical duplicates and ordering. Generic compression exploits byte redundancy. The chart schema contains no note multipliers, count-as-N notes, or procedural generators. GHX is not yet a format approved by any record list.
+GHX1 v0.22 preserves one explicit serialized note record per original note, including identical duplicates and ordering. Generic compression exploits byte redundancy. The chart schema contains no note multipliers, count-as-N notes, or procedural generators. GHX is not yet a format approved by any record list.
 
 ## Quick start (Python 3.10+; optional Zstandard dependency)
 
@@ -37,7 +37,8 @@ Profiles:
 | `v13-absolute` | Adds exact IEEE columns (17) |
 | `v14-absolute` | Adds residual plane entropy (18) |
 | `v20-absolute` | Prior Absolute including lane-conditioned prediction (19) |
-| `absolute` | Adds higher-order context interpolation (20) |
+| `v21-absolute` | Adds higher-order context interpolation (20) |
+| `absolute` | Adds compact raw LZMA2 blocks (21) and columns/planes (22) |
 
 Per block the encoder retains the smallest complete payload, including filter framing. At identical block boundaries max cannot exceed legacy-max in payload size and absolute cannot exceed max. Use `--block-size` to choose a raw target up to 8388608 bytes. v0.17 Python readers open v0.1–v0.5 files; old readers cannot open new codec IDs. Use legacy-max for v0.1, v02-absolute for v0.2 v03-absolute for v0.3, or v04-absolute for v0.4 compatibility. Zstandard is optional for encoding; decoding IDs 7–8 or a mixed column selecting ID 7 requires it. No claim is made that GHX always beats THR or achieves a mathematical compression optimum.
 
@@ -388,3 +389,13 @@ Use v20-absolute for the previous codec search. Absolute compares the
 new candidate with all earlier candidates and preserves exact record bytes.
 The model has bounded count tables and a bounded encoder search policy.
 See [CONTEXT.md](docs/CONTEXT.md) for wire details and benchmark scope.
+
+
+## v0.22 — compact raw LZMA2
+
+New codec IDs 21 and 22 remove XZ container overhead from LZMA2 streams.
+The existing GHX SHA-256 record integrity checks remain. Dictionaries are
+inferred from declared decoded lengths and bounded to 8 MiB. Absolute
+compares the new candidates with the previous set; v21-absolute retains
+codec IDs 0..20. See [RAW_LZMA.md](docs/RAW_LZMA.md) for wire details and
+matched synthetic GHX/THR benchmark commands.

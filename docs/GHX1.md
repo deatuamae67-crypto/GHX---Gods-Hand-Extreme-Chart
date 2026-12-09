@@ -154,3 +154,11 @@ See [CONTEXT.md](CONTEXT.md). The binary column directory extends codec
 18 with local higher-order context subcodec 20. Prior directories do
 not accept that subcodec. Existing container revisions and note semantics
 are unchanged; v20-absolute selects previous block codecs.
+
+
+## Codecs 21–22 (v0.22)
+
+See [RAW_LZMA.md](RAW_LZMA.md). Codec 21 stores raw LZMA2, optionally
+with the existing column transform. Codec 22 extends codec 20 with
+bare raw LZMA2 as local subcodec 21. The existing revision numbers and
+record semantics are unchanged. v21-absolute excludes the new IDs.

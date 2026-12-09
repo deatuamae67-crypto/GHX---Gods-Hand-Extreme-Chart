@@ -310,3 +310,11 @@ Native codec 20 supports local range-coded context substreams in binary
 columns and IEEE residual planes. v20-absolute preserves the preceding
 codec search. See [CONTEXT.md](../docs/CONTEXT.md) for exact integer
 probabilities, state limits and compatibility. No new dependencies.
+
+
+## v0.22 raw LZMA2
+
+Codecs 21 and 22 use liblzma's raw LZMA2 stream API, inferred dictionary
+sizes and strict stream termination. No additional library is required.
+Use v21-absolute to restrict the search to the previous codec candidates.
+See [RAW_LZMA.md](../docs/RAW_LZMA.md).

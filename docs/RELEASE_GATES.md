@@ -72,3 +72,8 @@ v0.21 introduces codec 20 and keeps v20-absolute as the preceding codec
 search. All 21 codec IDs require cross-language conformance before the
 standalone release. A compression improvement on targeted synthetic
 fixtures is not a substitute for real-chart comparisons or audit.
+
+
+v0.22 adds two compact LZMA2 codecs (IDs 21–22). All 23 codec IDs must
+pass cross-language conformance before the standalone release. The matched
+synthetic THR benchmark is not the outstanding real-chart corpus gate.
