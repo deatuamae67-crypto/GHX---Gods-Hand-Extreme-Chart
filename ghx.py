@@ -663,6 +663,44 @@ def unpack(source, destination, limit=DEFAULT_LIMIT):
         return reader.total
 
 
+def add_index(source, destination, limit=DEFAULT_LIMIT):
+    """Validate existing archive, copy compressed blocks unchanged, add index."""
+    distinct(source, destination)
+    with Reader(source) as reader:
+        if type(limit) is not int or limit < 0 or reader.total > limit:
+            fail("note limit exceeded")
+        temporal=[]
+        total, previous=0,-1
+        for i in range(len(reader.offsets)):
+            bounds=ghx_index.Bounds()
+            for section,note in reader.block_records(i):
+                if section<previous or total>=reader.total or total>=limit:
+                    fail("note ordering or count mismatch")
+                previous=section
+                total+=1
+                bounds.add(note)
+            entry=bounds.values()
+            ghx_index.parse_entry(entry)
+            temporal.append(entry)
+        if total!=reader.total:
+            fail("actual note count differs from manifest")
+        meta={"chart":reader.chart,"blocks":reader.offsets,"notes":total,"temporal":temporal}
+        manifest=encode_json(meta).encode("utf-8")
+        if len(manifest)>MAX_META:
+            fail("manifest exceeds limit")
+        with atomic_output(destination) as out:
+            out.write(HEADER.pack(b"GHX1",2))
+            reader.file.seek(HEADER.size)
+            remaining=reader.end-HEADER.size
+            while remaining:
+                data=exact_read(reader.file,min(1<<20,remaining))
+                out.write(data)
+                remaining-=len(data)
+            out.write(manifest)
+            out.write(FOOTER.pack(b"GHXE",reader.end,len(manifest),digest(manifest)))
+        return total
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -682,6 +720,10 @@ def main():
         else:
             p.add_argument("--against")
         p.add_argument("--max-notes", type=int, default=DEFAULT_LIMIT)
+    p = sub.add_parser("index")
+    p.add_argument("source")
+    p.add_argument("destination")
+    p.add_argument("--max-notes", type=int, default=DEFAULT_LIMIT)
     p = sub.add_parser("inspect")
     p.add_argument("source")
     args = parser.parse_args()
@@ -692,6 +734,8 @@ def main():
                 print("Winning block target:", size)
             else:
                 n = pack(args.source, args.destination, args.profile, args.block_size, indexed=args.indexed)
+        elif args.command == "index":
+            n = add_index(args.source, args.destination, args.max_notes)
         elif args.command == "unpack":
             n = unpack(args.source, args.destination, args.max_notes)
         elif args.command == "verify":
