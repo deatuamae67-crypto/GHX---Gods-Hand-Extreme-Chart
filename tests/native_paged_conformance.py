@@ -77,6 +77,47 @@ def main():
                     run("range",path,10,0,ok=False)
                     run("block",path,blocks,ok=False)
                     print("native paged",indexed,binary_page,compressed,"OK",flush=True)
+        # Direct native writes, independent Python validation, deterministic workers.
+        for indexed in (False,True):
+            for width in (1,3,256):
+                paths=[]
+                for workers in (1,3):
+                    path=root/f"native-{indexed}-{width}-{workers}.ghx"
+                    flags=["--profile","fast","--block-size",1024,"--page-rows",width,"--workers",workers]
+                    if indexed:flags.append("--indexed")
+                    assert json.loads(run("pack",src,path,*flags))["actual_notes"]==500
+                    assert validate_paged.validate(path)["actual_notes"]==500
+                    assert run("records",path)==records
+                    with paged.PagedReader(path) as r:
+                        assert r.page_rows==width and r.indexed==indexed
+                        assert r.chart==ghx.DECODER.decode('{"song":{"notes":[{"sectionNotes":[]},{"sectionNotes":[]},{"sectionNotes":[]}]}}')
+                        assert len(list(r.records()))==500
+                    paths.append(path)
+                assert paths[0].read_bytes()==paths[1].read_bytes()
+        # Exhaustively compare the exact finite search space.
+        candidates=[]
+        for target in (256,1024):
+            for width in (0,64,256,1024):
+                path=root/f"search-{target}-{width}.ghx"
+                flags=["--profile","fast","--indexed","--block-size",target]
+                flags+=["--page-rows",width] if width else ["--compressed-manifest"]
+                run("pack",src,path,*flags)
+                candidates.append((path.stat().st_size,target,width,path))
+        size,target,width,path=min(candidates)
+        dest=root/"optimized.ghx"
+        report=json.loads(run("pack",src,dest,"--profile","fast","--indexed",
+                             "--optimize-blocks",1024,256,"--optimize-layouts"))
+        assert (report["bytes"],report["block_size"],report["page_rows"])==(size,target,width)
+        assert dest.read_bytes()==path.read_bytes()
+        assert run("records",dest)==records
+        refused=root/"refused.ghx"
+        run("pack",src,refused,"--page-rows",3,"--max-notes",499,ok=False)
+        assert not refused.exists()
+        run("pack",src,refused,"--page-rows",0,ok=False)
+        run("pack",src,refused,"--page-rows",3,"--optimize-layouts",ok=False)
+        run("pack",src,dest,"--page-rows",3,ok=False)
+        assert dest.read_bytes()==path.read_bytes()
+        print("native paged writer, 12 deterministic outputs and 8 layout candidates OK",flush=True)
         path=root/"corruption.ghx"
         paged.pack(src,path,"fast",1024,3,True,500)
         original=path.read_bytes()
@@ -109,6 +150,10 @@ def main():
         archive=root/"empty.ghx";paged.pack(empty,archive,"fast")
         assert json.loads(run("validate",archive))["actual_notes"]==0
         assert run("range",archive,0,1)==b""
+        native_empty=root/"native-empty.ghx"
+        run("pack",empty,native_empty,"--page-rows",256,"--indexed")
+        assert validate_paged.validate(native_empty)["actual_notes"]==0
+        assert run("records",native_empty)==b""
         print("native paged corruption, false bounds, budgets and empty archive OK",flush=True)
 
 if __name__=="__main__":main()

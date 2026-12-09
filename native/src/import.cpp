@@ -23,9 +23,26 @@ void append(S& out,V value,std::size_t limit) {
     check(out.size()<=limit && value.size()<=limit-out.size(),"JSON value exceeds limit");out.append(value);
 }
 bool ws(int c) {return c==' ' || c=='\n' || c=='\r' || c=='\t';}
+class RecordDigest {
+    std::unique_ptr<EVP_MD_CTX,decltype(&EVP_MD_CTX_free)> ctx{EVP_MD_CTX_new(),EVP_MD_CTX_free};
+public:
+    RecordDigest(){check(ctx && EVP_DigestInit_ex(ctx.get(),EVP_sha256(),nullptr)==1,"record hash init failed");}
+    void add(std::uint32_t section,V note){
+        std::array<unsigned char,8> header{};
+        for(unsigned i=0;i<4;++i){header[i]=static_cast<unsigned char>(section>>(8*i));
+            header[4+i]=static_cast<unsigned char>(note.size()>>(8*i));}
+        check(EVP_DigestUpdate(ctx.get(),header.data(),header.size())==1 &&
+              EVP_DigestUpdate(ctx.get(),note.data(),note.size())==1,"record hash update failed");
+    }
+    std::array<unsigned char,32> finish(){
+        std::array<unsigned char,32> result{};unsigned len=0;
+        check(EVP_DigestFinal_ex(ctx.get(),result.data(),&len)==1 && len==32,"record hash failed");return result;
+    }
+};
 class Parser {
     std::istream& in;
     Writer& writer;
+    RecordDigest& digest;
     const std::size_t meta_limit=limits::manifest_bytes();
     int peek() {while(ws(in.peek())) in.get();return in.peek();}
     void expect(char c) {check(peek()==c,"unexpected JSON token");in.get();}
@@ -82,7 +99,7 @@ class Parser {
         expect('[');
         if(peek()==']') {in.get();return "[]";}
         while(true) {
-            writer.append(section,value(max_note));
+            auto note=value(max_note);writer.append(section,note);digest.add(section,note);
             if(peek()==']') {in.get();return "[]";}
             expect(',');
         }
@@ -101,7 +118,7 @@ class Parser {
         }
     }
 public:
-    Parser(std::istream& input,Writer& w):in(input),writer(w){}
+    Parser(std::istream& input,Writer& w,RecordDigest& d):in(input),writer(w),digest(d){}
     S parse() {
         bool song=false,found_notes=false;
         auto skeleton=object([&](const S& key) {
@@ -134,19 +151,24 @@ U pack_json(const std::filesystem::path& source,const std::filesystem::path& des
     check(!std::filesystem::exists(destination),"destination already exists");
     std::ifstream in(source,std::ios::binary);check(bool(in),"cannot open source JSON");
     Temp temp(destination);auto candidate=temp.dir/"chart.ghx";
-    U total;
+    U total;RecordDigest source_records;
     {
         std::ofstream out(candidate,std::ios::binary);check(bool(out),"cannot create temporary GHX");
-        Writer writer(out,options);Parser parser(in,writer);
+        Writer writer(out,options);Parser parser(in,writer,source_records);
         auto skeleton=parser.parse();total=writer.finish(skeleton);
         out.close();check(bool(out),"could not close GHX");
     }
-    // Verify all records before publication. Indexed files also verify bounds.
-    if(options.indexed) {
+    // Compare the exact ordered record stream, not merely its count.
+    RecordDigest decoded;
+    {
+        Reader reader(candidate);
+        check(reader.visit_all([&](const NoteRecord& n){decoded.add(n.section,n.json);},options.max_notes)==total,"verification failed");
+    }
+    check(decoded.finish()==source_records.finish(),"ordered source record digest mismatch");
+    // Indexed flat files also verify embedded bounds; paged Reader already does.
+    if(options.indexed && !options.page_rows) {
         StreamingOptions o;o.max_notes=options.max_notes;
         TemporalReader reader(candidate,o);check(reader.fully_verified() && reader.notes()==total,"index verification failed");
-    } else {
-        Reader reader(candidate);check(reader.visit_all({},options.max_notes)==total,"verification failed");
     }
     // Atomic no-overwrite publication on the same filesystem. Hard links must
     // be supported by the destination filesystem; no unsafe overwrite fallback.

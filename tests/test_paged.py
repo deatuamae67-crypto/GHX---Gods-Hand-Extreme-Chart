@@ -75,6 +75,25 @@ class PagedTests(unittest.TestCase):
             with self.assertRaises(ValueError):paged.pack(self.src,refused,"fast",96,3,indexed,99)
             self.assertFalse(refused.exists())
 
+    def test_optimize_layouts(self):
+        candidates=[]
+        for size in (96,192):
+            for width in (0,3,16):
+                path=self.root/f"candidate-{size}-{width}.ghx"
+                if width:paged.pack(self.src,path,"fast",size,width,True,100)
+                else:ghx.pack(self.src,path,"fast",size,True,True,100)
+                candidates.append((path.stat().st_size,size,width,path))
+        size,target,width,path=min(candidates)
+        dest=self.root/"opt.ghx"
+        report=paged.optimize(self.src,dest,"fast",(192,96),(16,3,0),True,100)
+        self.assertEqual((report["bytes"],report["block_size"],report["page_rows"]),(size,target,width))
+        self.assertEqual(report["candidates"],6)
+        self.assertEqual(dest.read_bytes(),path.read_bytes())
+        with self.assertRaises(ValueError):paged.optimize(self.src,dest,"fast",(96,),(0,))
+        refused=self.root/"refused-opt.ghx"
+        with self.assertRaises(ValueError):paged.optimize(self.src,refused,"fast",(96,),(0,3),True,99)
+        self.assertFalse(refused.exists())
+
     def test_empty(self):
         src=self.root/"empty.json";src.write_text('{"song":{"notes":[]}}')
         a,b,c=[self.root/f"empty-{n}.ghx" for n in range(3)]

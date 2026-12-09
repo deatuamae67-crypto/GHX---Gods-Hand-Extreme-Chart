@@ -384,20 +384,77 @@ def restore(source,destination,max_notes=ghx.DEFAULT_LIMIT,compressed_manifest=T
     return n
 
 
+def optimize(source,destination,profile="absolute",block_sizes=(262144,1048576,4194304,8388608),
+             page_targets=(0,64,256,1024),indexed=True,max_notes=ghx.DEFAULT_LIMIT):
+    """Compare complete validated archives with identical note and metadata semantics.
+    0 selects a flat manifest (compressed only when smaller). Other targets
+    select paged revision 3. An error aborts rather than silently dropping a candidate.
+    """
+    import validate_ghx
+    import validate_paged
+    sizes=tuple(block_sizes);widths=tuple(page_targets)
+    if not 1<=len(sizes)<=16 or any(type(n) is not int or not 1<=n<=ghx.MAX_BLOCK for n in sizes):
+        ghx.fail("invalid block targets")
+    if not 1<=len(widths)<=8 or any(type(n) is not int or not 0<=n<=PAGE_ROWS_MAX for n in widths):
+        ghx.fail("invalid layout targets")
+    sizes=sorted(set(sizes));widths=sorted(set(widths))
+    ghx.distinct(source,destination);dest=Path(destination)
+    if dest.exists() or dest.is_symlink():ghx.fail("destination exists")
+    def fingerprint():
+        h=hashlib.sha256()
+        with open(source,"rb") as f:
+            for data in iter(lambda:f.read(1<<20),b""):h.update(data)
+        return h.digest()
+    initial=fingerprint()
+    with tempfile.TemporaryDirectory(prefix=".ghx-layout-",dir=dest.parent) as tmp:
+        candidate=Path(tmp)/"candidate.ghx";winner=Path(tmp)/"winner.ghx"
+        best=None;total=None;tested=0
+        for size in sizes:
+            for width in widths:
+                if width:
+                    count=pack(source,candidate,profile,size,width,indexed,max_notes)
+                else:
+                    count=ghx.pack(source,candidate,profile,size,indexed=indexed,
+                                   compressed_manifest=True,max_notes=max_notes)
+                    if ghx.verify(candidate,source,limit=max_notes)!=count or \
+                       validate_ghx.validate(candidate,max_notes)["actual_notes"]!=count:
+                        ghx.fail("flat candidate verification failed")
+                if fingerprint()!=initial or (total is not None and count!=total):
+                    ghx.fail("source changed during layout search")
+                total=count;tested+=1
+                key=(candidate.stat().st_size,size,width)
+                if best is None or key<best:
+                    os.replace(candidate,winner);best=key
+                else:candidate.unlink()
+        count=(validate_paged.validate(winner,max_notes) if best[2] else
+               validate_ghx.validate(winner,max_notes))["actual_notes"]
+        if count!=total or fingerprint()!=initial:ghx.fail("final verification failed")
+        os.link(winner,dest)
+    return {"actual_notes":total,"bytes":best[0],"block_size":best[1],"page_rows":best[2],
+            "revision":3 if best[2] else 2 if indexed else 1,"candidates":tested,"valid":True}
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__);sub=p.add_subparsers(dest="command",required=True)
-    for name in ("pack","convert","restore","verify","inspect"):
+    for name in ("pack","optimize","convert","restore","verify","inspect"):
         q=sub.add_parser(name);q.add_argument("source")
-        if name in ("pack","convert","restore"):q.add_argument("destination")
+        if name in ("pack","optimize","convert","restore"):q.add_argument("destination")
         if name in ("pack","convert"):q.add_argument("--page-rows",type=int,default=256)
         if name=="pack":
             q.add_argument("--profile",choices=ghx.PROFILES,default="absolute")
             q.add_argument("--block-size",type=int,default=1<<20)
             q.add_argument("--no-index",action="store_true")
+        if name=="optimize":
+            q.add_argument("--profile",choices=ghx.PROFILES,default="absolute")
+            q.add_argument("--block-sizes",nargs="+",type=int,default=[262144,1048576,4194304,8388608])
+            q.add_argument("--page-targets",nargs="+",type=int,default=[0,64,256,1024])
+            q.add_argument("--no-index",action="store_true")
         if name!="inspect":q.add_argument("--max-notes",type=int,default=ghx.DEFAULT_LIMIT)
     a=p.parse_args()
     try:
         if a.command=="pack":print(json.dumps({"actual_notes":pack(a.source,a.destination,a.profile,a.block_size,a.page_rows,not a.no_index,a.max_notes)}))
+        elif a.command=="optimize":
+            print(json.dumps(optimize(a.source,a.destination,a.profile,a.block_sizes,a.page_targets,not a.no_index,a.max_notes)))
         elif a.command=="convert":print(json.dumps({"actual_notes":convert(a.source,a.destination,a.page_rows,a.max_notes)}))
         elif a.command=="restore":print(json.dumps({"actual_notes":restore(a.source,a.destination,a.max_notes)}))
         elif a.command=="verify":
