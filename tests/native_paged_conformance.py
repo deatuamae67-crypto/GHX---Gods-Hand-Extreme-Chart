@@ -118,6 +118,40 @@ def main():
         run("pack",src,dest,"--page-rows",3,ok=False)
         assert dest.read_bytes()==path.read_bytes()
         print("native paged writer, 12 deterministic outputs and 8 layout candidates OK",flush=True)
+        # A larger fixture exercises actual midpoint candidates.
+        from test_segment import fixture
+        segsrc=root/"seg-source.json";fixture(segsrc)
+        candidates=[]
+        baseline=None
+        for width in (0,64,256,1024):
+            for adaptive in (False,True):
+                path=root/f"segment-{width}-{adaptive}.ghx"
+                flags=["--profile","fast","--indexed","--block-size",16384]
+                flags+=["--page-rows",width] if width else ["--compressed-manifest"]
+                if adaptive:flags.append("--adaptive-blocks")
+                run("pack",segsrc,path,*flags)
+                assert json.loads(run("validate",path))["actual_notes"]==1200
+                actual=run("records",path)
+                if baseline is None:baseline=actual
+                else:assert actual==baseline
+                if width:assert validate_paged.validate(path)["actual_notes"]==1200
+                else:
+                    import validate_ghx
+                    assert validate_ghx.validate(path)["actual_notes"]==1200
+                candidates.append((path.stat().st_size,width,adaptive,path))
+        size,width,adaptive,winner=min(candidates)
+        dest=root/"seg-opt.ghx"
+        report=json.loads(run("pack",segsrc,dest,"--profile","fast","--indexed","--block-size",16384,
+                              "--optimize-layouts","--optimize-segments"))
+        assert (report["bytes"],report["page_rows"],report["adaptive"])==(size,width,adaptive)
+        assert dest.read_bytes()==winner.read_bytes()
+        parallel=root/"seg-parallel.ghx";single=root/"seg-single.ghx"
+        for workers,path in ((1,single),(3,parallel)):
+            run("pack",segsrc,path,"--profile","fast","--indexed","--block-size",16384,
+                "--page-rows",3,"--adaptive-blocks","--workers",workers)
+        assert parallel.read_bytes()==single.read_bytes()
+        run("pack",segsrc,root/"bad-seg.ghx","--adaptive-blocks","--optimize-segments",ok=False)
+        print("native adaptive segmentation and full-layout comparison OK",flush=True)
         path=root/"corruption.ghx"
         paged.pack(src,path,"fast",1024,3,True,500)
         original=path.read_bytes()
