@@ -27,7 +27,11 @@ public:
     unsigned revision() const noexcept { return revision_; }
     const std::vector<std::array<std::string,3>>& temporal_index() const noexcept { return temporal_; }
     std::uint64_t declared_notes() const noexcept { return total_; }
-    std::size_t blocks() const noexcept { return offsets_.size(); }
+    std::size_t blocks() const noexcept { return revision_==3?paged_blocks_:offsets_.size(); }
+    bool indexed() const noexcept { return revision_==2 || (revision_==3 && paged_indexed_); }
+    // Returns a copy, independent of the page cache lifetime.
+    std::array<std::string,3> block_bounds(std::size_t index);
+    std::size_t directory_pages() const noexcept { return page_count_; }
     const std::string& manifest_json() const noexcept { return manifest_; }
     // Visit one block, checking its hash, framing and records. Does not
     // establish integrity of other blocks or the declared global count.
@@ -45,5 +49,12 @@ private:
     std::string manifest_;
     std::vector<std::uint64_t> offsets_;
     std::vector<bool> section_notes_;
+    struct PageRow { std::uint64_t offset; std::array<std::string,3> bounds; };
+    std::vector<PageRow> page_cache_;
+    std::size_t paged_blocks_=0,page_rows_=0,page_count_=0,cached_page_=static_cast<std::size_t>(-1);
+    std::uint64_t directory_=0;
+    bool paged_indexed_=false;
+    void load_page(std::size_t page);
+    std::uint64_t block_offset(std::size_t index);
 };
 }
