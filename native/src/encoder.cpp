@@ -3,6 +3,8 @@
 #include <array>
 #include <cstdint>
 #include <map>
+#include <numeric>
+#include <limits>
 #include <stdexcept>
 #include <vector>
 #include <zlib.h>
@@ -235,7 +237,7 @@ EncodedBlock choose(V data,CompressionProfile profile,bool advanced,bool allow_s
         if(!payload.empty() && ((!allow_stored && best.codec==0) || payload.size()<best.payload.size() ||
            (payload.size()==best.payload.size() && id<best.codec))) best={id,std::move(payload)};
     };
-    bool fast=profile==CompressionProfile::fast, absolute=profile==CompressionProfile::absolute;
+    bool fast=profile==CompressionProfile::fast, absolute=profile==CompressionProfile::absolute || profile==CompressionProfile::v11_absolute;
     offer(1,deflate_bytes(data,fast?1:9));
     if(!fast) {offer(2,bzip(data,9));offer(7,zstd(data,9));}
     if(profile==CompressionProfile::maximum || absolute) {offer(3,xz(data,6));offer(7,zstd(data,19));offer(9,rans(data));}
@@ -277,6 +279,141 @@ S mixed(V filtered,CompressionProfile profile,bool compact=true) {
     }
     check(p==filtered.size(),"invalid columns");return header+body;
 }
+struct BinaryBits {
+    S& out;
+    unsigned byte=0,used=0;
+    void put(U value,unsigned width) {
+        for(unsigned j=0;j<width;++j) {
+            byte|=unsigned((value>>j)&1)<<used;
+            if(++used==8) {out.push_back(char(byte));byte=used=0;}
+        }
+    }
+    void finish(){if(used)out.push_back(char(byte));byte=used=0;}
+};
+unsigned bit_width(U x){unsigned n=0;while(x){++n;x>>=1;}return n;}
+std::vector<S> binary_candidates(const std::vector<V>& tokens) {
+    constexpr I limit=1000000000000000000LL;
+    std::vector<I> values;
+    std::vector<unsigned> scales;
+    unsigned scale=0;
+    for(auto token:tokens) {
+        bool neg=!token.empty() && token.front()=='-';
+        std::size_t p=neg?1:0,first=p;
+        if(p==token.size() || token.size()>32)return {};
+        I value=0;unsigned s=0;bool fraction=false;
+        for(;p<token.size();++p) {
+            auto ch=token[p];
+            if(ch=='.' && !fraction && p>first && p+1<token.size()) {fraction=true;continue;}
+            if(!digit(ch) || (p==first+1 && token[first]=='0' && !fraction) ||
+               value>(limit-(ch-'0'))/10)return {};
+            value=value*10+ch-'0';
+            if(fraction && ++s>12)return {};
+        }
+        if(neg && !value)return {};
+        values.push_back(neg?-value:value);scales.push_back(s);scale=std::max(scale,s);
+    }
+    if(values.empty())return {};
+    bool minimal=true,constant=true;U factor=0;
+    for(std::size_t i=0;i<values.size();++i) {
+        for(unsigned j=scales[i];j<scale;++j) {
+            if(values[i]>limit/10 || values[i]<-limit/10)return {};
+            values[i]*=10;
+        }
+        auto v=values[i];unsigned s=scale;
+        while(s && v%10==0){v/=10;--s;}
+        minimal=minimal && s==scales[i];constant=constant && scales[i]==scales[0];
+        factor=std::gcd(factor,U(values[i]<0?-values[i]:values[i]));
+    }
+    if(!factor)factor=1;
+    for(auto& v:values)v/=I(factor);
+    unsigned style=minimal?0:constant?1:2;
+    S extra;
+    if(style==1)extra.push_back(char(scales[0]));
+    else if(style==2){BinaryBits bits{extra};for(auto s:scales)bits.put(s,4);bits.finish();}
+    std::vector<S> result;
+    for(unsigned order=0;order<4;++order) {
+        std::vector<U> residuals;I prev=0,gap=0;
+        for(auto v:values) {
+            residuals.push_back(order==3?(U(v)^U(prev)):zig(v-(order==0?0:order==1?prev:prev+gap)));
+            gap=v-prev;prev=v;
+        }
+        for(unsigned method=0;method<3;++method) {
+            S out;for(auto b:{scale,style,order,method})out.push_back(char(b));
+            var(out,factor);out+=extra;bool valid=true;
+            for(std::size_t i=0;i<residuals.size();i+=128) {
+                auto n=std::min<std::size_t>(128,residuals.size()-i);
+                auto m=*std::max_element(residuals.begin()+i,residuals.begin()+i+n);
+                unsigned width=bit_width(m);
+                if(method==0) {
+                    out.push_back(char(width));BinaryBits bits{out};
+                    for(std::size_t j=0;j<n;++j)bits.put(residuals[i+j],width);
+                    bits.finish();
+                } else if(method==2) {
+                    width=(width+7)/8;out.push_back(char(width));
+                    for(unsigned b=0;b<width;++b)for(std::size_t j=0;j<n;++j)
+                        out.push_back(char((residuals[i+j]>>(8*b))&255));
+                } else {
+                    unsigned best=0;U cost=std::numeric_limits<U>::max();
+                    for(unsigned k=width>10?width-10:0;k<=std::min(63u,width);++k) {
+                        if((m>>k)>127)continue;
+                        U current=0;for(std::size_t j=0;j<n;++j)current+=(residuals[i+j]>>k)+1+k;
+                        if(current<cost){best=k;cost=current;}
+                    }
+                    if(cost==std::numeric_limits<U>::max()){valid=false;break;}
+                    out.push_back(char(best));BinaryBits bits{out};
+                    for(std::size_t j=0;j<n;++j) {
+                        U v=residuals[i+j],q=v>>best;
+                        for(U k=0;k<q;++k)bits.put(0,1);
+                        bits.put(1,1);bits.put(v,best);
+                    }
+                    bits.finish();
+                }
+                if(out.size()>max_block){valid=false;break;}
+            }
+            if(valid)result.push_back(std::move(out));
+        }
+    }
+    return result;
+}
+S binary_encode(V raw,V filtered) {
+    std::array<std::vector<V>,3> tokens;
+    std::size_t pos=0;
+    while(pos<raw.size()) {
+        auto n=read32(raw,pos+4);pos+=8;
+        V note=raw.substr(pos+1,static_cast<std::size_t>(n)-2);pos+=static_cast<std::size_t>(n);
+        for(unsigned i=0;i<3;++i) {
+            auto end=note.find(',');
+            tokens[i].push_back(note.substr(0,end));
+            if(end==V::npos)break;
+            note.remove_prefix(end+1);
+        }
+    }
+    S header,body;auto count=read32(filtered,0);var(header,count);pos=24;
+    for(unsigned i=0;i<5;++i) {
+        auto n=read32(filtered,4+4*i);
+        auto data=filtered.substr(pos,static_cast<std::size_t>(n));pos+=static_cast<std::size_t>(n);
+        auto best=choose(data,CompressionProfile::absolute,true);
+        unsigned mode=0;U length=n;
+        if(i>=1 && i<=3) {
+            auto candidates=binary_candidates(tokens[i-1]);
+            std::stable_sort(candidates.begin(),candidates.end(),[](const S& a,const S& b){return a.size()<b.size();});
+            // Test the four smallest transformed streams and a byte-plane candidate.
+            bool plane=false;
+            for(std::size_t j=0;j<candidates.size();++j) {
+                auto& candidate=candidates[j];bool is_plane=candidate[3]==2;
+                if(j>=4 && (!is_plane || plane))continue;
+                plane=plane||is_plane;
+                auto packed=choose(candidate,CompressionProfile::maximum,false);
+                if(packed.payload.size()<best.payload.size()) {
+                    mode=1;length=candidate.size();best=std::move(packed);
+                }
+            }
+        }
+        header.push_back(char(mode));header.push_back(char(best.codec));
+        var(header,length);var(header,best.payload.size());body+=best.payload;
+    }
+    return header+body;
+}
 }
 EncodedBlock encode_block(V raw,CompressionProfile profile) {
     check(!raw.empty() && raw.size()<=max_block,"invalid raw block size");
@@ -293,7 +430,14 @@ EncodedBlock encode_block(V raw,CompressionProfile profile) {
                 S prefix;le(prefix,filtered.size());prefix+=f.payload;
                 offer(f.codec<=3?f.codec+3:f.codec+1,std::move(prefix));
             }
-            if(profile==CompressionProfile::absolute) offer(15,mixed(filtered,profile));
+            if(profile==CompressionProfile::absolute || profile==CompressionProfile::v11_absolute) offer(15,mixed(filtered,profile));
+            if(profile==CompressionProfile::absolute) {
+                auto candidate=binary_encode(raw,filtered);
+                if(candidate.size()<best.payload.size()) {
+                    try {if(decode_block(16,candidate,raw.size())==raw) offer(16,std::move(candidate));}
+                    catch(const std::runtime_error&) {} // expanded transform exceeds a wire bound
+                }
+            }
         }
     }
     check(decode_block(best.codec,best.payload,raw.size())==raw,"native encoder roundtrip mismatch");
@@ -315,10 +459,11 @@ std::string encode_block_as(unsigned codec,V raw) {
         }
     };
     S result;
-    if(codec==11 || codec==15 || (codec>=4 && codec<=6) || codec==8 || codec==10 || codec==14) {
+    if(codec==11 || codec==15 || codec==16 || (codec>=4 && codec<=6) || codec==8 || codec==10 || codec==14) {
         auto filtered=filter(raw);
         check(!filtered.empty() && filtered.size()<=max_block,"unavailable column transform");
-        if(codec==11 || codec==15) result=mixed(filtered,CompressionProfile::absolute,codec==15);
+        if(codec==16) result=binary_encode(raw,filtered);
+        else if(codec==11 || codec==15) result=mixed(filtered,CompressionProfile::absolute,codec==15);
         else {
             auto payload=standard(codec<=6?codec-3:codec-1,filtered);
             check(!payload.empty(),"codec could not encode filtered input");
