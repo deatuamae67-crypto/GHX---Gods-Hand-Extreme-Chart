@@ -29,3 +29,7 @@ performance. No claim is made about GHX beating GHB/GHC/GHN.
 A smaller GXR0 result is merely evidence for further research. Before
 production adoption, require cross-language inverse, compatibility,
 security testing, and selective-access design or explicit tradeoff.
+
+## Measured v0.46 results
+
+CI 48386548122 passed. At 100,000 notes: identical focused GHX 788 bytes / best GXR0 606; stacks 1,161 / 1,257; periodic 1,149 / 1,101; irregular 225,376 / 225,477. Absolute was tested only at 1,500 notes, where it won all four cases (380, 389, 419, 3,100 bytes respectively). GXR0 is not a universal improvement. See [SEEKABLE_RESEARCH.md](SEEKABLE_RESEARCH.md) for a random-access experiment.

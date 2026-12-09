@@ -309,3 +309,7 @@ Real corpus inventory: five engine-repository chart groups identified at pinned 
 ## v0.46 — extreme redundancy research
 
 Distribution snapshot 48383033531 passed Windows/Linux, and corrected reference suite 48380305168 passed. New focused existing-codec and research-only GXR0 byte envelope benchmark checks actual note digests and complete archive sizes; no GHX wire change. See [REDUNDANCY_RESEARCH.md](REDUNDANCY_RESEARCH.md). Measurements pending.
+
+## v0.47 — selective multi-block research
+
+v0.46 redundancy CI passed, with 606-byte GXR0 envelope for 100,000 identical explicit notes; ordinary focused GHX 788 bytes. Absolute not tested at that scale. Experimental GXS0 adds a fixed authenticated directory and bounded seekable byte reader compatible with existing Python ordinary GHX readers, plus exact restoration and selective-access measurements. No official wire changes. See [SEEKABLE_RESEARCH.md](SEEKABLE_RESEARCH.md); new CI pending.
