@@ -4,7 +4,7 @@ Experimental standalone lossless FNF chart container for [God's Hand of Principa
 
 **Every note exists. Every note counts once. Every note is preserved.**
 
-GHX1 v0.10 preserves one explicit serialized note record per original note, including identical duplicates and ordering. Generic compression exploits byte redundancy. The chart schema contains no note multipliers, count-as-N notes, or procedural generators. GHX is not yet a format approved by any record list.
+GHX1 v0.11 preserves one explicit serialized note record per original note, including identical duplicates and ordering. Generic compression exploits byte redundancy. The chart schema contains no note multipliers, count-as-N notes, or procedural generators. GHX is not yet a format approved by any record list.
 
 ## Quick start (Python 3.10+; optional Zstandard dependency)
 
@@ -34,7 +34,7 @@ Profiles:
 | `v04-absolute` | v0.3 Absolute plus independent column codecs, suffix dictionaries and contextual byte coding |
 | `absolute` | v0.4 Absolute plus adaptive range coding and compact mixed-column directories |
 
-Per block the encoder retains the smallest complete payload, including filter framing. At identical block boundaries max cannot exceed legacy-max in payload size and absolute cannot exceed max. Use `--block-size` to choose a raw target up to 8388608 bytes. v0.10 Python readers open v0.1–v0.5 files; old readers cannot open new codec IDs. Use legacy-max for v0.1, v02-absolute for v0.2 v03-absolute for v0.3, or v04-absolute for v0.4 compatibility. Zstandard is optional for encoding; decoding IDs 7–8 or a mixed column selecting ID 7 requires it. No claim is made that GHX always beats THR or achieves a mathematical compression optimum.
+Per block the encoder retains the smallest complete payload, including filter framing. At identical block boundaries max cannot exceed legacy-max in payload size and absolute cannot exceed max. Use `--block-size` to choose a raw target up to 8388608 bytes. v0.11 Python readers open v0.1–v0.5 files; old readers cannot open new codec IDs. Use legacy-max for v0.1, v02-absolute for v0.2 v03-absolute for v0.3, or v04-absolute for v0.4 compatibility. Zstandard is optional for encoding; decoding IDs 7–8 or a mixed column selecting ID 7 requires it. No claim is made that GHX always beats THR or achieves a mathematical compression optimum.
 
 ## Implemented
 
@@ -86,7 +86,7 @@ python ghx.py pack song.json song.ghx --profile absolute --optimize-blocks 26214
 
 This performs multiple full source scans and keeps the smallest complete validated file. Keep the source unchanged. The search is finite and can be slow. The pure-Python arithmetic search currently tests streams up to 65536 bytes, to bound search cost. Brotli, PAQ/CMIX, more sophisticated adaptive models and native optimization remain future experiments; no claim of beating THR is made.
 
-## Native runtime v0.10
+## Native runtime v0.11
 
 Revision 1 is unchanged from v0.5. Optional container revision 2 adds persistent temporal bounds; the block codecs are unchanged. The native runtime reads GHX files block-by-block and exposes exact JSON note records without converting timestamp values to floating point. A separate native C++17 compressor supports all sixteen codec IDs, bounded parallel block compression and incremental Psych JSON import. Exact start-time seeking, a bounded LRU cache and explicit parallel prefetch are implemented in the native API. Persistent indexing and sustain-overlap queries are implemented. A transactional Python block editor and native block-target optimizer are now available. Engine integration remains outstanding. Native counts use uint64 and the parser has explicit depth/node bounds; the Python reference is the authority for exceptional JSON inputs.
 
@@ -156,3 +156,28 @@ The native optimizer tests 1–16 explicit block targets, validates each candida
 checks the source SHA-256 after each pass, and retains the smallest complete
 file (smaller target wins ties). It requires immutable input and repeated full
 scans. It does not claim global optimality.
+
+
+## Direct THR interoperability (v0.11)
+
+```sh
+python -m pip install -r requirements-codecs.txt
+python ghx_thr.py import chart.thr chart.ghx --profile absolute --indexed
+python ghx_thr.py export chart.ghx chart.thr --method zstd
+python thr_benchmark.py --notes 20000
+```
+
+The Python converter reads and writes numbered TBL v1 THR archives, directly
+between compressed formats, with no intermediate expanded JSON file. It
+preserves the selected part's individual note sequence, section assignment,
+numeric values, supported section properties and song metadata/events.
+Supported ZIP methods: store (0), DEFLATE (8), LZMA (14) and optional Zstandard
+(93). See [THR compatibility profile](docs/THR.md) for precise restrictions.
+
+THR binary64 timestamps and binary32/binary64 sustains are decoded as exact
+decimal representations of their binary values. GHX export refuses values
+that are not exactly representable in binary64, arbitrary additional note
+fields, and unsupported section/root metadata. The converter does not support
+THR Haxe extras.bin, legacy timed sections or arbitrary THR extensions. It
+does not reconstruct an identical original ZIP archive, nor imply external
+record-list acceptance. The native C++ engine integration is still pending.
