@@ -1,6 +1,7 @@
 #include "ghx/writer.hpp"
 #include "ghx/temporal.hpp"
 #include <openssl/sha.h>
+#include <zlib.h>
 #include <deque>
 #include <future>
 #include <limits>
@@ -113,8 +114,19 @@ U Writer::finish(V skeleton) {
             append_bounded(meta,",\"temporal\":[");append_bounded(meta,p.index);append_bounded(meta,"]");
         }
         append_bounded(meta,"}");
+        S footer="GHXE";
+        if(p.options.compressed_manifest) {
+            S candidate;le(candidate,meta.size());
+            uLongf length=compressBound(static_cast<uLong>(meta.size()));
+            candidate.resize(4+length);
+            check(compress2(reinterpret_cast<Bytef*>(candidate.data()+4),&length,
+                            reinterpret_cast<const Bytef*>(meta.data()),
+                            static_cast<uLong>(meta.size()),9)==Z_OK,"manifest compression failed");
+            candidate.resize(4+length);
+            if(candidate.size()<meta.size()) {meta=std::move(candidate);footer="GHXZ";}
+        }
         auto offset=p.position;p.write(meta);
-        S footer="GHXE";le(footer,offset,8);le(footer,meta.size(),8);footer+=hash(meta);
+       le(footer,offset,8);le(footer,meta.size(),8);footer+=hash(meta);
         p.write(footer);p.out.flush();check(bool(p.out),"archive flush failed");
         p.finished=true;return p.total;
     } catch(...) {p.failed=true;throw;}

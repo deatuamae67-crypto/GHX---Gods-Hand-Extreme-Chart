@@ -11,6 +11,7 @@ struct WriterOptions {
     unsigned workers=1;
     bool indexed=false;
     std::uint64_t max_notes=default_note_budget;
+    bool compressed_manifest=false;
 };
 // Writes to a fresh binary stream. Caller owns publication/rollback and must
 // discard output on failure. finish() takes a Psych JSON skeleton (empty

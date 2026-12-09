@@ -439,9 +439,27 @@ def distinct(source, destination):
         fail("source and destination must differ")
 
 
-def pack(source, destination, profile="balanced", block_size=1 << 20, indexed=False):
+def write_manifest(out, raw, compressed=False):
+    """Write the existing GHXE/GHXZ envelope, selecting compression only if smaller."""
+    if not 0 < len(raw) <= MAX_META:
+        fail("manifest exceeds limit")
+    tag = b"GHXE"
+    if compressed:
+        candidate = struct.pack("<I", len(raw)) + zlib.compress(raw, 9)
+        if len(candidate) < len(raw):
+            raw, tag = candidate, b"GHXZ"
+    offset = out.tell()
+    out.write(raw)
+    out.write(FOOTER.pack(tag, offset, len(raw), digest(raw)))
+    return tag == b"GHXZ"
+
+
+def pack(source, destination, profile="balanced", block_size=1 << 20, indexed=False,
+         compressed_manifest=False, max_notes=DEFAULT_LIMIT):
     if profile not in PROFILES or not 1 <= block_size <= MAX_BLOCK:
         fail("invalid compression settings")
+    if type(max_notes) is not int or not 0 <= max_notes < 2**64:
+        fail("invalid note budget")
     distinct(source, destination)
     offsets, raw = [], bytearray()
     temporal, bounds = [], ghx_index.Bounds()
@@ -469,6 +487,8 @@ def pack(source, destination, profile="balanced", block_size=1 << 20, indexed=Fa
 
         def emit(section, note):
             nonlocal count, total
+            if total >= max_notes:
+                fail("note budget exceeded")
             payload = encode_json(note).encode("utf-8")
             if not 0 < len(payload) <= MAX_NOTE or section >= 2**32:
                 fail("note or section exceeds format limit")
@@ -487,27 +507,33 @@ def pack(source, destination, profile="balanced", block_size=1 << 20, indexed=Fa
         if indexed:
             meta["temporal"] = temporal
         manifest = encode_json(meta).encode("utf-8")
-        if len(manifest) > MAX_META:
-            fail("manifest exceeds limit")
-        offset = out.tell()
-        out.write(manifest)
-        out.write(FOOTER.pack(b"GHXE", offset, len(manifest), digest(manifest)))
+        write_manifest(out, manifest, compressed_manifest)
     return total
 
 
-def optimize(source, destination, profile="absolute", block_sizes=(262144, 1048576, 4194304, 8388608), indexed=False):
+def optimize(source, destination, profile="absolute", block_sizes=(262144, 1048576, 4194304, 8388608), indexed=False,
+             compressed_manifest=False, max_notes=DEFAULT_LIMIT):
     """Finite full-container search. Verify the winner before atomic publication."""
     distinct(source, destination)
     sizes = tuple(sorted(set(block_sizes)))
-    if not sizes or any(type(n) is not int or not 1 <= n <= MAX_BLOCK for n in sizes):
+    if not sizes or len(sizes)>16 or any(type(n) is not int or not 1 <= n <= MAX_BLOCK for n in sizes):
         fail("invalid block-size search")
+    def fingerprint():
+        h=hashlib.sha256()
+        with open(source,"rb") as f:
+            for chunk in iter(lambda:f.read(1<<20),b""):h.update(chunk)
+        return h.digest()
+    initial=fingerprint()
     with tempfile.TemporaryDirectory(prefix=".ghx-search-", dir=Path(destination).parent) as tmp:
         winner = Path(tmp) / "winner.ghx"
         candidate = Path(tmp) / "candidate.ghx"
         best = None
         total = None
         for size in sizes:
-            count = pack(source, candidate, profile, size, indexed=indexed)
+            count = pack(source, candidate, profile, size, indexed=indexed,
+                         compressed_manifest=compressed_manifest,max_notes=max_notes)
+            if fingerprint()!=initial:
+                fail("source changed during search")
             if total is not None and count != total:
                 fail("source changed during search")
             total = count
@@ -521,6 +547,8 @@ def optimize(source, destination, profile="absolute", block_sizes=(262144, 10485
         import validate_ghx
         if validate_ghx.validate(winner, max_notes=total)["actual_notes"] != total:
             fail("independent validation failed")
+        if fingerprint()!=initial:
+            fail("source changed during verification")
         os.replace(winner, destination)
     return total, best[1]
 
@@ -709,7 +737,7 @@ def unpack(source, destination, limit=DEFAULT_LIMIT):
         return reader.total
 
 
-def add_index(source, destination, limit=DEFAULT_LIMIT):
+def add_index(source, destination, limit=DEFAULT_LIMIT, compressed_manifest=False):
     """Validate existing archive, copy compressed blocks unchanged, add index."""
     distinct(source, destination)
     with Reader(source) as reader:
@@ -742,8 +770,7 @@ def add_index(source, destination, limit=DEFAULT_LIMIT):
                 data=exact_read(reader.file,min(1<<20,remaining))
                 out.write(data)
                 remaining-=len(data)
-            out.write(manifest)
-            out.write(FOOTER.pack(b"GHXE",reader.end,len(manifest),digest(manifest)))
+            write_manifest(out,manifest,compressed_manifest)
         return total
 
 
@@ -826,6 +853,8 @@ def main():
     p.add_argument("--optimize-blocks", nargs="+", type=int,
                    help="try these block targets and retain the smallest complete GHX")
     p.add_argument("--indexed", action="store_true", help="write revision 2 with persistent temporal bounds")
+    p.add_argument("--compressed-manifest",action="store_true")
+    p.add_argument("--max-notes",type=int,default=DEFAULT_LIMIT)
     for command in ("unpack", "verify"):
         p = sub.add_parser(command)
         p.add_argument("source")
@@ -838,6 +867,7 @@ def main():
     p.add_argument("source")
     p.add_argument("destination")
     p.add_argument("--max-notes", type=int, default=DEFAULT_LIMIT)
+    p.add_argument("--compressed-manifest",action="store_true")
     p = sub.add_parser("metadata")
     p.add_argument("source")
     p.add_argument("destination")
@@ -849,12 +879,14 @@ def main():
     try:
         if args.command == "pack":
             if args.optimize_blocks:
-                n, size = optimize(args.source, args.destination, args.profile, args.optimize_blocks, indexed=args.indexed)
+                n, size = optimize(args.source, args.destination, args.profile, args.optimize_blocks, indexed=args.indexed,
+                                   compressed_manifest=args.compressed_manifest,max_notes=args.max_notes)
                 print("Winning block target:", size)
             else:
-                n = pack(args.source, args.destination, args.profile, args.block_size, indexed=args.indexed)
+                n = pack(args.source, args.destination, args.profile, args.block_size, indexed=args.indexed,
+                         compressed_manifest=args.compressed_manifest,max_notes=args.max_notes)
         elif args.command == "index":
-            n = add_index(args.source, args.destination, args.max_notes)
+            n = add_index(args.source, args.destination, args.max_notes,args.compressed_manifest)
         elif args.command == "metadata":
             print(json.dumps(repack_manifest(args.source,args.destination,args.plain,args.max_notes)))
             return 0

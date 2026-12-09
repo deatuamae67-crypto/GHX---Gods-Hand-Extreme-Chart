@@ -289,7 +289,7 @@ def publish(destination, action):
         return result
 
 
-def import_thr(source,destination,part=0,profile="absolute",block_size=1<<20,indexed=False,max_notes=ghx.DEFAULT_LIMIT):
+def import_thr(source,destination,part=0,profile="absolute",block_size=1<<20,indexed=False,max_notes=ghx.DEFAULT_LIMIT,compressed_manifest=False):
     require(profile in ghx.PROFILES and 1<=block_size<=ghx.MAX_BLOCK,"invalid GHX settings")
     with ThrReader(source,part,max_notes) as reader:
         def write(path):
@@ -324,9 +324,7 @@ def import_thr(source,destination,part=0,profile="absolute",block_size=1<<20,ind
                 if indexed:meta["temporal"]=temporal
                 manifest=ghx.encode_json(meta).encode()
                 require(len(manifest)<=ghx.MAX_META,"GHX manifest exceeds limit")
-                offset=out.tell()
-                out.write(manifest)
-                out.write(ghx.FOOTER.pack(b"GHXE",offset,len(manifest),ghx.digest(manifest)))
+                ghx.write_manifest(out,manifest,compressed_manifest)
             require(validate_ghx.validate(path,max_notes)["actual_notes"]==total,"GHX validation failed")
             from ghx_edit import raw_block
             actual=hashlib.sha256()
@@ -489,12 +487,13 @@ def main():
         if name=="import":
             q.add_argument("--part",type=int,default=0);q.add_argument("--profile",choices=ghx.PROFILES,default="absolute")
             q.add_argument("--block-size",type=int,default=1<<20);q.add_argument("--indexed",action="store_true")
+            q.add_argument("--compressed-manifest",action="store_true")
         else:
             q.add_argument("--notes-per-file",type=int,default=MAX_ROWS)
             q.add_argument("--method",choices=("store","deflate","lzma","zstd"),default="deflate")
     a=p.parse_args()
     try:
-        n=(import_thr(a.source,a.destination,a.part,a.profile,a.block_size,a.indexed,a.max_notes)
+        n=(import_thr(a.source,a.destination,a.part,a.profile,a.block_size,a.indexed,a.max_notes,a.compressed_manifest)
            if a.command=="import" else export_thr(a.source,a.destination,a.notes_per_file,a.max_notes,
                                                    {"store":0,"deflate":8,"lzma":14,"zstd":93}[a.method]))
         print(json.dumps({"actual_notes":n,"valid":True}))

@@ -35,7 +35,7 @@ void record(const ghx::NoteRecord& note) {
     if(!std::cout) throw std::runtime_error("output failed");
 }
 void usage() {
-    std::cerr << "Usage: ghx-native pack chart.json chart.ghx [--profile fast|balanced|max|v11-absolute|v12-absolute|v13-absolute|v14-absolute|absolute] [--indexed] [--workers N] [--block-size N | --optimize-blocks N N ...] [--max-notes N]\n"
+    std::cerr << "Usage: ghx-native pack chart.json chart.ghx [--profile fast|balanced|max|v11-absolute|v12-absolute|v13-absolute|v14-absolute|absolute] [--indexed] [--compressed-manifest] [--workers N] [--block-size N | --optimize-blocks N N ...] [--max-notes N]\n"
               << "       ghx-native validate|records|inspect chart.ghx [--max-notes N]\n"
               << "       ghx-native block chart.ghx INDEX [--max-notes N]\n"
               << "       ghx-native range|overlap chart.ghx BEGIN END [--trusted-index] [--max-notes N]\n"
@@ -54,6 +54,7 @@ int main(int argc,char** argv) {
             for(int i=4;i<argc;) {
                 std::string_view flag=argv[i++];
                 if(flag=="--indexed") options.indexed=true;
+                else if(flag=="--compressed-manifest") options.compressed_manifest=true;
                 else if(flag=="--optimize-blocks") {
                     if(!targets.empty() || explicit_size) throw std::runtime_error("conflicting block options");
                     while(i<argc && std::string_view(argv[i]).substr(0,2)!="--") {

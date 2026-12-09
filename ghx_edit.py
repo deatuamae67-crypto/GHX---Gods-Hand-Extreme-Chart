@@ -101,7 +101,7 @@ def compile_plan(plan, total, sections):
 
 
 def edit(source, destination, plan, profile="absolute", block_size=1<<20,
-         max_notes=ghx.DEFAULT_LIMIT):
+         max_notes=ghx.DEFAULT_LIMIT, compressed_manifest=False):
     """Produce a new archive; unchanged compressed blocks are copied verbatim."""
     if profile not in ghx.PROFILES or type(block_size) is not int or not 1 <= block_size <= ghx.MAX_BLOCK:
         ghx.fail("invalid compression settings")
@@ -223,9 +223,7 @@ def edit(source, destination, plan, profile="absolute", block_size=1<<20,
                 encoded = ghx.encode_json(meta).encode("utf-8")
                 if len(encoded) > ghx.MAX_META:
                     ghx.fail("manifest exceeds limit")
-                offset = out.tell()
-                out.write(encoded)
-                out.write(ghx.FOOTER.pack(b"GHXE", offset, len(encoded), ghx.digest(encoded)))
+                ghx.write_manifest(out,encoded,compressed_manifest)
                 out.flush()
                 os.fsync(out.fileno())
             # Independent structural validation, then independent decoding and
@@ -254,10 +252,11 @@ def main():
     parser.add_argument("--profile", choices=ghx.PROFILES, default="absolute")
     parser.add_argument("--block-size", type=int, default=1<<20)
     parser.add_argument("--max-notes", type=int, default=ghx.DEFAULT_LIMIT)
+    parser.add_argument("--compressed-manifest",action="store_true")
     args = parser.parse_args()
     try:
         print(json.dumps(edit(args.source, args.destination, load_plan(args.plan),
-                              args.profile, args.block_size, args.max_notes)))
+                              args.profile, args.block_size, args.max_notes,args.compressed_manifest)))
     except (ValueError, OSError, zlib.error, lzma.LZMAError, RecursionError, EOFError) as exc:
         parser.exit(1, "GHX edit failed: "+str(exc)+"\n")
 
