@@ -416,3 +416,10 @@ trains existing revision 4/6 files directly without JSON reconstruction.
 Combine `--optimize-blocks`, `--optimize-layouts`, `--optimize-headers`,
 `--optimize-segments`, `--section-targets 64 256`, and `--train-models`
 for complete archive comparison. See [the combined layout documentation](../docs/COMBINED.md).
+
+## Persistent temporal hierarchy (v0.33)
+
+Use `ghx-native build-hierarchy chart.ghx chart.ghxi` for indexed paged GHX.
+`verify-hierarchy` validates the pair. `hierarchy-range` and `hierarchy-overlap`
+require `--trusted-index` and can report selective traversal with `--stats`.
+See [GHXI specification](../docs/HIERARCHY.md).

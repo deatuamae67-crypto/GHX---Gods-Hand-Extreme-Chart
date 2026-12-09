@@ -21,6 +21,7 @@ on:
       - 'tests/test_manifest_budget.py'
       - 'tests/native_paged_conformance.py'
       - 'tests/native_trained_conformance.py'
+      - 'tests/native_hierarchy_conformance.py'
       - 'tests/test_segment.py'
       - 'segment_benchmark.py'
       - 'segment_ieee_benchmark.py'
@@ -64,6 +65,7 @@ jobs:
       - run: PYTHONPATH=. python tests/native_writer_conformance.py build/native/ghx-native build/native/ghx-encoder-test
       - run: PYTHONPATH=. python tests/native_paged_conformance.py build/native/ghx-native
       - run: PYTHONPATH=. python tests/native_trained_conformance.py build/native/ghx-native build/native/ghx-encoder-test
+      - run: PYTHONPATH=. python tests/native_hierarchy_conformance.py build/native/ghx-native
       - name: Adaptive segmentation benchmark
         run: python segment_benchmark.py --notes 20000 --native build/native/ghx-native
       - name: Mixed numeric segmentation benchmark
@@ -135,3 +137,5 @@ jobs:
           python tests/native_paged_conformance.py build/native/ghx-native.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/native_trained_conformance.py build/native/ghx-native.exe build/native/ghx-encoder-test.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/native_hierarchy_conformance.py build/native/ghx-native.exe

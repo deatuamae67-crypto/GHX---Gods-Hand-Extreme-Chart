@@ -494,3 +494,9 @@ ghx-native pack chart.json best.ghx --profile absolute --indexed --optimize-bloc
 
 This opt-in finite search compares complete validated layouts, not theoretical
 compression optima. See [COMBINED.md](docs/COMBINED.md) for costs and limits.
+
+### Optional persistent temporal hierarchy (v0.33)
+
+The native GHXI auxiliary index accelerates selective range/overlap queries
+on previously verified immutable indexed paged archives, without modifying
+the GHX file or note semantics. See [HIERARCHY.md](docs/HIERARCHY.md).

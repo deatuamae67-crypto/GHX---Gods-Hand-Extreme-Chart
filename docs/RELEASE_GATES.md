@@ -191,3 +191,12 @@ The trained variants preserve their baseline segmentation. Candidate count
 and selected layout are reported. This does not close real-corpus, extreme
 scale, independent security audit or distribution gates; actual CI results
 remain required.
+
+## v0.33 — optional persistent hierarchy
+
+Native GHXI v1 build/verify/selective query is implemented without changing
+GHX revisions. An explicitly trusted, previously validated pair permits
+query opening without a full directory scan. The sidecar is optional and
+its size must be reported separately. Embedded hierarchy, Python production
+query parity, real-scale results and external review remain outstanding.
+See [HIERARCHY.md](HIERARCHY.md).
