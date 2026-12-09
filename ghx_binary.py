@@ -1,5 +1,6 @@
 """Codec 16: independent packed numeric columns; no note-level repeat commands."""
 import struct
+from math import gcd
 import ghx_columns as c
 
 LIMIT=c.LIMIT
@@ -50,6 +51,10 @@ def numeric_candidates(tokens):
         style=1;extra=bytes([scales[0]])
     else:
         style=2;extra=bits(scales,4)
+    factor=0
+    for v in values:factor=gcd(factor,abs(v))
+    factor=factor or 1
+    values=[v//factor for v in values]
     for order in range(4):
         prev=gap=0;res=[]
         for v in values:
@@ -57,7 +62,7 @@ def numeric_candidates(tokens):
             else:r=c.signed(v-(0 if order==0 else prev if order==1 else prev+gap))
             res.append(r);gap=v-prev;prev=v
         for method in range(3):
-            out=bytearray([scale,style,order,method]);out+=extra
+            out=bytearray([scale,style,order,method]);c.put(out,factor);out+=extra
             for i in range(0,len(res),CHUNK):
                 chunk=res[i:i+CHUNK]
                 width=max(chunk).bit_length()
@@ -65,7 +70,7 @@ def numeric_candidates(tokens):
                     out.append(width);out+=bits(chunk,width)
                 elif method==1:
                     # Rice quotient is bounded; choose the smallest bit cost.
-                    k=min(range(64),key=lambda k:sum((v>>k)+1+k for v in chunk))
+                    k=min(range(max(0,width-10),min(63,width)+1),key=lambda k:sum((v>>k)+1+k for v in chunk))
                     if max(chunk)>>k>127:break
                     out.append(k)
                     acc=used=0
@@ -88,6 +93,8 @@ def expand_numeric(data,count):
     cur=c.Cursor(data)
     scale,style,order,method=cur.take(4)
     if scale>12 or style>2 or order>3 or method>2:raise ValueError("invalid binary column header")
+    factor=cur.var()
+    if not 1<=factor<=10**18:raise ValueError("invalid common factor")
     if style==1:
         s=cur.take(1)[0];scales=[s]*count
     elif style==2:scales=list(unbits(cur,count,4))
@@ -126,6 +133,8 @@ def expand_numeric(data,count):
             else:v=(0 if order==0 else prev if order==1 else prev+gap)+c.unsign(r)
             if abs(v)>10**18:raise ValueError("binary coefficient out of range")
             gap=v-prev;prev=v
+            v*=factor
+            if abs(v)>10**18:raise ValueError("scaled coefficient out of range")
             s=scale if scales is None else scales[i+j]
             if s>scale:raise ValueError("invalid original scale")
             if scales is None:
