@@ -13,6 +13,12 @@ import zlib
 from contextlib import contextmanager
 
 import ghx_columns
+import ghx_rans
+
+try:
+    import zstandard as zstd
+except ImportError:
+    zstd = None
 
 HEADER = struct.Struct("<4sI")
 BLOCK = struct.Struct("<4sB3sIII32s")
@@ -200,7 +206,7 @@ def sections_of(chart):
     return sections
 
 
-PROFILES = ("fast", "balanced", "legacy-max", "max", "absolute")
+PROFILES = ("fast", "balanced", "legacy-max", "max", "v02-absolute", "absolute")
 
 
 def compress(raw, profile):
@@ -216,9 +222,9 @@ def compress(raw, profile):
         offer(1+shift, prefix + zlib.compress(data, 1 if profile == "fast" else 9))
         if profile != "fast":
             offer(2+shift, prefix + bz2.compress(data, compresslevel=9))
-        if profile in ("legacy-max", "max", "absolute"):
+        if profile in ("legacy-max", "max", "v02-absolute", "absolute"):
             offer(3+shift, prefix + lzma.compress(data, format=lzma.FORMAT_XZ, preset=6))
-        if profile == "absolute":
+        if profile in ("v02-absolute", "absolute"):
             for strategy in (zlib.Z_FILTERED, zlib.Z_RLE, zlib.Z_HUFFMAN_ONLY):
                 obj = zlib.compressobj(9, zlib.DEFLATED, 15, 9, strategy)
                 offer(1+shift, prefix + obj.compress(data) + obj.flush())
@@ -227,15 +233,57 @@ def compress(raw, profile):
             for preset in (3, 6 | lzma.PRESET_EXTREME):
                 offer(3+shift, prefix + lzma.compress(data, format=lzma.FORMAT_XZ, preset=preset))
 
+    def try_new(data, filtered=False):
+        if profile != "absolute":
+            return
+        prefix = struct.pack("<I", len(data)) if filtered else b""
+        if zstd is not None:
+            for level in (3, 9, 19):
+                encoded = zstd.ZstdCompressor(level=level, write_content_size=True,
+                                              write_checksum=True).compress(data)
+                params = zstd.get_frame_parameters(encoded)
+                if params.window_size <= MAX_BLOCK:
+                    offer(8 if filtered else 7, prefix + encoded)
+        offer(10 if filtered else 9, prefix + ghx_rans.encode(data))
+
     try_codecs(raw)
-    if profile in ("balanced", "max", "absolute"):
+    try_new(raw)
+    if profile in ("balanced", "max", "v02-absolute", "absolute"):
         filtered = ghx_columns.transform(raw)
         if len(filtered) <= MAX_BLOCK:
             try_codecs(filtered, shift=3, prefix=struct.pack("<I", len(filtered)))
+            try_new(filtered, filtered=True)
     return best
 
 
 def decompress(codec, packed, size):
+    if not 0 < size <= MAX_BLOCK:
+        fail("invalid decoded size")
+    if codec in (8, 10):
+        if len(packed) <= 4:
+            fail("truncated filtered payload")
+        filtered_size = struct.unpack_from("<I", packed)[0]
+        if not ghx_columns.HEAD.size <= filtered_size <= MAX_BLOCK:
+            fail("invalid filtered size")
+        return ghx_columns.restore(decompress(codec - 1, packed[4:], filtered_size), size)
+    if codec == 9:
+        return ghx_rans.decode(packed, size)
+    if codec == 7:
+        if zstd is None:
+            fail("Zstandard codec requires pip install -r requirements-codecs.txt")
+        try:
+            if packed[:4] != b"\x28\xb5\x2f\xfd":
+                fail("invalid Zstandard frame magic")
+            params = zstd.get_frame_parameters(packed)
+            if params.content_size != size or params.window_size > MAX_BLOCK or params.dict_id:
+                fail("invalid Zstandard frame parameters")
+            result = zstd.ZstdDecompressor().decompress(packed, max_output_size=size,
+                                                        allow_extra_data=False)
+        except zstd.ZstdError as exc:
+            raise GHXError("invalid Zstandard stream") from exc
+        if len(result) != size:
+            fail("wrong Zstandard output size")
+        return result
     if codec in (4, 5, 6):
         if len(packed) <= 4:
             fail("truncated filtered payload")
@@ -329,6 +377,36 @@ def pack(source, destination, profile="balanced", block_size=1 << 20):
         out.write(manifest)
         out.write(FOOTER.pack(b"GHXE", offset, len(manifest), digest(manifest)))
     return total
+
+
+def optimize(source, destination, profile="absolute", block_sizes=(262144, 1048576, 4194304, 8388608)):
+    """Finite full-container search. Verify the winner before atomic publication."""
+    distinct(source, destination)
+    sizes = tuple(sorted(set(block_sizes)))
+    if not sizes or any(type(n) is not int or not 1 <= n <= MAX_BLOCK for n in sizes):
+        fail("invalid block-size search")
+    with tempfile.TemporaryDirectory(prefix=".ghx-search-", dir=Path(destination).parent) as tmp:
+        winner = Path(tmp) / "winner.ghx"
+        candidate = Path(tmp) / "candidate.ghx"
+        best = None
+        total = None
+        for size in sizes:
+            count = pack(source, candidate, profile, size)
+            if total is not None and count != total:
+                fail("source changed during search")
+            total = count
+            key = (candidate.stat().st_size, size)
+            if best is None or key < best:
+                os.replace(candidate, winner)
+                best = key
+            else:
+                candidate.unlink()
+        verify(winner, source, limit=total)
+        import validate_ghx
+        if validate_ghx.validate(winner, max_notes=total)["actual_notes"] != total:
+            fail("independent validation failed")
+        os.replace(winner, destination)
+    return total, best[1]
 
 
 def exact_read(f, size):
@@ -507,6 +585,8 @@ def main():
     p.add_argument("destination")
     p.add_argument("--profile", choices=PROFILES, default="balanced")
     p.add_argument("--block-size", type=int, default=1 << 20, help="target uncompressed bytes per block")
+    p.add_argument("--optimize-blocks", nargs="+", type=int,
+                   help="try these block targets and retain the smallest complete GHX")
     for command in ("unpack", "verify"):
         p = sub.add_parser(command)
         p.add_argument("source")
@@ -520,7 +600,11 @@ def main():
     args = parser.parse_args()
     try:
         if args.command == "pack":
-            n = pack(args.source, args.destination, args.profile, args.block_size)
+            if args.optimize_blocks:
+                n, size = optimize(args.source, args.destination, args.profile, args.optimize_blocks)
+                print("Winning block target:", size)
+            else:
+                n = pack(args.source, args.destination, args.profile, args.block_size)
         elif args.command == "unpack":
             n = unpack(args.source, args.destination, args.max_notes)
         elif args.command == "verify":
