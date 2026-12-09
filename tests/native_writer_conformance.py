@@ -15,6 +15,7 @@ from test_ieee import exact_tokens, make_rows, forced as force_ieee
 import ghx_ieee
 import ghx_entropy
 import ghx_cross
+from test_context import forced as force_context, fixture_rows as context_rows
 from test_cross import fixture_rows as cross_rows, choose as cross_choose
 from test_entropy import forced as force_entropy, forced_models
 
@@ -36,11 +37,16 @@ def main():
         fixture=root/"raw.bin"
         fixture.write_bytes(raw)
         subprocess.run([str(args.encoder_test.resolve()),str(fixture),str(root)],check=True,timeout=120)
-        for codec in range(20):
+        for codec in range(21):
             packed=(root/f"{codec}.bin").read_bytes()
             assert ghx.decompress(codec,packed,len(raw))==raw,codec
             assert validate_ghx.decode(codec,packed,len(raw))==raw,codec
             print("native encoder codec",codec,"verified by both Python decoders",flush=True)
+        raw=context_rows(500);fixture.write_bytes(raw)
+        context_path=root/"context-forced.bin";context_path.write_bytes(force_context(raw))
+        subprocess.run([str(args.encoder_test.resolve()),"--decode","20",
+                        str(context_path),str(fixture)],check=True,timeout=60)
+        print("native higher-order context substream verified",flush=True)
         # A second native-encoded fixture must exercise IEEE mode, not just legacy columns.
         import ghx_columns
         raw=make_rows(exact_tokens(500))

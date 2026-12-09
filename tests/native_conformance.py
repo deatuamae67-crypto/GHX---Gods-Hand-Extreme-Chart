@@ -21,6 +21,7 @@ import ghx_binary
 import ghx_ieee
 import ghx_entropy
 import ghx_cross
+from test_context import forced as force_context
 from test_entropy import forced as force_entropy
 from test_ieee import exact_tokens, forced as force_ieee
 from test_binary import make_rows, forced
@@ -93,7 +94,7 @@ def main():
         return p.stdout
     with tempfile.TemporaryDirectory() as tmp:
         path=Path(tmp)/"forced.ghx"
-        cases=codecs(raw)
+        cases=codecs(raw)+[(20,force_context(raw))]
         for codec,packed in cases:
             path.write_bytes(archive([(codec,raw,packed,500)]))
             assert json.loads(run("validate",path))["actual_notes"]==500
@@ -161,7 +162,7 @@ def main():
         # Real encoder output, including identical duplicates and exact decimals.
         src=Path(tmp)/"source.json"
         src.write_text('{"song":{"notes":[{"sectionNotes":[[1.234567890123456789,0,0],[1.234567890123456789,0,0],[2,1,0,"x"]]}]}}',encoding="utf-8")
-        for profile in ("legacy-max","v02-absolute","v03-absolute","v04-absolute","v11-absolute","v12-absolute","v13-absolute","v14-absolute","absolute"):
+        for profile in ("legacy-max","v02-absolute","v03-absolute","v04-absolute","v11-absolute","v12-absolute","v13-absolute","v14-absolute","v20-absolute","absolute"):
             ghx.pack(src,path,profile,32)
             expected=bytearray()
             with ghx.Reader(path) as reader:

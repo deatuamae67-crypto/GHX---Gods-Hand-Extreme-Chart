@@ -23,6 +23,8 @@ on:
       - 'tests/test_segment.py'
       - 'segment_benchmark.py'
       - 'segment_ieee_benchmark.py'
+      - 'tests/test_context.py'
+      - 'context_benchmark.py'
       - 'validate_paged.py'
       - '.github/workflows/native.yml'
   pull_request:
@@ -49,6 +51,8 @@ jobs:
         run: python segment_benchmark.py --notes 20000 --native build/native/ghx-native
       - name: Mixed numeric segmentation benchmark
         run: python segment_ieee_benchmark.py --native build/native/ghx-native
+      - name: Higher-order context benchmark
+        run: python context_benchmark.py --notes 3000 --native build/native/ghx-native
       - name: Large manifest boundary (65 MiB, Python and C++)
         run: PYTHONPATH=. python tests/large_manifest_conformance.py --native build/native/ghx-native
       - name: Bounded streaming scale regression (250000 explicit notes)
