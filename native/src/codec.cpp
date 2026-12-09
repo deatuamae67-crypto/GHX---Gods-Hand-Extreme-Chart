@@ -272,6 +272,7 @@ S binary_numeric(V data,U rows) {
     Cursor c{data};
     unsigned scale=c.byte(),style=c.byte(),order=c.byte(),method=c.byte();
     check(scale<=12 && style<=2 && order<=3 && method<=2,"invalid binary numeric header");
+    U factor=c.var();check(factor>=1 && factor<=1000000000000000000ULL,"invalid common factor");
     unsigned fixed=style==1?c.byte():0;
     V scales=style==2?c.take(static_cast<std::size_t>((rows+1)/2)):V{};
     check(style!=2 || rows%2==0 || static_cast<unsigned char>(scales.back())<16,"nonzero scale padding");
@@ -308,6 +309,8 @@ S binary_numeric(V data,U rows) {
             }
             check(value>=-1000000000000000000LL && value<=1000000000000000000LL,"binary coefficient out of range");
             gap=value-previous;previous=value;
+            check(U(value<0?-value:value)<=1000000000000000000ULL/factor,"scaled coefficient exceeds limit");
+            value*=I(factor);
             unsigned s=style==0?scale:style==1?fixed:
                 (static_cast<unsigned char>(scales[(base+j)/2])>>(4*((base+j)%2)))&15;
             check(s<=scale,"invalid original scale");
