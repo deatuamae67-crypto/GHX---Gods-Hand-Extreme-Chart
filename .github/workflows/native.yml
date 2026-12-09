@@ -15,6 +15,8 @@ on:
       - 'tests/native_writer_conformance.py'
       - 'native_benchmark.py'
       - 'native_pack_benchmark.py'
+      - 'scale_benchmark.py'
+      - 'tests/test_standalone.py'
       - '.github/workflows/native.yml'
   pull_request:
   workflow_dispatch:
@@ -35,6 +37,8 @@ jobs:
       - run: PYTHONPATH=. python tests/native_conformance.py build/native/ghx-native
       - run: PYTHONPATH=. python tests/temporal_conformance.py build/native/ghx-native build/native/ghx-temporal-test
       - run: PYTHONPATH=. python tests/native_writer_conformance.py build/native/ghx-native build/native/ghx-encoder-test
+      - name: Bounded streaming scale regression (250000 explicit notes)
+        run: python scale_benchmark.py --notes 250000 --native build/native/ghx-native
       - name: Native validation benchmark (100000 explicit synthetic notes)
         run: |
           python -c "from pathlib import Path; from bench_synthetic import fixture; fixture(Path('native-bench.json'),'typed',100000)"

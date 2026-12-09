@@ -125,6 +125,23 @@ def main():
                         assert run("overlap",dst,"0","1000")==run("overlap",dst,"0","1000","--trusted-index")
                 assert outputs[0]==outputs[1],(profile,indexed,"parallel order differs")
                 print("native writer",profile,"indexed",indexed,"OK",flush=True)
+        # Direct compact manifest writing must equal separate repacking of
+        # the same native plain archive, including all note blocks.
+        for indexed in (False,True):
+            plain=root/f"metadata-plain-{indexed}.ghx"
+            compact=root/f"metadata-compact-{indexed}.ghx"
+            repacked=root/f"metadata-repacked-{indexed}.ghx"
+            options=["--profile","fast","--block-size",8192]
+            if indexed:options.append("--indexed")
+            run("pack",src,plain,*options)
+            run("pack",src,compact,*options,"--compressed-manifest")
+            ghx.repack_manifest(plain,repacked)
+            assert compact.read_bytes()==repacked.read_bytes()
+            assert validate_ghx.validate(compact)["actual_notes"]==count
+            assert run("records",plain)==run("records",compact)
+            if indexed:
+                assert run("overlap",plain,"0","1000")==run("overlap",compact,"0","1000")
+        print("native direct compressed manifest interoperability passed",flush=True)
         # Optimize complete validated archives, with deterministic tie breaking.
         choices=(4096,8192,16384)
         candidates=[]
