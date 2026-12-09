@@ -744,11 +744,19 @@ def validate(path, max_notes=10_000_000):
         require(size >= 60, "truncated archive")
         f.seek(size - 52)
         tag, offset, length, checksum = struct.unpack("<4sQQ32s", read_exact(f, 52))
-        require(tag == b"GHXE" and 8 <= offset and 0 < length <= 64 * 1024**2
+        require(tag in (b"GHXE",b"GHXZ") and 8 <= offset and 0 < length <= 64 * 1024**2
                 and offset + length + 52 == size, "bad footer")
         f.seek(offset)
         metadata = read_exact(f, length)
         require(hashlib.sha256(metadata).digest() == checksum, "manifest hash mismatch")
+        if tag==b"GHXZ":
+            require(len(metadata)>4,"truncated compressed manifest")
+            expanded=int.from_bytes(metadata[:4],"little")
+            require(0<expanded<=64*1024**2,"invalid expanded manifest size")
+            stream=zlib.decompressobj()
+            metadata=stream.decompress(metadata[4:],expanded+1)
+            require(len(metadata)==expanded and stream.eof and
+                    not stream.unused_data and not stream.unconsumed_tail,"invalid compressed manifest")
         manifest = load_json(metadata)
         keys={"chart","notes","blocks"} | ({"temporal"} if revision==2 else set())
         require(isinstance(manifest, dict) and set(manifest) == keys,

@@ -557,13 +557,16 @@ class Reader:
             fail("truncated GHX")
         f.seek(-FOOTER.size, os.SEEK_END)
         magic, start, length, checksum = FOOTER.unpack(exact_read(f, FOOTER.size))
-        if (magic != b"GHXE" or start < HEADER.size or not 0 < length <= MAX_META
+        if (magic not in (b"GHXE",b"GHXZ") or start < HEADER.size or not 0 < length <= MAX_META
                 or start + length + FOOTER.size != size):
             fail("invalid manifest location")
         f.seek(start)
         raw = exact_read(f, length)
         if digest(raw) != checksum:
             fail("manifest hash mismatch")
+        self.compressed_manifest = magic == b"GHXZ"
+        if self.compressed_manifest:
+            raw = expand_manifest(raw)
         self.manifest = decode_json(raw)
         keys = {"chart", "blocks", "notes"} | ({"temporal"} if self.revision == 2 else set())
         if not isinstance(self.manifest, dict) or set(self.manifest) != keys:
@@ -744,6 +747,74 @@ def add_index(source, destination, limit=DEFAULT_LIMIT):
         return total
 
 
+def expand_manifest(stored):
+    if len(stored)<=4:
+        fail("truncated compressed manifest")
+    n=struct.unpack_from("<I",stored)[0]
+    if not 0<n<=MAX_META:
+        fail("invalid expanded manifest size")
+    stream=zlib.decompressobj()
+    raw=stream.decompress(stored[4:],n+1)
+    if len(raw)!=n or not stream.eof or stream.unused_data or stream.unconsumed_tail:
+        fail("invalid compressed manifest stream")
+    return raw
+
+
+def repack_manifest(source,destination,plain=False,max_notes=DEFAULT_LIMIT):
+    """Copy all blocks exactly; change only the manifest envelope."""
+    import validate_ghx
+    distinct(source,destination)
+    dest=Path(destination)
+    if dest.exists() or dest.is_symlink():
+        fail("destination already exists")
+    with Reader(source) as reader:
+        # Validate source, then copy and validate destination independently.
+        n=validate_ghx.validate(source,max_notes)["actual_notes"]
+        reader.file.seek(reader.end)
+        stored=reader.file.read(MAX_META+FOOTER.size+1)
+        if len(stored)<=FOOTER.size or len(stored)>MAX_META+FOOTER.size:
+            fail("invalid manifest envelope")
+        payload,footer=stored[:-FOOTER.size],stored[-FOOTER.size:]
+        tag,offset,length,checksum=FOOTER.unpack(footer)
+        if offset!=reader.end or length!=len(payload) or digest(payload)!=checksum or tag not in (b"GHXE",b"GHXZ"):
+            fail("source manifest changed")
+        raw=expand_manifest(payload) if tag==b"GHXZ" else payload
+        if decode_json(raw)!=reader.manifest:
+            fail("source manifest changed")
+        compressed=struct.pack("<I",len(raw))+zlib.compress(raw,9)
+        use=not plain and len(compressed)<len(raw)
+        result=compressed if use else raw
+        with tempfile.TemporaryDirectory(prefix=".ghx-meta-",dir=dest.parent) as tmp:
+            candidate=Path(tmp)/"candidate.ghx"
+            copied=hashlib.sha256()
+            with candidate.open("wb") as out:
+                reader.file.seek(0)
+                remaining=reader.end
+                while remaining:
+                    data=exact_read(reader.file,min(1<<20,remaining))
+                    out.write(data);copied.update(data);remaining-=len(data)
+                out.write(result)
+                out.write(FOOTER.pack(b"GHXZ" if use else b"GHXE",reader.end,len(result),digest(result)))
+                out.flush();os.fsync(out.fileno())
+            if validate_ghx.validate(candidate,max_notes)["actual_notes"]!=n:
+                fail("manifest repack count mismatch")
+            with Reader(candidate) as check:
+                if check.manifest!=reader.manifest or check.end!=reader.end:
+                    fail("manifest repack mismatch")
+            # Verify that the source prefix still matches the copied blocks.
+            reader.file.seek(0)
+            original=hashlib.sha256();remaining=reader.end
+            while remaining:
+                data=exact_read(reader.file,min(1<<20,remaining))
+                original.update(data);remaining-=len(data)
+            if copied.digest()!=original.digest():
+                fail("source changed while copying")
+            os.link(candidate,dest)
+        return {"actual_notes":n,"manifest_original_bytes":len(payload),
+                "manifest_stored_bytes":len(result),"manifest_raw_bytes":len(raw),
+                "compressed":use,"valid":True}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -767,6 +838,11 @@ def main():
     p.add_argument("source")
     p.add_argument("destination")
     p.add_argument("--max-notes", type=int, default=DEFAULT_LIMIT)
+    p = sub.add_parser("metadata")
+    p.add_argument("source")
+    p.add_argument("destination")
+    p.add_argument("--plain",action="store_true")
+    p.add_argument("--max-notes",type=int,default=DEFAULT_LIMIT)
     p = sub.add_parser("inspect")
     p.add_argument("source")
     args = parser.parse_args()
@@ -779,6 +855,9 @@ def main():
                 n = pack(args.source, args.destination, args.profile, args.block_size, indexed=args.indexed)
         elif args.command == "index":
             n = add_index(args.source, args.destination, args.max_notes)
+        elif args.command == "metadata":
+            print(json.dumps(repack_manifest(args.source,args.destination,args.plain,args.max_notes)))
+            return 0
         elif args.command == "unpack":
             n = unpack(args.source, args.destination, args.max_notes)
         elif args.command == "verify":
@@ -787,6 +866,7 @@ def main():
             with Reader(args.source) as reader:
                 print(json.dumps({"declared_notes": reader.total, "blocks": len(reader.offsets),
                                   "revision": reader.revision, "indexed": reader.temporal is not None,
+                                  "compressed_manifest": reader.compressed_manifest,
                                   "status": "manifest checked; records not yet verified"}))
             return 0
         print("OK:", n, "individual notes")

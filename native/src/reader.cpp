@@ -9,6 +9,7 @@
 #include <map>
 #include <stdexcept>
 #include <utility>
+#include <zlib.h>
 
 namespace ghx {
 namespace {
@@ -131,12 +132,30 @@ Reader::Reader(const std::filesystem::path& path):file_(path,std::ios::binary) {
     check(V(header).substr(0,4)=="GHX1" && (revision==1 || revision==2),"unsupported GHX header");
     revision_=static_cast<unsigned>(revision);
     seek(file_,size-52); auto footer=read(file_,52);
-    check(V(footer).substr(0,4)=="GHXE","invalid GHX footer");
+    auto tag=V(footer).substr(0,4);
+    check(tag=="GHXE" || tag=="GHXZ","invalid GHX footer");
     manifest_offset_=le(footer,4,8); U length=le(footer,12,8);
     check(manifest_offset_>=8 && manifest_offset_<=size-52 && length>0 &&
           length<=(64u<<20) && length==size-52-manifest_offset_,"invalid manifest bounds");
     seek(file_,manifest_offset_); manifest_=read(file_,static_cast<std::size_t>(length));
     hash(manifest_,V(footer).substr(20,32));
+    if(tag=="GHXZ") {
+        check(manifest_.size()>4,"truncated compressed manifest");
+        auto n=le(manifest_,0,4);
+        check(n>0 && n<=(64u<<20),"invalid expanded manifest size");
+        std::string raw(std::size_t(n)+1,'\0');
+        z_stream z{};
+        check(inflateInit(&z)==Z_OK,"manifest zlib init failed");
+        z.next_in=reinterpret_cast<Bytef*>(manifest_.data()+4);
+        z.avail_in=static_cast<uInt>(manifest_.size()-4);
+        z.next_out=reinterpret_cast<Bytef*>(raw.data());
+        z.avail_out=static_cast<uInt>(raw.size());
+        auto r=inflate(&z,Z_FINISH);
+        bool ok=r==Z_STREAM_END && z.avail_in==0 && z.total_out==n;
+        inflateEnd(&z);
+        check(ok,"invalid compressed manifest");
+        raw.resize(std::size_t(n));manifest_=std::move(raw);
+    }
     auto root=parse(manifest_);
     check(root.type==Node::Object && root.object.size()==(revision_==2?4u:3u),"invalid manifest schema");
     total_=unsigned_number(root.at("notes"));
