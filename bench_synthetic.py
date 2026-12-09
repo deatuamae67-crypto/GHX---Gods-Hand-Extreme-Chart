@@ -25,6 +25,10 @@ def fixture(path, kind, n):
                     note = [125*i, i % 8, 0]
                 elif kind == "dense":
                     note = [i//32, i % 8, 0, "Normal"]
+                elif kind == "typed":
+                    note = [i*3+rng.randrange(3), rng.randrange(8),
+                            rng.choice([0,125,250]), rng.choice(["Custom alpha", "Custom beta", "Normal"]),
+                            {"animation":rng.choice(["alt-left", "alt-right", "standard"])}]
                 else:
                     note = [i*3 + rng.random()*2, rng.randrange(8),
                             rng.choice([0, 0, 0, 125, 250]), rng.choice(["", "Alt", "Custom"])]
@@ -41,10 +45,10 @@ def main():
         parser.error("synthetic fixture size must be 1..100000")
     with tempfile.TemporaryDirectory() as tmp:
         base = Path(tmp)
-        for kind in ("regular", "dense", "irregular"):
+        for kind in ("regular", "dense", "irregular", "typed"):
             src = base / (kind+".json")
             fixture(src, kind, args.notes)
-            for profile in ("legacy-max", "v02-absolute", "absolute"):
+            for profile in ("legacy-max", "v02-absolute", "v03-absolute", "absolute"):
                 dest = base / (kind+"-"+profile+".ghx")
                 start = perf_counter()
                 count = ghx.pack(src, dest, profile)
