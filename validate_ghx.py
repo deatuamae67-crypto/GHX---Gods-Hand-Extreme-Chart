@@ -39,7 +39,7 @@ def load_json(data):
                       object_pairs_hook=pairs, parse_constant=invalid_constant)
 
 
-def inverse_columns(data, expected, cross=None):
+def inverse_columns(data, expected, cross=None, extended=False):
     require(24 <= len(data) <= 8 * 1024**2, "bad filtered size")
     count, *lengths = struct.unpack_from("<6I", data)
     require(0 < count <= expected // 8 and count <= min(lengths)
@@ -76,7 +76,7 @@ def inverse_columns(data, expected, cross=None):
 
     states = [{}, {}, {}]
 
-    conditioned = [[{} for _ in range(16)] for _ in range(2)]
+    conditioned = [[{} for _ in range(64 if extended else 16)] for _ in range(2)]
 
     def numeric(index, context=0):
         stream = streams[index+1]
@@ -101,16 +101,24 @@ def inverse_columns(data, expected, cross=None):
 
     result = bytearray()
     section = 0
+    prior=0
     for _ in range(count):
         section += signed(streams[0])
         require(0 <= section < 2**32, "section out of bounds")
+        tail=blob(streams[4])
         if cross is None:
             fields = [numeric(i) for i in range(3)]
         else:
             lane=numeric(1);context=0
-            for b in lane:context=(31*context+b)%16
+            for b in lane:context=(31*context+b)%(64 if extended else 16)
+            next_prior=context%16
+            if extended:
+                if cross&4:
+                    context=(31*context+255)%64
+                    for b in tail:context=(31*context+b)%64
+                if cross&8:context=(31*context+prior)%64
+            prior=next_prior
             fields=[numeric(0,context),lane,numeric(2,context)]
-        tail = blob(streams[4])
         require(not tail or tail[0] == 44, "invalid extra fields")
         payload = b"[" + b",".join(fields) + tail + b"]"
         require(len(payload) <= 1024**2 and len(result) + 8 + len(payload) <= expected,
@@ -692,7 +700,7 @@ def inverse_binary(data, expected, ieee=False, entropy=False, high_context=False
     return inverse_columns(struct.pack("<6I",rows,*map(len,columns))+b"".join(columns),expected)
 
 
-def inverse_cross(data,expected):
+def inverse_cross(data,expected,extended=False):
     pos=0
     def read(n):
         nonlocal pos
@@ -709,7 +717,7 @@ def inverse_cross(data,expected):
                 return result
         raise ValueError("unterminated cross-field varint")
     mode=read(1)[0];rows=var()
-    require(mode<=3 and 0<rows<=expected//8 and expected<=8*1024**2,"invalid cross-field header")
+    require(mode<=(15 if extended else 3) and 0<rows<=expected//8 and expected<=8*1024**2,"invalid cross-field header")
     entries=[]
     for _ in range(5):
         codec=read(1)[0];n=var();stored=var()
@@ -719,7 +727,7 @@ def inverse_cross(data,expected):
     require(24+sum(e[1] for e in entries)<=8*1024**2,"oversized cross-field columns")
     columns=[decode(codec,read(stored),n) for codec,n,stored in entries]
     require(pos==len(data),"trailing cross-field bytes")
-    return inverse_columns(struct.pack("<6I",rows,*map(len,columns))+b"".join(columns),expected,mode)
+    return inverse_columns(struct.pack("<6I",rows,*map(len,columns))+b"".join(columns),expected,mode,extended)
 
 
 def inverse_raw_lzma(data,n):
@@ -744,6 +752,7 @@ def decode(codec, data, n):
         size=int.from_bytes(data[1:5],"little")
         require(24<=size<=8*1024**2,"invalid filtered size")
         return inverse_columns(inverse_raw_lzma(data[5:],size),n)
+    if codec==25:return inverse_cross(data,n,True)
     if codec==24:return inverse_binary(data,n,True,True,True,True,True,True)
     if codec==23:return inverse_binary(data,n,True,True,True,True,True)
     if codec==22:return inverse_binary(data,n,True,True,True,True)

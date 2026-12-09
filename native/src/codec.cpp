@@ -1,3 +1,4 @@
+#include "cross_model.hpp"
 #include "raw_lzma.hpp"
 #include "context_model.hpp"
 #include "ghx/codec.hpp"
@@ -229,7 +230,7 @@ struct Predictor {
         return s;
     }
 };
-S restore(U rows,const std::array<V,5>& views,std::size_t n,int cross=-1) {
+S restore(U rows,const std::array<V,5>& views,std::size_t n,int cross=-1,bool extended=false) {
     check(rows>0 && rows<=n/8,"invalid row count");
     std::array<Cursor,5> c{};
     U total=24;
@@ -238,20 +239,22 @@ S restore(U rows,const std::array<V,5>& views,std::size_t n,int cross=-1) {
     }
     check(total<=max_block,"oversized columns");
     Predictor t{2}, l{1}, s{0};
-    std::array<Predictor,16> times{},sustains{};
-    if(cross>=0)for(unsigned j=0;j<16;++j){times[j].order=1+(cross&1);sustains[j].order=(cross>>1)&1;}
+    std::array<Predictor,64> times{},sustains{};
+    unsigned prior=0;
+    if(cross>=0)for(unsigned j=0;j<(extended?64u:16u);++j){times[j].order=1+(cross&1);sustains[j].order=(cross>>1)&1;}
     S out; out.reserve(n); I section=0;
     for(U i=0;i<rows;++i) {
         section=add(section,signed_var(c[0].var()));
         check(section>=0 && U(section)<=0xffffffffu,"invalid section");
         S note;
+        auto tail=c[4].blob();
         if(cross<0) note="["+t.decode(c[1])+","+l.decode(c[2])+","+s.decode(c[3]);
         else {
-            auto lane=l.decode(c[2]);unsigned ctx=0;
-            for(unsigned char b:lane)ctx=(31*ctx+b)&15;
+            auto lane=l.decode(c[2]);
+            unsigned ctx=extended?detail::combined_context(lane,tail,prior,unsigned(cross)):detail::lane_context(lane,15);
+            prior=detail::lane_context(lane,15);
             note="["+times[ctx].decode(c[1])+","+lane+","+sustains[ctx].decode(c[3]);
         }
-        auto tail=c[4].blob();
         check(tail.empty() || tail.front()==',',"invalid suffix");
         note.append(tail); note+=']';
         check(note.size()<=max_note && out.size()+8+note.size()<=n,"restored length exceeds bound");
@@ -501,9 +504,9 @@ S binary_columns(V data,std::size_t n,unsigned max_mode=1,bool high=false,bool c
     }
     check(c.done(),"trailing binary directory");return restore(rows,views,n);
 }
-S cross_columns(V data,std::size_t n) {
+S cross_columns(V data,std::size_t n,bool extended=false) {
     Cursor c{data};unsigned mode=c.byte();U rows=c.var(),total=24;
-    check(mode<=3 && rows>0 && rows<=n/8,"invalid cross-field header");
+    check(mode<=(extended?15u:3u) && rows>0 && rows<=n/8,"invalid cross-field header");
     struct Entry {unsigned codec;U length,stored;};
     std::array<Entry,5> entries{};
     for(auto& e:entries) {
@@ -516,7 +519,7 @@ S cross_columns(V data,std::size_t n) {
     for(unsigned i=0;i<5;++i){
         auto e=entries[i];columns[i]=decode_block(e.codec,c.take(std::size_t(e.stored)),std::size_t(e.length));views[i]=columns[i];
     }
-    check(c.done(),"trailing cross-field bytes");return restore(rows,views,n,int(mode));
+    check(c.done(),"trailing cross-field bytes");return restore(rows,views,n,int(mode),extended);
 }
 }
 std::string decode_block(unsigned codec,V data,std::size_t expected) {
@@ -541,6 +544,7 @@ std::string decode_block(unsigned codec,V data,std::size_t expected) {
         case 22: return binary_columns(data,expected,3,true,true);
         case 23: return binary_columns(data,expected,3,true,true,true);
         case 24: return binary_columns(data,expected,3,true,true,true,true);
+        case 25: return cross_columns(data,expected,true);
         case 11: case 15: return mixed(data,expected,codec==15);
         case 4: case 5: case 6: case 8: case 10: case 14: {
             Cursor c{data}; auto size=c.little(4);
