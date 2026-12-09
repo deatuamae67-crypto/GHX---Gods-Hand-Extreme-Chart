@@ -5,6 +5,7 @@ on:
       - 'native/**'
       - 'ghx*.py'
       - 'tests/native_conformance.py'
+      - 'tests/temporal_conformance.py'
       - 'native_benchmark.py'
       - '.github/workflows/native.yml'
   pull_request:
@@ -24,6 +25,7 @@ jobs:
       - run: cmake -S native -B build/native -G Ninja -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build/native
       - run: PYTHONPATH=. python tests/native_conformance.py build/native/ghx-native
+      - run: PYTHONPATH=. python tests/temporal_conformance.py build/native/ghx-native build/native/ghx-temporal-test
       - name: Native validation benchmark (100000 explicit synthetic notes)
         run: |
           python -c "from pathlib import Path; from bench_synthetic import fixture; fixture(Path('native-bench.json'),'typed',100000)"
@@ -65,3 +67,5 @@ jobs:
           $env:PATH = (Split-Path $compiler -Parent) + ";" + $env:PATH
           $env:PYTHONPATH = "."
           python tests/native_conformance.py build/native/ghx-native.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/temporal_conformance.py build/native/ghx-native.exe build/native/ghx-temporal-test.exe
