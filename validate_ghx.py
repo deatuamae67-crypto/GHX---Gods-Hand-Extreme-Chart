@@ -38,7 +38,86 @@ def load_json(data):
                       object_pairs_hook=pairs, parse_constant=invalid_constant)
 
 
+def inverse_columns(data, expected):
+    require(24 <= len(data) <= 8 * 1024**2, "bad filtered size")
+    count, *lengths = struct.unpack_from("<6I", data)
+    require(0 < count <= expected // 8 and count <= min(lengths)
+            and sum(lengths) == len(data) - 24, "bad column framing")
+    streams, pos = [], 24
+    for length in lengths:
+        streams.append(iter(data[pos:pos+length]))
+        pos += length
+
+    def byte(stream):
+        result = next(stream, None)
+        require(result is not None, "truncated column")
+        return result
+
+    def var(stream):
+        result = 0
+        for i in range(10):
+            b = byte(stream)
+            require(i < 9 or b <= 1, "oversized varint")
+            result += (b % 128) * 128**i
+            if b < 128:
+                require(i == 0 or b != 0, "noncanonical varint")
+                return result
+        raise ValueError("unterminated varint")
+
+    def signed(stream):
+        x = var(stream)
+        return x // 2 if x % 2 == 0 else -(x // 2) - 1
+
+    def blob(stream):
+        length = var(stream)
+        require(length <= 1024**2, "oversized field")
+        return bytes(byte(stream) for _ in range(length))
+
+    states = [{}, {}, {}]
+
+    def numeric(index):
+        stream = streams[index+1]
+        scale = byte(stream)
+        if scale == 13:
+            return blob(stream)
+        require(scale <= 12, "invalid numeric tag")
+        previous, gap = states[index].get(scale, (0, 0))
+        prediction = (previous+gap, previous, 0)[index]
+        coefficient = prediction + signed(stream)
+        require(abs(coefficient) <= 10**18, "numeric coefficient exceeds limit")
+        states[index][scale] = (coefficient, coefficient-previous)
+        whole, frac = divmod(abs(coefficient), 10**scale)
+        text = str(whole)
+        if scale:
+            text += "." + str(frac).rjust(scale, "0")
+        if coefficient < 0:
+            text = "-" + text
+        return text.encode("ascii")
+
+    result = bytearray()
+    section = 0
+    for _ in range(count):
+        section += signed(streams[0])
+        require(0 <= section < 2**32, "section out of bounds")
+        fields = [numeric(i) for i in range(3)]
+        tail = blob(streams[4])
+        require(not tail or tail[0] == 44, "invalid extra fields")
+        payload = b"[" + b",".join(fields) + tail + b"]"
+        require(len(payload) <= 1024**2 and len(result) + 8 + len(payload) <= expected,
+                "restored output exceeds declaration")
+        result.extend(struct.pack("<II", section, len(payload)))
+        result.extend(payload)
+    require(len(result) == expected and all(next(x, None) is None for x in streams),
+            "column count or output size mismatch")
+    return bytes(result)
+
+
 def decode(codec, data, n):
+    if codec in (4, 5, 6):
+        require(len(data) > 4, "truncated filtered payload")
+        filtered_size = struct.unpack_from("<I", data)[0]
+        require(24 <= filtered_size <= 8 * 1024**2, "bad filtered size")
+        return inverse_columns(decode(codec - 3, data[4:], filtered_size), n)
     if codec == 0:
         result = data
     elif codec == 1:
