@@ -40,7 +40,9 @@ def binding(path,size=None):
         f.seek(size-52);return size,ghx.exact_read(f,52)
 
 def fingerprint(path,size=None):
-    if size is None:size=Path(path).stat().st_size
+    actual=Path(path).stat().st_size
+    if size is None:size=actual
+    require(type(size) is int and 0<=size<=actual,"invalid fingerprint extent")
     h=hashlib.sha256()
     with open(path,"rb") as f:
         while size:
@@ -48,6 +50,7 @@ def fingerprint(path,size=None):
     return h.digest()
 
 def copy_prefix(path,out,size):
+    require(type(size) is int and 0<=size<=Path(path).stat().st_size,"invalid copy extent")
     with open(path,"rb") as f:
         while size:
             data=ghx.exact_read(f,min(size,CHUNK));out.write(data);size-=len(data)
@@ -209,7 +212,7 @@ def raw_query_block(reader,id,start,stop,overlap,emit,budget):
 
 def query(archive,index,start,stop,emit,*,trusted=False,overlap=False,max_notes=ghx.DEFAULT_LIMIT):
     require(trusted,"query requires previously verified immutable file(s)")
-    require(type(max_notes) is int and max_notes>=0,"invalid note budget")
+    require(type(max_notes) is int and 0<=max_notes<2**64,"invalid note budget")
     lo,hi=ti.number(start),ti.number(stop);require(lo<=hi,"reversed interval")
     a,i=(extent(archive) if index is None else (None,None))
     stats=dict(nodes=0,pages=0,blocks=0,notes=0)

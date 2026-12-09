@@ -942,7 +942,7 @@ def temporal_end(note):
 
 
 def validate(path, max_notes=10_000_000):
-    require(type(max_notes) is int and max_notes >= 0, "invalid note budget")
+    require(type(max_notes) is int and 0 <= max_notes < 2**64, "invalid note budget")
     with open(path, "rb") as f:
         magic, revision = struct.unpack("<4sI", read_exact(f, 8))
         require(magic == b"GHX1" and revision in (1,2), "unsupported header")

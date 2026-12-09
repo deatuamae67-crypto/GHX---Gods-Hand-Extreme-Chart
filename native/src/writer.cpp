@@ -121,7 +121,16 @@ class Spool {
 public:
     Spool(){check(bool(f_),"cannot create page spool");}
     void write(V v){check(std::fwrite(v.data(),1,v.size(),f_.get())==v.size(),"page spool write failed");}
-    void rewind(){check(std::fflush(f_.get())==0 && std::fseek(f_.get(),0,SEEK_SET)==0,"page spool rewind failed");}
+    void rewind(){
+        check(std::fflush(f_.get())==0,"page spool flush failed");
+        // SEEK_SET to zero is independent of the width of C long, but
+        // use the platform large-file API explicitly for multi-GiB spools.
+#ifdef _WIN32
+        check(_fseeki64(f_.get(),0,SEEK_SET)==0,"page spool rewind failed");
+#else
+        check(::fseeko(f_.get(),0,SEEK_SET)==0,"page spool rewind failed");
+#endif
+    }
     std::size_t read(char* data,std::size_t n){
         auto got=std::fread(data,1,n,f_.get());
         check(!std::ferror(f_.get()),"page spool read failed");return got;

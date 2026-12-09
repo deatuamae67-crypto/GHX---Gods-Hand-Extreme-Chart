@@ -9,6 +9,8 @@
 #include <cstdint>
 #include <ios>
 namespace ghx::limits {
+// Native file positioning must not silently truncate offsets at 2 or 4 GiB.
+static_assert(std::numeric_limits<std::streamoff>::digits>=63,"GHX requires signed 64-bit file positioning");
 inline std::size_t configured(const char* key,std::size_t fallback,std::size_t maximum) {
     const char* text=std::getenv(key);
     if(!text)return fallback;

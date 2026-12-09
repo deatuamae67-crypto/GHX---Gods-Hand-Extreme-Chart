@@ -1,0 +1,25 @@
+name: GHX large offset and uint64 conformance
+on:
+  push:
+    paths:
+      - 'tests/large_offset_conformance.py'
+      - 'dense_scale.py'
+      - '.github/workflows/large-offset.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  sparse:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zlib1g-dev libbz2-dev liblzma-dev libzstd-dev libssl-dev rapidjson-dev
+      - run: python -m pip install -r requirements-codecs.txt
+      - run: cmake -S native -B build/native -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build/native
+      - run: PYTHONPATH=. python tests/large_offset_conformance.py --native build/native/ghx-native
+      - run: python dense_scale.py --bytes 16777216 --workdir . --native build/native/ghx-native

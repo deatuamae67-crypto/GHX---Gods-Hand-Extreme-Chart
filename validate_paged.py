@@ -173,7 +173,7 @@ class GroupEntries:
 
 
 def validate(path,max_notes=10_000_000,*,logical_size=None):
-    require(type(max_notes) is int and max_notes>=0,"invalid note budget")
+    require(type(max_notes) is int and 0<=max_notes<2**64,"invalid note budget")
     with open(path,"rb") as f:
         magic,revision=struct.unpack("<4sI",read_exact(f,8))
         require(magic==b"GHX1" and revision in (3,4,5,6,7,8),"unsupported paged header")

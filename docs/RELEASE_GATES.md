@@ -260,3 +260,12 @@ Python/C++ conversion, independent validation, selective access, base-layout res
 ## v0.41 — revision 8 workflow integration
 
 Direct grouped output for native selective editing and Python/native archive training, cross-language hierarchy conformance, and a dedicated one-million-explicit-note scale job are implemented. The grouped writer spools directory payloads to disk; group entries and decompressed pages remain bounded. Results and resource measurements must be taken from actual completed CI jobs. This does not certify multi-billion/trillion-note archives or external record eligibility.
+
+## v0.42 — large-offset and uint64 audit
+
+Uniform uint64 note-budget policy in Python validators/readers, native
+64-bit file-position requirements, explicit large-file spool rewind,
+15 sparse seek/rejection cases and a dense stored-block harness.
+See [LARGE_SCALE.md](LARGE_SCALE.md). CI runs sparse and 16 MiB dense
+smoke tests; >4/64 GiB real dense files and trillion-note scale are not
+certified by these tests.

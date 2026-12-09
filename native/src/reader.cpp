@@ -27,6 +27,7 @@ U le(V data,std::size_t offset,unsigned n) {
     return x;
 }
 std::string read(std::ifstream& f,std::size_t n) {
+    check(n<=static_cast<std::uintmax_t>(std::numeric_limits<std::streamsize>::max()) && n<=std::string().max_size(),"read exceeds process range");
     std::string result(n,'\0');
     check(bool(f.read(result.data(),static_cast<std::streamsize>(n))),"truncated file");
     return result;

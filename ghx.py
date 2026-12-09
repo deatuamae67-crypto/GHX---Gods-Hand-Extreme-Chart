@@ -738,7 +738,7 @@ class Reader:
         self.offsets = self.manifest["blocks"]
         self.total = self.manifest["notes"]
         self.end = start
-        if type(self.total) is not int or self.total < 0 or not isinstance(self.offsets, list):
+        if type(self.total) is not int or not 0 <= self.total < 2**64 or not isinstance(self.offsets, list):
             fail("invalid manifest counts")
         self.temporal = None
         if self.revision == 2:
@@ -811,7 +811,7 @@ class Reader:
             fail("temporal index differs from actual records")
 
     def records(self, limit=DEFAULT_LIMIT):
-        if type(limit) is not int or limit < 0 or self.total > limit:
+        if type(limit) is not int or not 0 <= limit < 2**64 or self.total > limit:
             fail("note limit exceeded; use an appropriate explicit validation budget")
         seen, previous = 0, -1
         for i in range(len(self.offsets)):
@@ -896,7 +896,7 @@ def add_index(source, destination, limit=DEFAULT_LIMIT, compressed_manifest=Fals
     """Validate existing archive, copy compressed blocks unchanged, add index."""
     distinct(source, destination)
     with Reader(source) as reader:
-        if type(limit) is not int or limit < 0 or reader.total > limit:
+        if type(limit) is not int or not 0 <= limit < 2**64 or reader.total > limit:
             fail("note limit exceeded")
         temporal=[]
         total, previous=0,-1

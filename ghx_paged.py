@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import struct
+import sys
 import tempfile
 import zlib
 
@@ -172,6 +173,7 @@ class PagedReader(ghx.Reader):
         directory_end=root["section_start"] if revision in (6,7) else start
         if type(directory_end) is not int or not 8<=self.end<=self.directory<=directory_end<=start or (wire_revision!=8 and block_directory_end!=directory_end):
             ghx.fail("invalid directory extent")
+        if self.block_count>sys.maxsize:ghx.fail("block count exceeds process sequence range")
         if self.block_count>(self.end-8)//(36 if revision>=4 else 53) or self.block_count>self.total:
             ghx.fail("impossible block count")
         if not self.block_count and (self.end!=8 or self.total):
