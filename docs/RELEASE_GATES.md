@@ -341,3 +341,7 @@ v0.52 reference and 16 other workflows passed; native cache conformance failed o
 ## v0.54 — bounded parallel validation
 
 v0.53 exact-cache regression and sanitizer/fuzzing passed; native conformance and full reference reruns were still running when inspected. New opt-in native validate/records parallel path uses a single archive reader, 1..4 workers, explicit 16..256 MiB compressed/decoded queue buffer budget, every physical hash and note verified, and ordered caller-thread callbacks. Independent digest and corruption conformance for revisions 1–8 added. See [PARALLEL_VALIDATION.md](PARALLEL_VALIDATION.md). New CI pending; no wire change.
+
+## v0.55 — resumable fixed-window compression
+
+v0.53 all 20 workflows passed; v0.54 security and native section pages passed, remaining native/reference runs in progress at inspection. Python resumable pack uses a source/settings-bound journal, per-frame raw and stored hashes, fsynced appends, exact source replay, partial-tail recovery, exclusive lock and independent final validation. Supports 3/4/6/8 (base 4/6), no wire changes. See [RESUME.md](RESUME.md). CI pending; no native resume, adaptive or trained recovery yet.
