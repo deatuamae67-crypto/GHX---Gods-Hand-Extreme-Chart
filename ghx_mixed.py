@@ -61,7 +61,7 @@ def context_decode(data, expected):
 def dictionary_encode(data, count):
     """A dictionary of exact suffix fields, not complete notes or repetitions."""
     cursor = col.Cursor(data)
-    tails = [col.get_blob(cursor) for _ in range(count)]
+    tails = [bytes(col.get_blob(cursor)) for _ in range(count)]
     if not cursor.done():
         raise ValueError("trailing suffix tokens")
     frequencies = Counter(tails)
