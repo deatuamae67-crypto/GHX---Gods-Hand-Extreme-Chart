@@ -37,3 +37,7 @@ focused baselines with 64 KiB and 8 MiB blocks. Five synthetic distributions
 include a rare-exception workload. Larger Absolute tests and native
 conformance remain pending. A zero-order entropy model alone is not
 a bound on chart compression; all results depend on the input.
+
+## Measured v0.48 result
+
+CI 48393293591 passed. At 100,000 notes and 8 MiB target, focused GHX / hypothetical size: identical 634/579, stacks 769/665, periodic 770/652, irregular 220525/218791, skewed 1224/1224 bytes. No improvement on the 1,500-note grouped Absolute baselines. All are cost estimates for tag 31; no unsupported archive emitted. Precision 16 was selected on several large columns. See contextual follow-up in [CONTEXT_PRECISION_RESEARCH.md](CONTEXT_PRECISION_RESEARCH.md).

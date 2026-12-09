@@ -317,3 +317,7 @@ v0.46 redundancy CI passed, with 606-byte GXR0 envelope for 100,000 identical ex
 ## v0.48 — high precision entropy research
 
 v0.47 selective multi-block research passed both platforms. Experimental precision 12/16/20/24 byte rANS, independent inverse, exact whole-file hypothetical size accounting and rare-exception fixture. Tag 31 is reserved only in research counting sinks, not emitted. See [PRECISION_RESEARCH.md](PRECISION_RESEARCH.md). CI results pending.
+
+## v0.49 — contextual precision
+
+v0.48 high precision research passed; hypothetical gains on 100k focused fixtures (55/104/118/1734 bytes for identical/stacks/periodic/irregular), none on skewed or small Absolute. New context-conditioned byte rANS with bounded model banks and independent inverse; exact container cost accounting for research tag 32 only. See [CONTEXT_PRECISION_RESEARCH.md](CONTEXT_PRECISION_RESEARCH.md). CI pending; no new official codec.
