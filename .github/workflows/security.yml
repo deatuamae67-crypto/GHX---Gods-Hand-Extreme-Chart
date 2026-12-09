@@ -1,0 +1,40 @@
+name: GHX security and sanitizer fuzzing
+on:
+  push:
+    paths:
+      - 'tests/security_fuzz.py'
+      - 'native/tests/fuzz_codec.cpp'
+      - '.github/workflows/security.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: sudo apt-get update && sudo apt-get install -y clang cmake ninja-build zlib1g-dev libbz2-dev liblzma-dev libzstd-dev libssl-dev rapidjson-dev
+      - run: python -m pip install -r requirements-codecs.txt
+      - run: cmake -S native -B build/fuzz -G Ninja -DCMAKE_CXX_COMPILER=clang++ -DGHX_FUZZ=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo
+      - run: cmake --build build/fuzz
+      - name: Deterministic corpus and differential tests
+        run: PYTHONPATH=. python tests/security_fuzz.py --native build/fuzz/ghx-native --encoder build/fuzz/ghx-encoder-test --corpus fuzz-corpus --rounds 16
+      - name: Native libFuzzer campaign
+        if: always()
+        run: |
+          mkdir -p fuzz-corpus fuzz-artifacts
+          build/fuzz/ghx-fuzz-codec fuzz-corpus -seed=47485843 -runs=25000 -max_len=65536 -timeout=10 -rss_limit_mb=2048 -artifact_prefix=fuzz-artifacts/
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ghx-security-reproducers
+          path: |
+            fuzz-corpus
+            fuzz-artifacts

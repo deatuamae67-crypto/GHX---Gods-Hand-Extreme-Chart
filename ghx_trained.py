@@ -61,6 +61,8 @@ def encode(raw,models):
     return encode_columns(rows,streams,models)
 
 def decode(data,expected,models,unpack):
+    if type(expected) is not int or not 0<expected<=c.LIMIT or not 0<len(data)<=c.LIMIT:raise ValueError("invalid trained block extent")
+    check_models(models)
     cur=c.Cursor(data);rows=cur.var();entries=[];total=24
     if not 0<rows<=expected//8:raise ValueError("invalid trained row count")
     for _ in range(5):

@@ -269,3 +269,13 @@ Uniform uint64 note-budget policy in Python validators/readers, native
 See [LARGE_SCALE.md](LARGE_SCALE.md). CI runs sparse and 16 MiB dense
 smoke tests; >4/64 GiB real dense files and trillion-note scale are not
 certified by these tests.
+
+## v0.43 — security audit initiation
+
+Decoder entry-point bounds, deterministic 29-codec differential mutations,
+all eight archive revisions and grouped hierarchy corruption, and opt-in
+Clang ASan/UBSan/libFuzzer workflow. See [SECURITY_AUDIT.md](SECURITY_AUDIT.md).
+The v0.41 million-note grouped scale job passed: source 15,450,434 bytes,
+trained GHX 2,805,746 bytes, matching ordered record digests in Python/C++.
+Peak Python harness RSS 30,048,256 bytes excludes child processes.
+Security campaign results pending; no blanket certification.

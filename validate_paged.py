@@ -48,6 +48,8 @@ def decode_page(data,first,count,indexed):
 
 
 def trained(data,expected,models):
+    require(type(expected) is int and 0<expected<=8*1024**2 and 0<len(data)<=8*1024**2,"invalid trained block extent")
+    require(type(models) is list and len(models)==5 and all(type(f) is list and len(f)==256 and all(type(x) is int and 1<=x<=4096 for x in f) and sum(f)==4096 for f in models),"invalid trained bank")
     pos=0
     def take(n):
         nonlocal pos

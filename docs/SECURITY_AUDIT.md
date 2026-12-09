@@ -1,0 +1,41 @@
+# Security and robustness audit (v0.43)
+
+Initial defensive audit, not a security certification. The decoder entry
+points in Python and the independent validators now enforce nonempty
+stored input and bounded positive decoded size before dispatching to any
+codec. Codec 27 also checks its model bank at the entry point.
+
+The deterministic harness forces every production codec (0–27, 30) on
+explicit synthetic note records, including duplicates and lexical numeric
+exceptions. The trained codec uses a valid fixed uniform model bank.
+It compares independent Python/reference outcomes under seeded mutations,
+truncation, suffixes, invalid expanded sizes and random data. A mutated
+codec payload can be legal; success is not by itself a vulnerability.
+Any acceptance/output discrepancy is reported and fails the test.
+
+Archive-level tests create real revisions 1–8, mutate the serialized
+bytes and independently reseal intentionally invalid root values with
+valid outer SHA-256. Three readers compare acceptance: Python reference,
+independent validator and native executable. Grouped sidecar and embedded
+hierarchy corruption are included. No untrusted index is treated as
+authenticated by a hash alone. Synthetic fixtures contain no private data.
+
+The opt-in Clang build instruments native code with AddressSanitizer,
+UndefinedBehaviorSanitizer and libFuzzer coverage. The in-process codec
+target restricts fuzz-case expanded sizes to 64 KiB to bound CPU and
+uses a uniform valid bank for codec 27. It catches only ordinary native
+runtime errors; sanitizer findings and crashes must fail CI. The CI
+campaign uses 25,000 executions with a fixed seed, per-case timeout and
+RSS limit. The deterministic archive checks run as sanitizer-instrumented
+subprocesses. Fuzzer corpus/reproducers are uploaded for diagnosis.
+
+    cmake -S native -B build/fuzz -G Ninja -DCMAKE_CXX_COMPILER=clang++ -DGHX_FUZZ=ON
+    cmake --build build/fuzz
+    PYTHONPATH=. python tests/security_fuzz.py --native build/fuzz/ghx-native --encoder build/fuzz/ghx-encoder-test --corpus fuzz-corpus
+    build/fuzz/ghx-fuzz-codec fuzz-corpus -seed=47485843 -runs=25000 -timeout=10 -rss_limit_mb=2048
+
+Limitations: a fixed mutation campaign is not exhaustive; input data
+outside the small fuzz envelope, third-party library internals, Windows
+sanitizer coverage, long-running resource exhaustion, archive parser
+coverage-guided fuzzing and arbitrary model banks remain further work.
+External record acceptance and engine integration remain out of scope.

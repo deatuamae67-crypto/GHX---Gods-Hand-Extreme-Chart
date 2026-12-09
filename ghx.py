@@ -445,8 +445,8 @@ def compress(raw, profile):
 
 
 def decompress(codec, packed, size):
-    if not 0 < size <= MAX_BLOCK:
-        fail("invalid decoded size")
+    if type(size) is not int or not 0 < size <= MAX_BLOCK or not 0 < len(packed) <= MAX_BLOCK:
+        fail("invalid block extent")
     if codec == 30:
         return ghx_predictor.decode(packed,size,decompress)
     if codec == 21:
