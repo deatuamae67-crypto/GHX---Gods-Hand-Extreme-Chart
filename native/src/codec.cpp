@@ -1,4 +1,5 @@
 #include "ghx/codec.hpp"
+#include "ieee.hpp"
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -329,21 +330,54 @@ S binary_numeric(V data,U rows) {
     }
     check(c.done(),"trailing binary numeric bytes");return out;
 }
-S binary_columns(V data,std::size_t n) {
+S ieee_numeric(V data,U rows) {
+    Cursor c{data};
+    unsigned style=c.byte(),predictor=c.byte(),method=c.byte();
+    check(style<=1 && predictor<=3 && method<=3,"invalid IEEE header");
+    U previous=0,gap=0;S out;
+    for(U base=0;base<rows;base+=128) {
+        U n=std::min<U>(128,rows-base);
+        unsigned m=method==3?c.byte():method;
+        check(m<=2,"invalid adaptive IEEE method");
+        unsigned width=m<2?c.byte():0;
+        check(width<=(m==0?64u:8u),"invalid IEEE width");
+        V plane=m==1?c.take(std::size_t(n*width)):V{};
+        unsigned acc=0,used=0;
+        auto bit=[&]() {
+            if(!used){acc=c.byte();used=8;}
+            unsigned b=acc&1;acc>>=1;--used;return b;
+        };
+        for(U j=0;j<n;++j) {
+            U residual=0;
+            if(m==0)for(unsigned b=0;b<width;++b)residual|=U(bit())<<b;
+            else if(m==1)for(unsigned b=0;b<width;++b)residual|=U(static_cast<unsigned char>(plane[b*n+j]))<<(8*b);
+            else residual=c.var();
+            U word=predictor==0?residual:predictor==1?(residual^previous):
+                predictor==2?previous+residual:previous+gap+residual;
+            gap=word-previous;previous=word;
+            auto token=ieee::render(word,style);
+            check(out.size()+token.size()+3<=max_block,"expanded IEEE column exceeds limit");
+            out.push_back(13);put_var(out,token.size());out+=token;
+        }
+        check(!acc,"nonzero IEEE padding");
+    }
+    check(c.done(),"trailing IEEE column");return out;
+}
+S binary_columns(V data,std::size_t n,bool extreme=false) {
     Cursor c{data};U rows=c.var();
     check(rows>0 && rows<=n/8,"invalid binary row count");
     struct Entry {unsigned mode,codec;U length,stored;};
     std::array<Entry,5> entries{};
     for(unsigned i=0;i<5;++i) {
         auto& e=entries[i];e.mode=c.byte();e.codec=c.byte();e.length=c.var();e.stored=c.var();
-        check(e.mode<=1 && (!e.mode || (i>=1 && i<=3)) && subcodec(e.codec) &&
+        check(e.mode<=(extreme?2u:1u) && (!e.mode || (i>=1 && i<=3)) && subcodec(e.codec) &&
               e.stored>0 && e.stored<=e.length && e.length<=max_block,"invalid binary directory");
     }
     std::array<S,5> columns;std::array<V,5> views;U total=24;
     for(unsigned i=0;i<5;++i) {
         auto e=entries[i];
         auto raw=decode_block(e.codec,c.take(static_cast<std::size_t>(e.stored)),static_cast<std::size_t>(e.length));
-        columns[i]=e.mode?binary_numeric(raw,rows):std::move(raw);views[i]=columns[i];
+        columns[i]=e.mode==2?ieee_numeric(raw,rows):e.mode?binary_numeric(raw,rows):std::move(raw);views[i]=columns[i];
         total+=columns[i].size();check(total<=max_block,"expanded binary columns exceed limit");
     }
     check(c.done(),"trailing binary directory");return restore(rows,views,n);
@@ -357,6 +391,7 @@ std::string decode_block(unsigned codec,V data,std::size_t expected) {
         case 12: return context(data,expected);
         case 13: return arithmetic(data,expected);
         case 16: return binary_columns(data,expected);
+        case 17: return binary_columns(data,expected,true);
         case 11: case 15: return mixed(data,expected,codec==15);
         case 4: case 5: case 6: case 8: case 10: case 14: {
             Cursor c{data}; auto size=c.little(4);
