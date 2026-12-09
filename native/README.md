@@ -1,4 +1,4 @@
-# GHX native runtime — v0.6
+# GHX native runtime — v0.7
 
 Portable C++17 reader for the GHX1 container (codec IDs 0–15). It does not change the binary format. It is not yet a native compressor or a Gods Hand engine plug-in.
 
@@ -61,3 +61,56 @@ python native_benchmark.py build/native/ghx-native chart.ghx --repeats 3
 This benchmark does not include rendering, gameplay, chart compression or temporal seeking. The fixture used in CI is synthetic and has 100,000 explicitly enumerated notes.
 
 Dependencies are linked rather than vendored: zlib, bzip2, liblzma, Zstandard, OpenSSL and RapidJSON. Their own licensing terms apply; review dependencies and notices before redistributing binaries.
+
+
+## Temporal streaming (v0.7)
+
+The archive wire format is unchanged. The new TemporalReader builds an in-memory
+index of exact minimum/maximum start timestamps per block by validating all
+individual records once. It does not retain the full chart. The index is sorted
+by minimum timestamp with prefix maximum bounds, so unsorted or overlapping
+blocks are handled without assuming chronological order. Queries preserve archive
+order and duplicates, use the half-open interval [begin,end), and select note
+start times only (not sustain overlap).
+
+~~~cpp
+#include <ghx/temporal.hpp>
+
+ghx::StreamingOptions options;
+options.cache_bytes = 32u << 20;
+options.index_bytes = 64u << 20;
+options.workers = 2;
+ghx::TemporalReader chart("song.ghx", options);
+chart.prefetch("1000", "2500", 4);
+chart.query("1000", "1500", [](const ghx::NoteRecord& note) {
+    // one callback per original note; copy the JSON if retaining it
+});
+auto stats = chart.stats();
+~~~
+
+~~~sh
+build/native/ghx-native range chart.ghx 1000 1500 > window.bin
+~~~
+
+The CLI builds a fresh index for every invocation; applications should reuse
+one TemporalReader across successive windows. Timestamp comparisons use exact
+normalized decimals, not binary floating point. Query bounds accept JSON number
+syntax with exponent magnitude at most 1,000,000,000 and the existing 1 MiB
+note-length bound. The original note bytes are unchanged. Index construction
+retains a pair of bounds per block and two block-index vectors, not per-note
+timestamps. Worst-case query candidate discovery may be linear in blocks if
+their time intervals overlap widely.
+
+The cache uses LRU eviction and charges retained string capacity, cache-entry
+size and a conservative bookkeeping allowance. Index and cache budgets are
+separate. They do not bound total process RSS: manifest parsing, index build
+temporaries, candidate lists, decoder scratch and in-flight blocks are
+additional. A block larger than the cache budget is read without caching.
+The prefetch method is synchronous from the caller's perspective, parallelizes
+up to 1–4 block reads per batch, and is bounded by the requested max_blocks.
+Each worker owns a separate Reader and may parse a separate manifest. No
+persistent background thread or hard real-time guarantee exists. The object
+is not thread-safe, and callbacks must not re-enter it. Keep the underlying
+archive immutable (including its path) for its lifetime. No sidecar or persisted
+temporal index is written; reopening requires another scan. Query callbacks
+are nontransactional on failure. Stats count post-index block decodes only.
