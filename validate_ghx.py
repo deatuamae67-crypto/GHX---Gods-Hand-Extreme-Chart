@@ -252,7 +252,7 @@ def inverse_mixed(data, n):
     columns, pos = [], 69
     for i, (flags, raw, intermediate, stored) in enumerate(entries):
         codec, dictionary = flags & 127, bool(flags & 128)
-        require(codec in (0, 1, 2, 3, 7, 9, 12) and rows <= raw <= 8*1024**2
+        require(codec in (0, 1, 2, 3, 7, 9, 12, 13) and rows <= raw <= 8*1024**2
                 and 0 < stored <= intermediate <= 8*1024**2
                 and (not dictionary or i == 4) and (dictionary or raw == intermediate),
                 "bad mixed entry")
@@ -263,7 +263,112 @@ def inverse_mixed(data, n):
                            b"".join(columns), n)
 
 
+def inverse_arithmetic(data, size):
+    """Independent inverse of the mixed adaptive binary range stream."""
+    from array import array
+    require(0 < size <= 8*1024**2 and len(data) >= 5 and data[0] == 0,
+            "invalid arithmetic framing")
+    probabilities = [array("H", [2048])*n for n in (256, 65536, 65536, 65536)]
+    seen = [bytearray(n) for n in (256, 65536, 65536, 65536)]
+    code = int.from_bytes(data[1:5], "big")
+    width, pos, history = 0xffffffff, 5, 0
+    require(code < width, "invalid initial arithmetic state")
+    result = bytearray(size)
+    for i in range(size):
+        prefix = 1
+        for _ in range(8):
+            keys = [prefix, (history % 256)*256+prefix,
+                    ((history % 65536)*257 ^ prefix*251) % 65536,
+                    ((history % 65536)*40503 ^ (history//65536)*509 ^ prefix*257) % 65536]
+            numerator = denominator = 0
+            for table, key in enumerate(keys):
+                w = 1+seen[table][key]
+                numerator += w*probabilities[table][key]
+                denominator += w
+            p = min(4095, max(1, numerator//denominator))
+            cut = (width//4096)*p
+            if code < cut:
+                digit = 0
+                width = cut
+            else:
+                digit = 1
+                code -= cut
+                width -= cut
+            while width < 16777216:
+                require(pos < len(data), "truncated arithmetic data")
+                width *= 256
+                code = code*256+data[pos]
+                pos += 1
+            require(code < width, "invalid arithmetic interval")
+            for table, key in enumerate(keys):
+                old = probabilities[table][key]
+                target = 1 if digit else 4095
+                if old < target:
+                    new = old+(target-old+31)//32
+                elif old > target:
+                    new = old-(old-target+31)//32
+                else:
+                    new = old
+                probabilities[table][key] = new
+                seen[table][key] = min(15, seen[table][key]+1)
+            prefix = prefix*2+digit
+        value = prefix-256
+        result[i] = value
+        history = (history*256+value) % 16777216
+    require(pos == len(data) and code == 0, "bad arithmetic termination")
+    return bytes(result)
+
+
+def inverse_compact_columns(data, n):
+    """Read the compact directory independently and use the column inverse."""
+    require(0 < n <= 8*1024**2, "bad decoded size")
+    cursor = 0
+
+    def var():
+        nonlocal cursor
+        value = 0
+        for j in range(4):
+            require(cursor < len(data), "truncated compact integer")
+            b = data[cursor]
+            cursor += 1
+            value += (b & 127) * 128**j
+            if b < 128:
+                require(j == 0 or b != 0, "noncanonical compact integer")
+                require(value <= 8*1024**2, "compact integer exceeds limit")
+                return value
+        raise ValueError("compact integer too long")
+
+    count = var()
+    require(0 < count <= n//8, "bad row count")
+    entries = []
+    for i in range(5):
+        require(cursor < len(data), "truncated compact flags")
+        flags = data[cursor]
+        cursor += 1
+        raw = var()
+        intermediate = var() if flags & 128 else raw
+        stored = var()
+        require((flags & 127) in (0,1,2,3,7,9,12,13)
+                and (not flags & 128 or i == 4)
+                and count <= raw and 0 < stored <= intermediate,
+                "invalid compact entry")
+        entries.append((flags, raw, intermediate, stored))
+    require(cursor+sum(e[3] for e in entries) == len(data)
+            and 24+sum(e[1] for e in entries) <= 8*1024**2, "bad compact sizes")
+    expanded = struct.pack("<I", count) + b"".join(struct.pack("<BIII", *e) for e in entries)
+    return inverse_mixed(expanded+data[cursor:], n)
+
+
 def decode(codec, data, n):
+    if codec == 13:
+        return inverse_arithmetic(data, n)
+    if codec == 14:
+        require(len(data) > 4, "truncated arithmetic columns")
+        length = int.from_bytes(data[:4], "little")
+        require(24 <= length <= 8*1024**2, "bad filtered size")
+        return inverse_columns(inverse_arithmetic(data[4:], length), n)
+    if codec == 15:
+        return inverse_compact_columns(data, n)
     require(0 < n <= 8*1024**2, "bad decoded size")
     if codec == 11:
         return inverse_mixed(data, n)
