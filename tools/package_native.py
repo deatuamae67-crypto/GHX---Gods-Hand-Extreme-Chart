@@ -58,7 +58,8 @@ def assemble(stage,output,metadata,dll_dir=None,objdump=None):
             if dll_dir is None or objdump is None:raise ValueError("Windows dependency paths required")
             dependencies=windows_dependencies(binary,dll_dir,objdump)
         else:
-            dependencies=run("ldd",binary)
+            # ldd includes ASLR-dependent load addresses; normalize only those.
+            dependencies=re.sub(r"\s+\(0x[0-9a-fA-F]+\)", "", run("ldd",binary))
             if "not found" in dependencies:raise RuntimeError("unresolved Linux runtime dependency")
         info=dict(metadata,platform=platform.platform(),architecture=platform.machine(),
                   runtime_dependencies=dependencies,

@@ -303,3 +303,5 @@ Security run 48379608014 at b590d7d passed: 1,073 three-way codec comparisons, 2
 Python wheel/sdist metadata, unified all-revision streaming export/validation and CMake installation/versioning. The corrected revision 8 exact layout enumeration passed Linux/Windows (48380305359). Package smoke tests, dependency inventories and license review remain release gates. No project license is assigned by this change.
 
 Added deterministic ZIP assembly, dependency inventory, Windows runtime DLL collection and out-of-checkout installed wheel/native bundle smoke workflow. Actual workflow results pending. Linux uses system libraries, Windows bundles the UCRT64 non-system dependencies. No final release yet.
+
+Real corpus inventory: five engine-repository chart groups identified at pinned upstream commit, all with extremely large declared note totals; two exceed uint64. No comparable GHX sizes or independently expanded counts claimed. The corpus audit now optionally includes actual revision 8 candidates for every base 4–7, checks ordered digest and metadata. See [REAL_CORPUS_PLAN.md](REAL_CORPUS_PLAN.md).

@@ -13,6 +13,7 @@ from time import perf_counter
 
 import ghx
 import ghx_paged as paged
+import ghx_grouped as grouped
 import ghx_thr as thr
 import train_models
 import validate_ghx
@@ -129,8 +130,11 @@ def compare_thr(flat,dest,method,limit):
 
 
 def audit(source,profiles=("fast",),block_targets=(1<<20,),limit=ghx.DEFAULT_LIMIT,
-          part=0,native=None,compare_thrs=True,workdir=None,section_targets=()):
-    section_targets=tuple(section_targets)
+          part=0,native=None,compare_thrs=True,workdir=None,section_targets=(),group_targets=()):
+    section_targets=tuple(section_targets);group_targets=tuple(group_targets)
+    require(all(type(x) is int and x in (16,64,256) for x in group_targets),"invalid group targets")
+    require(len(set(group_targets))==len(group_targets),"duplicate group targets")
+    group_targets=sorted(group_targets)
     require(all(type(x) is int and 1<=x<=4096 for x in section_targets),"invalid section targets")
     require(len(set(section_targets))==len(section_targets),"duplicate section targets")
     source=Path(source).resolve();original=train_models.fingerprint(source)
@@ -138,6 +142,17 @@ def audit(source,profiles=("fast",),block_targets=(1<<20,),limit=ghx.DEFAULT_LIM
     rows=[]
     with tempfile.TemporaryDirectory(prefix="ghx-corpus-",dir=workdir) as tmp:
         root=Path(tmp)
+        def group_candidates(path,profile,target,base,section_rows=0):
+            for width in group_targets:
+                dest=root/"group-candidate.ghx";start=perf_counter()
+                result=grouped.reframe(path,dest,(width,),limit,True)
+                require(result["actual_notes"]==count,"grouped count mismatch")
+                row=audit_archive(dest,signature,limit,native)
+                require(row["revision"]==8 and row["bytes"]==result["bytes"],"grouped candidate mismatch")
+                rows.append(dict(row,profile=profile,block_target=target,
+                                 base_revision=base,section_rows=section_rows,
+                                 directory_groups=width,operation="grouped",seconds=perf_counter()-start))
+                dest.unlink()
         for profile in profiles:
             for target in block_targets:
                 flat=root/"flat.ghx";p3=root/"paged.ghx";p4=root/"compact.ghx";selected=root/"trained.ghx"
@@ -155,6 +170,8 @@ def audit(source,profiles=("fast",),block_targets=(1<<20,),limit=ghx.DEFAULT_LIM
                     start=perf_counter();fn(src,dst,max_notes=limit);seconds=perf_counter()-start
                     rows.append(dict(audit_archive(dst,signature,limit,native),profile=profile,
                                      block_target=target,operation=operation,seconds=seconds))
+                group_candidates(p4,profile,target,4)
+                group_candidates(selected,profile,target,5)
                 if section_targets:
                     # Reconstruct only the selected THR part, with explicit notes.
                     # JSON inputs are read directly; inputs are never modified.
@@ -185,6 +202,8 @@ def audit(source,profiles=("fast",),block_targets=(1<<20,),limit=ghx.DEFAULT_LIM
                                 "expected full revision 7 candidate")
                         rows.append(dict(result,profile=profile,block_target=target,
                                          section_rows=width,operation="combined-train",seconds=elapsed))
+                        group_candidates(p6,profile,target,6,width)
+                        group_candidates(p7,profile,target,7,width)
                         p6.unlink();p7.unlink()
                     if section_source!=source:section_source.unlink()
                 if compare_thrs and not any(x["format"]=="THR" for x in rows):
@@ -215,6 +234,7 @@ def main():
     p.add_argument("--block-targets",nargs="+",type=int,default=[1<<20])
     p.add_argument("--section-targets",nargs="*",type=int,default=[128],
                    help="section page widths for revisions 6/7; empty disables")
+    p.add_argument("--group-targets",nargs="*",type=int,default=[],help="opt-in revision 8 group widths 16/64/256")
     p.add_argument("--max-notes",type=int,default=ghx.DEFAULT_LIMIT)
     p.add_argument("--part",type=int,default=0);p.add_argument("--native",type=Path)
     p.add_argument("--no-thr",action="store_true");p.add_argument("--workdir",type=Path)
@@ -222,11 +242,12 @@ def main():
     if not 0<=a.max_notes<2**64 or any(not 1<=n<=ghx.MAX_BLOCK for n in a.block_targets):p.error("invalid limits")
     if any(not 1<=x<=4096 for x in a.section_targets) or len(set(a.section_targets))!=len(a.section_targets):
         p.error("invalid or duplicate section targets")
+    if any(x not in (16,64,256) for x in a.group_targets) or len(set(a.group_targets))!=len(a.group_targets):p.error("invalid or duplicate group targets")
     binary=a.native.resolve() if a.native else None
     failed=False
     for source in a.sources:
         try:
-            print(json.dumps(audit(source,a.profiles,a.block_targets,a.max_notes,a.part,binary,not a.no_thr,a.workdir,a.section_targets)),flush=True)
+            print(json.dumps(audit(source,a.profiles,a.block_targets,a.max_notes,a.part,binary,not a.no_thr,a.workdir,a.section_targets,a.group_targets)),flush=True)
         except Exception as exc:
             failed=True;print(json.dumps({"source":str(source),"verified":False,"error":str(exc),
                                           "error_type":type(exc).__name__}),flush=True)
