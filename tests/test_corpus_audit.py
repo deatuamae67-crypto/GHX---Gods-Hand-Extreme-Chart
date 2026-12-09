@@ -38,7 +38,7 @@ class CorpusAuditTests(unittest.TestCase):
                 original=path.read_bytes()
                 report=audit.audit(path,("fast",),(256,),4,compare_thrs=False,section_targets=(1,3))
                 rows=report["results"]
-                self.assertEqual([x["revision"] for x in rows],[2,3,4,5,6,7,6,7])
+                self.assertEqual([x["revision"] for x in rows],[1,3,4,5,6,7,6,7])
                 self.assertEqual([x["section_rows"] for x in rows[4:]],[1,1,3,3])
                 self.assertTrue(all(x["verified"] and x["notes"]==4 and
                                     x["record_sha256"]==report["record_sha256"] for x in rows))

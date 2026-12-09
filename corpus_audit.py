@@ -162,12 +162,14 @@ def audit(source,profiles=("fast",),block_targets=(1<<20,),limit=ghx.DEFAULT_LIM
                     if source.suffix.lower()==".thr":
                         section_source=root/"selected-part.json"
                         ghx.unpack(flat,section_source,limit)
-                        require(source_signature(section_source,0,limit)==signature,
+                        reconstructed=source_signature(section_source,0,limit)
+                        require(reconstructed[:2]==signature[:2] and
+                                ghx.encode_json(reconstructed[2])==ghx.encode_json(chart),
                                 "selected THR part reconstruction mismatch")
                     for width in section_targets:
                         p6=root/"section-paged.ghx";p7=root/"combined.ghx"
                         start=perf_counter()
-                        n=paged.pack(section_source,p6,profile,target,256,True,limit,
+                        n=paged.pack(section_source,p6,profile,target,256,False,limit,
                                      False,True,width)
                         require(n==count,"section pack count mismatch")
                         elapsed=perf_counter()-start

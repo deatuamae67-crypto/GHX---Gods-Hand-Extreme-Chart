@@ -54,3 +54,6 @@ The dedicated CI targets 1 million notes in Linux and 100,000 in Windows.
 These are test targets, not claims of successful execution or proof of
 trillion-note support. Real-chart inputs are still required to close
 the real-corpus gate. No external list review or engine integration.
+
+The compared layouts in this audit all omit the optional temporal index,
+so the measured sizes do not conflate section paging with seek metadata.
