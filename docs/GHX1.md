@@ -1,4 +1,4 @@
-# GHX1 — draft binary specification (v0.1)
+# GHX1 — draft binary specification (v0.2)
 
 Status: experimental; format identifier GHX1, version 1. Not yet approved by any record list. All integers in the container are unsigned little-endian. Offsets refer to physical byte positions. No implicit note generators, note-count multipliers, nested archives, or cross-block aliases exist in this version.
 
@@ -17,7 +17,7 @@ Block header (52 bytes): ASCII BLK1, u8 codec, three zero reserved bytes, u32 re
 
 Uncompressed block: concatenated records. Each record is u32 section index (zero-based), u32 JSON payload byte count, and exactly that many UTF-8 bytes encoding one JSON note array. No padding. Every declared record must be consumed and no unparsed bytes may remain. Section indices must be nondecreasing across blocks. A note must belong to a section with an explicit sectionNotes array in the manifest. The first three fields are numeric time, integer lane value, and numeric sustain length. Additional fields are preserved unchanged as JSON values.
 
-Codec IDs: 0 stored; 1 zlib-wrapped DEFLATE; 2 bzip2 stream; 3 XZ (LZMA2). Exactly one stream per block; concatenated streams and trailing bytes are invalid. The compressor may pick any supported codec per block, always preserving the decoded bytes. Reference profiles fast (stored, zlib), balanced (also bzip2), max (also XZ). Codec settings are encoder policy, not format semantics.
+Codec IDs: 0 stored; 1 zlib-wrapped DEFLATE; 2 bzip2 stream; 3 XZ (LZMA2). Exactly one stream per block; concatenated streams and trailing bytes are invalid. The compressor may pick any supported codec per block, always preserving the decoded bytes. Extended codec IDs 4, 5 and 6 encode the predictive column transform defined below with DEFLATE, bzip2 and XZ respectively. Older v0.1 readers reject these new IDs; v0.2 readers also support all v0.1 files. Reference profiles fast (original stored/DEFLATE), legacy-max (original 0–3), balanced (0–2 and 4–5), max (0–6), absolute (0–6 with additional compressor settings). Codec settings are encoder policy, not format semantics.
 
 Manifest object has keys chart (the JSON skeleton), blocks (array of physical block offsets), notes (integer total). Offsets must be contiguous and in ascending order, starting at 8 and ending at manifest offset after the final block. The header counts and manifest total are not proof of actual note count: validate decoded records and hashes. SHA-256 detects corruption, not authenticity.
 
@@ -28,3 +28,23 @@ Reference implementation caps raw/stored blocks at 8 MiB each, individual note p
 ## Validation
 
 Full validation checks framing, manifest hash, every block hash, record count, section membership and ordering, and exact end-of-stream. For equivalence to a source, independently enumerate the source notes and compare the normalized JSON metadata and each ordered record. Identical notes are not coalesced. The reference verify command checks source equivalence. The separately implemented validate_ghx.py checks structure and independently enumerates every decoded record; it does not verify equivalence to a source file.
+
+
+## Predictive columns (v0.2 codec IDs 4–6)
+
+The payload is u32 transformed length followed by exactly one compressed stream (codec ID minus 3). The transformed length must be 24–8 MiB. The block hash and raw byte count still refer to the original unfiltered records, including record headers.
+
+The uncompressed transformed stream begins with six u32 values: number of rows, and byte lengths of the five following streams, in order: section, timestamp, lane, sustain, extra fields. Every stream has exactly one token per row; the decoder must consume every stream completely and reconstruct exactly the declared raw byte count. There are no run-length instructions, repetitions, aliases or multiplicity fields in the column representation. Compression of these streams is generic and lossless.
+
+Unsigned integers inside columns use canonical unsigned LEB128 (at most ten bytes, 64 bits, no redundant high zero groups). Signed values use ZigZag (nonnegative x maps to 2x; negative x maps to -2x-1). The section column contains one signed difference from the previous section (initially zero) per row; reconstructed sections must be u32.
+
+For each of the three numeric columns, each token begins with one byte:
+- 0–12: decimal scale s; followed by a ZigZag integer residual. The exact coefficient c (absolute value at most 10^18) is reconstructed from prediction + residual. Its spelling is its absolute decimal digits left-padded to at least s+1 digits, with a decimal point s digits from the end if s>0, and a minus sign if c<0. Leading zeros beyond this rule are not introduced. This preserves trailing decimal zeros.
+- 13: literal numeric spelling, unsigned LEB128 byte length followed by that many bytes (max 1 MiB); predictor state unchanged.
+- Other values: invalid.
+
+Each numeric column maintains independent last coefficient and last gap for each scale, initially zero. Timestamp predictor: last + gap (second order). Lane predictor: last (first order). Sustain predictor: zero (direct). After a predicted token update gap = coefficient - last, then last = coefficient. Plain fixed-point decimal spellings that can be reconstructed exactly are eligible. Scientific notation, negative zero and large or high-precision numbers use the literal representation; there is no rounding or floating-point arithmetic in the transformation.
+
+The extra-fields stream stores one unsigned LEB128 byte length and that many bytes per row (zero allowed). Nonempty tails start with a comma; the remaining bytes contain the exact JSON suffix after the first three fields, excluding the closing bracket. A raw note is reconstructed as ASCII '[' + timestamp + ',' + lane + ',' + sustain + tail + ']'. A u32 section and u32 byte length precede each reconstructed note. Both validators subsequently parse and validate the reconstructed note array.
+
+Default 1 MiB raw block target is unchanged; the CLI permits choosing a target up to 8 MiB. The compressor retains the smallest complete payload among tested candidates; v0.2 max includes all v0.1 max candidates at identical block boundaries, while absolute includes max plus extra zlib strategies, bzip2 levels and XZ settings. This is a finite search, not an absolute information-theoretic optimum.
