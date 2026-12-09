@@ -359,7 +359,79 @@ def inverse_compact_columns(data, n):
     return inverse_mixed(expanded+data[cursor:], n)
 
 
-def inverse_binary(data, expected):
+def inverse_ieee(data, rows):
+    """Integer-only rendering of exact binary64 values, independent of encoder."""
+    pos=0
+    mask=2**64-1
+    def read(n):
+        nonlocal pos
+        require(0<=n<=len(data)-pos,"truncated IEEE stream")
+        out=data[pos:pos+n];pos+=n;return out
+    def var():
+        value=0
+        for j in range(10):
+            b=read(1)[0]
+            require(j<9 or b<=1,"IEEE varint overflow")
+            value+=(b%128)*128**j
+            if b<128:
+                require(not j or b!=0,"noncanonical IEEE varint")
+                return value
+        raise ValueError("unterminated IEEE varint")
+    def render(word,style):
+        sign="-" if word>>63 else ""
+        exponent=(word>>52)&2047
+        coefficient=word%(2**52)
+        require(exponent!=2047,"nonfinite IEEE word")
+        if exponent:coefficient+=2**52
+        power=(exponent or 1)-1075
+        if not coefficient:return (sign+"0").encode()
+        while power<0 and coefficient%2==0:
+            coefficient//=2;power+=1
+        if power>=0:return (sign+str(coefficient<<power)).encode()
+        digits=str(coefficient*5**(-power))
+        point=len(digits)+power
+        if style==0 and point<=-6:
+            return (sign+digits[0]+("."+digits[1:] if len(digits)>1 else "")+
+                    "E"+str(point-1)).encode()
+        if point<=0:return (sign+"0."+"0"*(-point)+digits).encode()
+        return (sign+digits[:point]+"."+digits[point:]).encode()
+    style,predictor,method=read(3)
+    require(style<=1 and predictor<=3 and method<=3,"invalid IEEE header")
+    out=bytearray();last=gap=0
+    for base in range(0,rows,128):
+        count=min(128,rows-base)
+        m=read(1)[0] if method==3 else method
+        if m==0:
+            w=read(1)[0];require(w<=64,"invalid IEEE width")
+            x=int.from_bytes(read((count*w+7)//8),"little")
+            residual=[]
+            for _ in range(count):
+                residual.append(x%(2**w));x>>=w
+            require(x==0,"nonzero IEEE padding")
+        elif m==1:
+            w=read(1)[0];require(w<=8,"invalid IEEE plane width")
+            planes=read(w*count)
+            residual=[int.from_bytes(planes[i::count],"little") for i in range(count)]
+        elif m==2:residual=[var() for _ in range(count)]
+        else:raise ValueError("invalid IEEE adaptive method")
+        for r in residual:
+            if predictor==0:word=r
+            elif predictor==1:word=r^last
+            elif predictor==2:word=(last+r)&mask
+            else:word=(last+gap+r)&mask
+            gap=(word-last)&mask;last=word
+            token=render(word,style)
+            out.append(13)
+            length=len(token)
+            while length>=128:
+                out.append((length&127)|128);length>>=7
+            out.append(length);out.extend(token)
+            require(len(out)<=8*1024**2,"expanded IEEE column exceeds limit")
+    require(pos==len(data),"trailing IEEE stream")
+    return bytes(out)
+
+
+def inverse_binary(data, expected, ieee=False):
     """Independent inverse of codec 16, with explicit bounded row tokens."""
     limit=8*1024**2
     pos=0
@@ -382,7 +454,7 @@ def inverse_binary(data, expected):
     entries=[]
     for i in range(5):
         mode,codec=take(2);length,stored=var(),var()
-        require(mode in (0,1) and (not mode or 1<=i<=3) and
+        require(mode in ((0,1,2) if ieee else (0,1)) and (not mode or 1<=i<=3) and
                 codec in (0,1,2,3,7,9,12,13) and 0<stored<=length<=limit,
                 "invalid binary directory")
         entries.append((mode,codec,length,stored))
@@ -469,13 +541,15 @@ def inverse_binary(data, expected):
     columns=[]
     for mode,codec,n,stored in entries:
         column=decode(codec,take(stored),n)
-        columns.append(numeric(column) if mode else column)
+        columns.append(inverse_ieee(column,rows) if mode==2 else numeric(column) if mode else column)
         require(24+sum(map(len,columns))<=limit,"expanded columns exceed limit")
     require(pos==len(data),"trailing binary directory data")
     return inverse_columns(struct.pack("<6I",rows,*map(len,columns))+b"".join(columns),expected)
 
 
 def decode(codec, data, n):
+    if codec == 17:
+        return inverse_binary(data,n,True)
     if codec == 16:
         return inverse_binary(data,n)
     if codec == 13:
