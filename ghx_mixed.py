@@ -7,7 +7,7 @@ import ghx_rans
 MAX = 8 << 20
 CONTEXTS = 17
 ENTRY = struct.Struct("<BIII")
-SUBCODECS = (0, 1, 2, 3, 7, 9, 12)
+SUBCODECS = (0, 1, 2, 3, 7, 9, 12, 13)
 
 
 def context_encode(data):
@@ -171,3 +171,42 @@ def decode(data, expected, unpack):
         columns.append(dictionary_decode(payload, count, raw) if dictionary else payload)
     filtered = col.HEAD.pack(count, *(len(c) for c in columns)) + b"".join(columns)
     return col.restore(filtered, expected)
+
+
+def compact(data):
+    """Replace the fixed 69-byte mixed directory with canonical varints."""
+    count = struct.unpack_from("<I", data)[0]
+    entries = [ENTRY.unpack_from(data, 4+i*ENTRY.size) for i in range(5)]
+    out = bytearray()
+    col.put(out, count)
+    for flags, raw, intermediate, stored in entries:
+        out.append(flags)
+        col.put(out, raw)
+        if flags & 128:
+            col.put(out, intermediate)
+        col.put(out, stored)
+    return bytes(out)+data[69:]
+
+
+def decode_compact(data, expected, unpack):
+    if not 0 < expected <= MAX:
+        raise ValueError("invalid compact size")
+    cursor = col.Cursor(data)
+    count = cursor.var()
+    if not 0 < count <= expected//8:
+        raise ValueError("invalid compact count")
+    entries = []
+    for i in range(5):
+        flags = cursor.take(1)[0]
+        raw = cursor.var()
+        intermediate = cursor.var() if flags & 128 else raw
+        stored = cursor.var()
+        if (flags & 127 not in SUBCODECS or (flags & 128 and i != 4)
+                or not count <= raw <= MAX or not 0 < stored <= intermediate <= MAX):
+            raise ValueError("invalid compact entry")
+        entries.append((flags, raw, intermediate, stored))
+    if (24+sum(e[1] for e in entries) > MAX
+            or cursor.pos+sum(e[3] for e in entries) != len(data)):
+        raise ValueError("invalid compact payload lengths")
+    expanded = struct.pack("<I", count)+b"".join(ENTRY.pack(*e) for e in entries)
+    return decode(expanded+data[cursor.pos:], expected, unpack)
