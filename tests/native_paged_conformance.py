@@ -77,6 +77,42 @@ def main():
                     run("range",path,10,0,ok=False)
                     run("block",path,blocks,ok=False)
                     print("native paged",indexed,binary_page,compressed,"OK",flush=True)
+        # Compact physical blocks across page boundaries, with full hashes.
+        for indexed in (False,True):
+            path=root/f"compact-py-{indexed}.ghx"
+            paged.pack(src,path,"fast",256,3,indexed,500,False,True)
+            assert run("records",path)==records
+            assert json.loads(run("inspect",path))["revision"]==4
+            assert json.loads(run("validate",path))["actual_notes"]==500
+            with paged.PagedReader(path) as r:
+                for i in (0,2,3,r.block_count-1):
+                    raw=b"".join(struct.pack("<II",sec,len(data))+data for sec,note in r.block_records(i)
+                                 for data in [ghx.encode_json(note).encode()])
+                    assert run("block",path,i)==raw
+                original=path.read_bytes();end=r.end
+            for begin,stop in ((-200,300),(0,1),(2000,3000)):
+                for mode in ("range","overlap"):
+                    want=b"".join(raw for n,raw in expected if n[0]<stop and
+                        (n[0]>=begin or (mode=="overlap" and n[0]+max(0,n[2])>begin)))
+                    assert run(mode,path,begin,stop)==want
+                    assert run(mode,path,begin,stop,"--trusted-index")==want
+            for offset,val in ((8,255),(9,0),(9,128),(end-1,original[end-1]^1)):
+                bad=bytearray(original);bad[offset]=val;path.write_bytes(bad)
+                run("validate",path,ok=False)
+            path.write_bytes(original)
+            run("validate",path,"--max-notes",499,ok=False)
+            outputs=[]
+            for workers in (1,3):
+                dst=root/f"compact-cpp-{indexed}-{workers}.ghx"
+                flags=["--profile","fast","--page-rows",3,"--block-size",256,"--compact-blocks","--workers",workers]
+                if indexed:flags.append("--indexed")
+                run("pack",src,dst,*flags)
+                assert validate_paged.validate(dst)["actual_notes"]==500
+                assert run("records",dst)==records
+                outputs.append(dst)
+            assert outputs[0].read_bytes()==outputs[1].read_bytes()
+        run("pack",src,root/"bad-compact.ghx","--compact-blocks",ok=False)
+        print("native revision 4 compact blocks, Python parity and corruption OK",flush=True)
         # Direct native writes, independent Python validation, deterministic workers.
         for indexed in (False,True):
             for width in (1,3,256):

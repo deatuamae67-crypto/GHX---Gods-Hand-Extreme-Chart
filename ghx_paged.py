@@ -409,7 +409,7 @@ def restore(source,destination,max_notes=ghx.DEFAULT_LIMIT,compressed_manifest=T
     if dest.exists() or dest.is_symlink():ghx.fail("destination exists")
     n=validate_paged.validate(source,max_notes)["actual_notes"]
     with PagedReader(source) as reader, tempfile.TemporaryDirectory(prefix=".ghx-unpage-",dir=dest.parent) as tmp:
-        meta={"chart":reader.chart,"notes":n,"blocks":list(reader.offsets)}
+        meta={"chart":reader.chart,"notes":n,"blocks":[]}
         if reader.indexed:meta["temporal"]=[[str(x) for x in row] for row in reader.temporal]
         candidate=Path(tmp)/"candidate.ghx"
         with candidate.open("wb") as out:
@@ -428,7 +428,7 @@ def restore(source,destination,max_notes=ghx.DEFAULT_LIMIT,compressed_manifest=T
 
 def optimize(source,destination,profile="absolute",block_sizes=(262144,1048576,4194304,8388608),
              page_targets=(0,64,256,1024),indexed=True,max_notes=ghx.DEFAULT_LIMIT,
-             adaptive=False,compare_segments=False):
+             adaptive=False,compare_segments=False,compare_headers=False):
     """Compare complete validated archives with identical note and metadata semantics.
     0 selects a flat manifest (compressed only when smaller). Other targets
     select paged revision 3. An error aborts rather than silently dropping a candidate.
@@ -466,16 +466,25 @@ def optimize(source,destination,profile="absolute",block_sizes=(262144,1048576,4
                 if fingerprint()!=initial or (total is not None and count!=total):
                     ghx.fail("source changed during layout search")
                 total=count;tested+=1
-                key=(candidate.stat().st_size,size,width,use_adaptive)
-                if best is None or key<best:
-                    os.replace(candidate,winner);best=key
-                else:candidate.unlink()
+                # Compare compact framing of the same encoded streams without
+                # re-running the expensive note compressor.
+                alternatives=[(candidate,False)]
+                if width and compare_headers:
+                    compact=Path(tmp)/"compact.ghx"
+                    if reframe(candidate,compact,True,max_notes=max_notes)!=count:
+                        ghx.fail("compact candidate count mismatch")
+                    alternatives.append((compact,True));tested+=1
+                for path,header in alternatives:
+                    key=(path.stat().st_size,size,width,use_adaptive,header)
+                    if best is None or key<best:
+                        os.replace(path,winner);best=key
+                    else:path.unlink()
         count=(validate_paged.validate(winner,max_notes) if best[2] else
                validate_ghx.validate(winner,max_notes))["actual_notes"]
         if count!=total or fingerprint()!=initial:ghx.fail("final verification failed")
         os.link(winner,dest)
     return {"actual_notes":total,"bytes":best[0],"block_size":best[1],"page_rows":best[2],
-            "revision":3 if best[2] else 2 if indexed else 1,"adaptive":best[3],"candidates":tested,"valid":True}
+            "revision":(4 if best[4] else 3) if best[2] else 2 if indexed else 1,"adaptive":best[3],"candidates":tested,"valid":True}
 
 
 def main():
@@ -498,14 +507,16 @@ def main():
             q.add_argument("--page-targets",nargs="+",type=int,default=[0,64,256,1024])
             q.add_argument("--no-index",action="store_true")
         if name in ("pack","optimize"):q.add_argument("--adaptive-blocks",action="store_true")
-        if name=="optimize":q.add_argument("--optimize-segments",action="store_true")
+        if name=="optimize":
+            q.add_argument("--optimize-segments",action="store_true")
+            q.add_argument("--optimize-headers",action="store_true")
         if name!="inspect":q.add_argument("--max-notes",type=int,default=ghx.DEFAULT_LIMIT)
     a=p.parse_args()
     try:
         if a.command=="optimize" and a.adaptive_blocks and a.optimize_segments:ghx.fail("conflicting segmentation options")
         if a.command=="pack":print(json.dumps({"actual_notes":pack(a.source,a.destination,a.profile,a.block_size,a.page_rows,not a.no_index,a.max_notes,a.adaptive_blocks,a.compact_blocks)}))
         elif a.command=="optimize":
-            print(json.dumps(optimize(a.source,a.destination,a.profile,a.block_sizes,a.page_targets,not a.no_index,a.max_notes,a.adaptive_blocks,a.optimize_segments)))
+            print(json.dumps(optimize(a.source,a.destination,a.profile,a.block_sizes,a.page_targets,not a.no_index,a.max_notes,a.adaptive_blocks,a.optimize_segments,a.optimize_headers)))
         elif a.command=="convert":print(json.dumps({"actual_notes":convert(a.source,a.destination,a.page_rows,a.max_notes)}))
         elif a.command=="reframe":print(json.dumps({"actual_notes":reframe(a.source,a.destination,not a.legacy_blocks,a.page_rows,a.max_notes)}))
         elif a.command=="restore":print(json.dumps({"actual_notes":restore(a.source,a.destination,a.max_notes)}))

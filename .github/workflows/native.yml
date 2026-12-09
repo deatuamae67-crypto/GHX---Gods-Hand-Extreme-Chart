@@ -32,6 +32,8 @@ on:
       - 'compact_directory_benchmark.py'
       - 'patched_benchmark.py'
       - 'validate_paged.py'
+      - 'tests/test_compact_blocks.py'
+      - 'compact_blocks_benchmark.py'
       - '.github/workflows/native.yml'
   pull_request:
   workflow_dispatch:
