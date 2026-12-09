@@ -164,6 +164,7 @@ class LexicalParser {
     }
 public:
     LexicalParser(V input,std::size_t limit):data(input),budget(limit){}
+    std::vector<EditOperation> edits();
     Node parse(){auto root=value(0);space();check(pos==data.size(),"trailing JSON bytes");return root;}
     std::string member(const char* name){
         expect('{');space();
@@ -198,6 +199,48 @@ U unsigned_number(const Node& n) {
     check(r.ec==std::errc{} && r.ptr==n.text.data()+n.text.size(),"integer exceeds native uint64 range");
     return x;
 }
+std::vector<EditOperation> LexicalParser::edits(){
+    expect('{');check(string()=="operations","invalid edit plan key");expect(':');expect('[');
+    std::vector<EditOperation> result;std::size_t encoded=0;
+    space();
+    while(peek()!=']'){
+        check(result.size()<100000,"too many edit operations");
+        expect('{');space();Node op;op.type=Node::Object;std::string note;
+        while(peek()!='}'){
+            auto key=string();expect(':');space();auto start=pos;
+            auto member=value(3);
+            if(key=="note"){
+                // Preserve spelling and key order, removing only JSON whitespace outside strings.
+                bool quoted=false,escaped=false;
+                for(char ch:data.substr(start,pos-start)){
+                    if(quoted){note.push_back(ch);if(escaped)escaped=false;
+                        else if(ch=='\\')escaped=true;else if(ch=='"')quoted=false;}
+                    else if(ch=='"'){quoted=true;note.push_back(ch);}
+                    else if(ch!=' ' && ch!='\t' && ch!='\r' && ch!='\n')note.push_back(ch);
+                }
+            }
+            check(op.object.emplace(std::move(key),std::move(member)).second,"duplicate edit key");
+            space();if(peek()=='}')break;expect(',');space();
+            check(peek()!='}',"trailing edit comma");
+        }
+        expect('}');auto& kind=op.at("op");check(kind.type==Node::String,"invalid edit operation");
+        EditOperation item{};item.index=unsigned_number(op.at("index"));
+        if(kind.text=="delete"){
+            check(op.object.size()==2,"invalid delete operation");item.kind=EditOperation::Kind::erase;
+        }else{
+            check(kind.text=="insert" || kind.text=="replace","unknown edit operation");
+            check(op.object.size()==4 && op.at("note").type==Node::Array,"invalid edit operation fields");
+            item.kind=kind.text=="insert"?EditOperation::Kind::insert:EditOperation::Kind::replace;
+            auto section=unsigned_number(op.at("section"));
+            check(section<=0xffffffffULL && !note.empty() && note.size()<=max_note,"invalid edit record");
+            check(note.size()+8<=max_block-encoded,"encoded edits exceed 8 MiB");
+            encoded+=note.size()+8;item.section=static_cast<std::uint32_t>(section);item.note=std::move(note);
+        }
+        result.push_back(std::move(item));space();if(peek()==']')break;
+        expect(',');space();check(peek()!=']',"trailing edit comma");
+    }
+    expect(']');expect('}');space();check(pos==data.size(),"trailing edit data");return result;
+}
 void note_shape(V data) {
     auto n=parse(data);
     check(n.type==Node::Array && n.array.size()>=3 &&
@@ -207,6 +250,12 @@ void note_shape(V data) {
 }
 }
 void validate_note_json(V data) { note_shape(data); }
+std::vector<EditOperation> parse_edit_plan(V data){
+    check(!data.empty() && data.size()<=max_block && data.find('\0')==V::npos,"invalid edit plan extent");
+    auto result=LexicalParser(data,4000000).edits();
+    for(const auto& item:result)if(item.kind!=EditOperation::Kind::erase)note_shape(item.note);
+    return result;
+}
 Reader::Reader(const std::filesystem::path& path,bool trust_directory,U logical_size):file_(path,std::ios::binary),trusted_directory_(trust_directory) {
     check(bool(file_),"cannot open GHX");
     file_.seekg(0,std::ios::end);
@@ -427,11 +476,15 @@ Reader::StoredSectionPage Reader::stored_section_page(U page){
     hash(payload,V(entry).substr(16,32));
     return {std::move(payload),static_cast<std::size_t>(raw)};
 }
-std::string Reader::compact_block_bytes(std::size_t index){
-    check(revision_>=4 && index<blocks(),"invalid compact block index");
+std::string Reader::physical_block_bytes(std::size_t index){
+    check(index<blocks(),"invalid physical block index");
     auto start=block_offset(index),end=index+1<blocks()?block_offset(index+1):manifest_offset_;
-    check(end>=start && end-start>=36 && end-start<=max_block+41,"invalid compact block extent");
+    check(end>=start && end-start>=(revision_>=4?36u:53u) &&
+          end-start<=max_block+(revision_>=4?41u:52u),"invalid physical block extent");
     seek(file_,start);return read(file_,static_cast<std::size_t>(end-start));
+}
+std::string Reader::compact_block_bytes(std::size_t index){
+    check(revision_>=4,"not a compact block archive");return physical_block_bytes(index);
 }
 void Reader::validate_sections(){
     // Unused sections must also be validated by full verification.

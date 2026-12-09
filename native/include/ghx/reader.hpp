@@ -18,6 +18,15 @@ struct NoteRecord {
 };
 // Validate a single JSON note array without numeric rounding.
 void validate_note_json(std::string_view);
+struct EditOperation {
+    enum class Kind { insert, erase, replace };
+    Kind kind;
+    std::uint64_t index;
+    std::uint32_t section=0;
+    std::string note;
+};
+// Strict original-ordinal JSON plan; maximum 8 MiB / 100000 operations.
+std::vector<EditOperation> parse_edit_plan(std::string_view);
 using NoteVisitor = std::function<void(const NoteRecord&)>;
 inline constexpr std::uint64_t default_note_budget = 10000000;
 class Reader {
@@ -48,7 +57,9 @@ public:
     std::string chart_json() const;
     // Physical compact block and authenticated section page bytes.
     // These are not a substitute for full record validation.
+    std::string physical_block_bytes(std::size_t index);
     std::string compact_block_bytes(std::size_t index);
+    const ModelBank& model_bank() const noexcept { return models_; }
     struct StoredSectionPage { std::string bytes; std::size_t raw_size; };
     StoredSectionPage stored_section_page(std::uint64_t page);
     // For revision 6/7 this is the root manifest, not the full chart.

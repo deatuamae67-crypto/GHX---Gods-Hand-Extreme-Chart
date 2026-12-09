@@ -36,6 +36,7 @@ void record(const ghx::NoteRecord& note) {
 }
 void usage() {
     std::cerr << "Usage: ghx-native pack chart.json chart.ghx [--profile fast|balanced|max|v11-absolute|v12-absolute|v13-absolute|v14-absolute|v20-absolute|v21-absolute|v22-absolute|v23-absolute|v25-absolute|v26-absolute|absolute] [--indexed] [--compressed-manifest] [--page-rows N | --optimize-layouts] [--compact-blocks | --optimize-headers] [--section-rows N | --section-targets N N ...] [--train-models | --force-trained] [--adaptive-blocks | --optimize-segments] [--workers N] [--block-size N | --optimize-blocks N N ...] [--max-notes N]\n"
+              << "       ghx-native edit source.ghx target.ghx plan.json [--profile fast|balanced|max|absolute] [--block-size N] [--max-notes N] [--compressed-manifest]\n"
               << "       ghx-native embed-hierarchy|extract-hierarchy chart.ghx output.ghx [--max-notes N]\n"
               << "       ghx-native verify-embedded chart.ghx [--max-notes N]\n"
               << "       ghx-native embedded-range|embedded-overlap chart.ghx BEGIN END --trusted-index [--stats] [--max-notes N]\n"
@@ -53,6 +54,37 @@ int main(int argc,char** argv) {
     try {
         if(argc<3) { usage(); return 2; }
         std::string_view command=argv[1];
+        if(command=="edit"){
+            if(argc<5)throw std::runtime_error("missing edit output or plan");
+            ghx::WriterOptions options;options.profile=ghx::CompressionProfile::absolute;
+            for(int i=5;i<argc;){
+                std::string_view flag=argv[i++];
+                if(flag=="--compressed-manifest")options.compressed_manifest=true;
+                else{
+                    if(i>=argc)throw std::runtime_error("missing edit option value");
+                    std::string_view value=argv[i++];
+                    if(flag=="--max-notes")options.max_notes=number(value);
+                    else if(flag=="--block-size"){
+                        auto n=number(value);if(!n || n>ghx::max_block)throw std::runtime_error("invalid edit block size");
+                        options.block_size=static_cast<std::size_t>(n);
+                    }else if(flag=="--profile"){
+                        if(value=="fast")options.profile=ghx::CompressionProfile::fast;
+                        else if(value=="balanced")options.profile=ghx::CompressionProfile::balanced;
+                        else if(value=="max")options.profile=ghx::CompressionProfile::maximum;
+                        else if(value=="absolute")options.profile=ghx::CompressionProfile::absolute;
+                        else throw std::runtime_error("invalid edit profile");
+                    }else throw std::runtime_error("unknown edit option");
+                }
+            }
+            auto r=ghx::edit_archive(argv[2],argv[3],argv[4],options);
+            std::cout << "{\"actual_notes\":" << r.actual_notes << ",\"source_notes\":" << r.source_notes
+                      << ",\"copied_blocks\":" << r.copied_blocks
+                      << ",\"rewritten_source_blocks\":" << r.rewritten_source_blocks
+                      << ",\"new_blocks\":" << r.new_blocks << ",\"record_sha256\":\"";
+            constexpr char hex[]="0123456789abcdef";
+            for(auto b:r.record_sha256)std::cout << hex[b>>4] << hex[b&15];
+            std::cout << "\",\"valid\":true}\n";return 0;
+        }
         if(command=="embed-hierarchy" || command=="extract-hierarchy" || command=="verify-embedded"){
             bool verify=command=="verify-embedded";
             if(!verify && argc<4)throw std::runtime_error("missing output file");

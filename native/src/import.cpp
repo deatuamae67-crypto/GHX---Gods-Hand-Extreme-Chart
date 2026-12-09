@@ -212,6 +212,42 @@ std::array<unsigned char,32> source_digest(const std::filesystem::path& path) {
     return result;
 }
 }
+EditResult edit_archive(const std::filesystem::path& source,const std::filesystem::path& destination,
+                        const std::filesystem::path& plan_path,WriterOptions options){
+    check(!std::filesystem::exists(destination),"destination already exists");
+    const auto fingerprint=source_digest(source);
+    std::ifstream plan_file(plan_path,std::ios::binary);check(bool(plan_file),"cannot open edit plan");
+    S plan_data(max_block+1,'\0');plan_file.read(plan_data.data(),static_cast<std::streamsize>(plan_data.size()));
+    check(!plan_file.bad() && plan_file.eof() && plan_file.gcount()<=static_cast<std::streamsize>(max_block),"edit plan exceeds 8 MiB or read failed");
+    plan_data.resize(static_cast<std::size_t>(plan_file.gcount()));auto plan=parse_edit_plan(plan_data);
+    Temp temp(destination);auto candidate=temp.dir/"edited.ghx";EditResult result;
+    {
+        Reader old(source);
+        {
+            std::ofstream out(candidate,std::ios::binary);check(bool(out),"cannot create edited archive");
+            result=write_edited_archive(old,out,plan,options);
+            out.close();check(bool(out),"cannot close edited archive");
+        }
+        Reader edited(candidate);RecordDigest actual;
+        check(edited.revision()==old.revision() && edited.indexed()==old.indexed() &&
+              edited.directory_page_rows()==old.directory_page_rows() &&
+              edited.section_page_rows()==old.section_page_rows() && edited.sections()==old.sections() &&
+              edited.chart_json()==old.chart_json(),"edited layout or metadata mismatch");
+        if(old.revision()==5 || old.revision()==7)check(old.model_bank()==edited.model_bank(),"edited model bank mismatch");
+        check(edited.visit_all([&](const NoteRecord& n){actual.add(n.section,n.json);},options.max_notes)==result.actual_notes &&
+              actual.finish()==result.record_sha256,"edited ordered record digest mismatch");
+        if(edited.revision()==2){
+            StreamingOptions o;o.max_notes=options.max_notes;TemporalReader verified(candidate,o);
+            check(verified.fully_verified() && verified.notes()==result.actual_notes,"edited index verification failed");
+        }
+        for(U i=0;i<old.section_pages();++i){
+            auto a=old.stored_section_page(i),b=edited.stored_section_page(i);
+            check(a.bytes==b.bytes && a.raw_size==b.raw_size,"edited section page changed");
+        }
+    }
+    check(source_digest(source)==fingerprint,"source changed during editing");
+    std::filesystem::create_hard_link(candidate,destination);return result;
+}
 TrainingResult pack_trained_json(const std::filesystem::path& source,const std::filesystem::path& destination,
                                  WriterOptions options,bool force){
     check(!std::filesystem::exists(destination),"destination already exists");

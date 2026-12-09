@@ -21,6 +21,10 @@ struct WriterOptions {
 // Writes to a fresh binary stream. Caller owns publication/rollback and must
 // discard output on failure. finish() takes a Psych JSON skeleton (empty
 // sectionNotes arrays); append() takes one explicit JSON array per note.
+struct EditResult {
+    std::uint64_t source_notes=0,actual_notes=0,copied_blocks=0,rewritten_source_blocks=0,new_blocks=0;
+    std::array<unsigned char,32> record_sha256{};
+};
 class Writer {
 public:
     explicit Writer(std::ostream&, WriterOptions={});
@@ -32,12 +36,17 @@ public:
     void append_section(std::uint32_t section,std::string_view skeleton);
     std::uint64_t finish(std::string_view skeleton);
 private:
+    friend EditResult write_edited_archive(Reader&,std::ostream&,const std::vector<EditOperation>&,WriterOptions);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
 // Convert a Psych JSON source incrementally to a new GHX path. Destination
 // must not exist. Validates the completed temporary file before publication.
 std::uint64_t pack_json(const std::filesystem::path&, const std::filesystem::path&, WriterOptions={});
+// Source metadata, revision and model bank are preserved; only affected blocks are recompressed.
+EditResult write_edited_archive(Reader&,std::ostream&,const std::vector<EditOperation>&,WriterOptions);
+EditResult edit_archive(const std::filesystem::path&,const std::filesystem::path&,
+                        const std::filesystem::path& plan,WriterOptions={});
 struct TrainingResult {
     std::uint64_t notes;
     std::uintmax_t source_bytes,candidate_bytes,bytes;

@@ -9,6 +9,7 @@
 #include <deque>
 #include <future>
 #include <limits>
+#include <map>
 #include <stdexcept>
 #include <utility>
 namespace ghx {
@@ -497,4 +498,104 @@ U Writer::finish(V skeleton) {
         p.finished=true;return p.total;
     } catch(...) {p.failed=true;throw;}
 }
+EditResult write_edited_archive(Reader& reader,std::ostream& out,const std::vector<EditOperation>& plan,WriterOptions options){
+    check(plan.size()<=100000,"too many edit operations");
+    const auto source=reader.declared_notes(),limit=options.max_notes;
+    check(source<=limit,"source exceeds note budget");
+    using Kind=EditOperation::Kind;
+    struct At { std::vector<const EditOperation*> inserts;const EditOperation* change=nullptr; };
+    std::map<U,At> operations;
+    U added=0,removed=0;std::size_t charged=0;
+    for(const auto& op:plan){
+        check(op.index<=source && (op.kind==Kind::insert || op.index<source),"edit ordinal out of range");
+        check(op.kind==Kind::insert || op.kind==Kind::replace || op.kind==Kind::erase,"invalid edit kind");
+        if(op.kind!=Kind::erase){
+            check(op.section<reader.sections() && reader.section_has_notes(op.section),"invalid edit section");
+            check(!op.note.empty() && op.note.size()<=max_note && op.note.size()+8<=max_block-charged,"edit payload limit");
+            charged+=op.note.size()+8;validate_note_json(op.note);
+        }
+        auto& at=operations[op.index];
+        if(op.kind==Kind::insert){at.inserts.push_back(&op);++added;}
+        else{check(!at.change,"multiple destructive edits at one ordinal");at.change=&op;if(op.kind==Kind::erase)++removed;}
+    }
+    check(removed<=source && added<=limit-(source-removed),"edited note budget exceeded");
+    const U expected=source-removed+added;
+    options.indexed=reader.indexed();options.page_rows=reader.directory_page_rows();
+    options.section_rows=reader.section_page_rows();options.compact_blocks=reader.revision()>=4;
+    options.models.reset();options.workers=1;options.adaptive_blocks=false;
+    if(reader.revision()==5 || reader.revision()==7)options.models=std::make_shared<const ModelBank>(reader.model_bank());
+    reader.validate_sections();
+    Writer writer(out,options);auto& w=*writer.impl_;
+    EditResult result;result.source_notes=source;
+    std::unique_ptr<EVP_MD_CTX,decltype(&EVP_MD_CTX_free)> digest(EVP_MD_CTX_new(),EVP_MD_CTX_free);
+    check(digest && EVP_DigestInit_ex(digest.get(),EVP_sha256(),nullptr)==1,"edit digest init failed");
+    auto accept=[&](std::uint32_t section,V note){
+        check((!w.total || section>=w.previous) && w.total<expected,"edited order or count mismatch");
+        S header;le(header,section);le(header,note.size());
+        check(EVP_DigestUpdate(digest.get(),header.data(),header.size())==1 &&
+              EVP_DigestUpdate(digest.get(),note.data(),note.size())==1,"edit digest update failed");
+        ++w.total;w.previous=section;
+    };
+    S pending;U pending_rows=0;
+    auto flush=[&](){
+        if(!pending_rows)return;
+        w.publish(encode(std::move(pending),pending_rows,options));pending.clear();pending_rows=0;++result.new_blocks;
+    };
+    auto append=[&](std::uint32_t section,V note){
+        accept(section,note);
+        if(!pending.empty() && pending.size()+8+note.size()>options.block_size)flush();
+        check(pending.size()+8+note.size()<=max_block,"edited block exceeds limit");
+        le(pending,section);le(pending,note.size());pending.append(note);++pending_rows;
+    };
+    auto insert=[&](const At& at){for(auto op:at.inserts)append(op->section,op->note);};
+    U ordinal=0;std::uint32_t previous=0;
+    for(std::size_t id=0;id<reader.blocks();++id){
+        const auto first=ordinal;S raw;
+        auto count=reader.visit_block(id,[&](const NoteRecord& n){
+            check(ordinal<source && (!ordinal || n.section>=previous),"invalid source count or order");
+            ++ordinal;previous=n.section;le(raw,n.section);le(raw,n.json.size());raw.append(n.json);
+        },source-ordinal);
+        check(count==ordinal-first,"source block count mismatch");
+        std::array<S,3> bounds{};
+        if(reader.indexed()){
+            bounds=reader.block_bounds(id);
+            if(reader.revision()==2)compare_temporal_bounds(bounds,temporal_bounds(raw));
+        }
+        auto it=operations.lower_bound(first);
+        bool touched=it!=operations.end() && it->first<ordinal;
+        auto integer=[&](std::size_t at){U value=0;check(at<=raw.size() && raw.size()-at>=4,"invalid raw record");
+            for(unsigned j=0;j<4;++j)value|=U(static_cast<unsigned char>(raw[at+j]))<<(8*j);return value;};
+        std::size_t pos=0;
+        for(U j=first;j<ordinal;++j){
+            auto section=static_cast<std::uint32_t>(integer(pos));auto n=integer(pos+4);pos+=8;
+            check(n<=raw.size()-pos,"invalid raw extent");V note=V(raw).substr(pos,static_cast<std::size_t>(n));pos+=static_cast<std::size_t>(n);
+            if(!touched){accept(section,note);continue;}
+            auto edit=operations.find(j);
+            if(edit==operations.end()){append(section,note);continue;}
+            insert(edit->second);
+            auto change=edit->second.change;
+            if(!change)append(section,note);
+            else if(change->kind==Kind::replace)append(change->section,change->note);
+            operations.erase(edit);
+        }
+        check(pos==raw.size(),"raw block extent mismatch");
+        if(touched){flush();++result.rewritten_source_blocks;}
+        else{w.publish(Result{reader.physical_block_bytes(id),std::move(bounds)});++result.copied_blocks;}
+    }
+    check(ordinal==source,"source total mismatch");
+    if(auto it=operations.find(source);it!=operations.end()){check(!it->second.change,"invalid final edit");insert(it->second);operations.erase(it);}
+    flush();check(operations.empty() && w.total==expected,"unconsumed edits or count mismatch");
+    if(w.section_spool){
+        U left=reader.sections();
+        for(U i=0;i<reader.section_pages();++i){
+            auto page=reader.stored_section_page(i);auto n=std::min<U>(left,reader.section_page_rows());
+            w.section_spool->append_stored(page.bytes,page.raw_size,n);left-=n;
+        }
+        check(!left,"section page count mismatch");
+    }
+    result.actual_notes=writer.finish(reader.chart_json());unsigned len=0;
+    check(EVP_DigestFinal_ex(digest.get(),result.record_sha256.data(),&len)==1 && len==32,"edit digest final failed");
+    return result;
+}
+
 }
