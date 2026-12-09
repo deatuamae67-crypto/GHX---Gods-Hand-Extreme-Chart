@@ -112,7 +112,68 @@ def inverse_columns(data, expected):
     return bytes(result)
 
 
+def inverse_rans(data, n):
+    require(0 < n <= 8 * 1024**2 and len(data) >= 9, "bad rANS size")
+    alphabet = int.from_bytes(data[:2], "little")
+    require(1 <= alphabet <= 256 and len(data) >= 6+3*alphabet, "bad rANS table")
+    symbols, freq, starts = [], {}, {}
+    previous = -1
+    for i in range(alphabet):
+        p = 2+3*i
+        sym = data[p]
+        f = int.from_bytes(data[p+1:p+3], "little")
+        require(sym > previous and 0 < f <= 4096 and len(symbols)+f <= 4096,
+                "bad rANS frequency")
+        previous = sym
+        starts[sym], freq[sym] = len(symbols), f
+        symbols += [sym]*f
+    require(len(symbols) == 4096, "bad rANS table sum")
+    pos = 2+3*alphabet
+    state = int.from_bytes(data[pos:pos+4], "little")
+    pos += 4
+    require(2**23 <= state < 2**31, "bad rANS state")
+    out = bytearray(n)
+    for i in range(n):
+        q, r = divmod(state, 4096)
+        sym = symbols[r]
+        out[i] = sym
+        state = q*freq[sym]+r-starts[sym]
+        while state < 2**23:
+            require(pos < len(data), "truncated rANS")
+            state = state*256+data[pos]
+            pos += 1
+    require(state == 2**23 and pos == len(data), "bad rANS terminal state")
+    return bytes(out)
+
+
+def inverse_zstd(data, n):
+    try:
+        import zstandard as zstd
+    except ImportError as exc:
+        raise ValueError("Zstandard codec requires pip install -r requirements-codecs.txt") from exc
+    try:
+        require(data[:4] == b"\x28\xb5\x2f\xfd", "invalid Zstandard frame magic")
+        params = zstd.get_frame_parameters(data)
+        require(params.content_size == n and params.window_size <= 8*1024**2
+                and params.dict_id == 0, "invalid Zstandard frame parameters")
+        result = zstd.ZstdDecompressor().decompress(data, max_output_size=n,
+                                                    allow_extra_data=False)
+    except zstd.ZstdError as exc:
+        raise ValueError("invalid Zstandard stream") from exc
+    require(len(result) == n, "wrong Zstandard output size")
+    return result
+
+
 def decode(codec, data, n):
+    if codec in (8, 10):
+        require(len(data) > 4, "truncated filtered payload")
+        filtered_size = int.from_bytes(data[:4], "little")
+        require(24 <= filtered_size <= 8*1024**2, "bad filtered size")
+        return inverse_columns(decode(codec - 1, data[4:], filtered_size), n)
+    if codec == 7:
+        return inverse_zstd(data, n)
+    if codec == 9:
+        return inverse_rans(data, n)
     if codec in (4, 5, 6):
         require(len(data) > 4, "truncated filtered payload")
         filtered_size = struct.unpack_from("<I", data)[0]
