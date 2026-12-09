@@ -13,7 +13,7 @@ template<class F> void reject(F f) {
 }
 int main(int argc,char** argv) {
     try {
-        check(argc==2 || argc==3,"expected fixture and optional indexed fixture");
+        check(argc>=2 && argc<=4,"expected fixture and optional indexed/paged fixtures");
         ghx::StreamingOptions options;
         options.cache_bytes=8192; options.index_bytes=8192; options.workers=2;
         ghx::TemporalReader reader(argv[1],options);
@@ -55,7 +55,7 @@ int main(int argc,char** argv) {
         reject([&]{ghx::TemporalReader limited(argv[1],options);});
         options.max_notes=12; options.workers=5;
         reject([&]{ghx::TemporalReader invalid(argv[1],options);});
-        if(argc==3) {
+        if(argc>=3) {
             ghx::StreamingOptions indexed;
             indexed.trust_embedded_index=true;
             ghx::TemporalReader fast(argv[2],indexed);
@@ -64,6 +64,27 @@ int main(int argc,char** argv) {
             check(fast.query("1.234567890123456789","1.234567890123456790")==2,"trusted exact query mismatch");
             ghx::TemporalReader fallback(argv[1],indexed);
             check(fallback.fully_verified(),"legacy archive must fall back to verified scan");
+        }
+        if(argc==4) {
+            ghx::StreamingOptions bounded;
+            bounded.index_bytes=1;
+            ghx::TemporalReader paged(argv[3],bounded);
+            check(paged.fully_verified() && paged.blocks()==4 && paged.notes()==12 &&
+                  paged.stats().page_summaries==0,"paged budget fallback failed");
+            paged.prefetch("-100","1000",2);
+            check(paged.stats().decoded_blocks==2,"paged prefetch failed");
+            check(paged.query("1.234567890123456789","1.234567890123456790")==2,"paged precise query failed");
+            check(paged.query("-100","1000")==12,"paged full query failed");
+            bounded.index_bytes=8192;
+            ghx::TemporalReader summarized(argv[3],bounded);
+            check(summarized.stats().page_summaries==2,"page summaries missing");
+            check(summarized.query("1000","2000")==0 && summarized.stats().decoded_blocks==0,
+                  "summary failed to prune empty query");
+            check(summarized.query("-100","1000")==12,"summarized query failed");
+            bounded.trust_embedded_index=true;
+            ghx::TemporalReader trusted(argv[3],bounded);
+            check(!trusted.fully_verified() && trusted.stats().page_summaries==0 &&
+                  trusted.query("-100","1000")==12,"paged trusted query failed");
         }
         std::cout<<"temporal index, exact decimals, cache and parallel prefetch OK\n";
         return 0;

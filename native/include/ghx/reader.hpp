@@ -32,6 +32,7 @@ public:
     // Returns a copy, independent of the page cache lifetime.
     std::array<std::string,3> block_bounds(std::size_t index);
     std::size_t directory_pages() const noexcept { return page_count_; }
+    std::size_t directory_page_rows() const noexcept { return page_rows_; }
     const std::string& manifest_json() const noexcept { return manifest_; }
     // Visit one block, checking its hash, framing and records. Does not
     // establish integrity of other blocks or the declared global count.

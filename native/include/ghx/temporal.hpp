@@ -18,6 +18,7 @@ enum class QueryMode { starts, overlaps };
 struct StreamingStats {
     std::uint64_t hits=0, misses=0, decoded_blocks=0, evictions=0;
     std::size_t cached_bytes=0, cached_blocks=0;
+    std::size_t page_summaries=0; // zero if no summary or budget fallback
 };
 class TemporalReader {
 public:

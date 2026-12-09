@@ -10,6 +10,7 @@ import zlib
 
 from native_conformance import archive
 import ghx
+import ghx_paged
 import validate_ghx
 import json
 
@@ -51,7 +52,9 @@ def main():
         write(path,groups)
         indexed_fixture=Path(tmp)/"indexed-api.ghx"
         ghx.add_index(path,indexed_fixture)
-        subprocess.run([str(args.api_test.resolve()),str(path),str(indexed_fixture)],check=True,timeout=60)
+        paged_fixture=Path(tmp)/"paged-api.ghx"
+        ghx_paged.convert(indexed_fixture,paged_fixture,page_rows=2)
+        subprocess.run([str(args.api_test.resolve()),str(path),str(indexed_fixture),str(paged_fixture)],check=True,timeout=60)
         rows=[row for group in groups for row in group]
         bounds=[("-100","1000"),("0","0.1"),("-0.00","0e100"),
                 ("1.234567890123456789","1.234567890123456790"),
