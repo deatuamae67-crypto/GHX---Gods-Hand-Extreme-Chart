@@ -406,10 +406,48 @@ def decode(codec, data, n):
     return result
 
 
+def temporal_number(text):
+    import re
+    require(type(text) is str and len(text)<=1024**2 and
+            re.fullmatch(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?",text),
+            "invalid temporal number")
+    exponent=re.split("[eE]",text)
+    require(len(exponent)==1 or abs(int(exponent[1]))<=10**9,"temporal exponent exceeds limit")
+    return Decimal(text)
+
+
+def temporal_end(note):
+    from decimal import localcontext, MAX_EMAX, MIN_EMIN
+    a,b=(temporal_number(str(note[i])) for i in (0,2))
+    if b<=0:
+        return a
+    if a==0:
+        return b
+
+    def lowest_nonzero(x):
+        _, digits, exp=x.as_tuple()
+        for d in reversed(digits):
+            if d:
+                return exp
+            exp+=1
+        return exp
+
+    width=max(a.adjusted(),b.adjusted())-min(lowest_nonzero(a),lowest_nonzero(b))+1
+    require(width<=4096,"sustain endpoint exceeds exact arithmetic span")
+    with localcontext() as ctx:
+        # Strip insignificant trailing zeroes without rounding.
+        ctx.prec=max(width+1,len(a.as_tuple().digits),len(b.as_tuple().digits))
+        ctx.Emax,ctx.Emin=MAX_EMAX,MIN_EMIN
+        a,b=a.normalize(),b.normalize()
+        ctx.prec=width+1
+        return a+b
+
+
 def validate(path, max_notes=10_000_000):
     require(type(max_notes) is int and max_notes >= 0, "invalid note budget")
     with open(path, "rb") as f:
-        require(read_exact(f, 8) == b"GHX1\x01\x00\x00\x00", "unsupported header")
+        magic, revision = struct.unpack("<4sI", read_exact(f, 8))
+        require(magic == b"GHX1" and revision in (1,2), "unsupported header")
         size = f.seek(0, os.SEEK_END)
         require(size >= 60, "truncated archive")
         f.seek(size - 52)
@@ -420,7 +458,8 @@ def validate(path, max_notes=10_000_000):
         metadata = read_exact(f, length)
         require(hashlib.sha256(metadata).digest() == checksum, "manifest hash mismatch")
         manifest = load_json(metadata)
-        require(isinstance(manifest, dict) and set(manifest) == {"chart", "notes", "blocks"},
+        keys={"chart","notes","blocks"} | ({"temporal"} if revision==2 else set())
+        require(isinstance(manifest, dict) and set(manifest) == keys,
                 "bad manifest")
         chart = manifest["chart"]
         require(isinstance(chart, dict) and isinstance(chart.get("song"), dict),
@@ -432,8 +471,18 @@ def validate(path, max_notes=10_000_000):
         expected, index = manifest["notes"], manifest["blocks"]
         require(type(expected) is int and 0 <= expected <= max_notes, "note budget exceeded")
         require(isinstance(index, list), "bad index")
+        temporal=None
+        if revision==2:
+            entries=manifest["temporal"]
+            require(isinstance(entries,list) and len(entries)==len(index),"invalid temporal index length")
+            temporal=[]
+            for entry in entries:
+                require(isinstance(entry,list) and len(entry)==3,"invalid temporal entry")
+                values=tuple(map(temporal_number,entry))
+                require(values[0]<=values[1]<=values[2],"invalid temporal bounds")
+                temporal.append(values)
         physical, previous, total = 8, -1, 0
-        for position in index:
+        for block_id, position in enumerate(index):
             require(type(position) is int and position == physical and physical + 52 <= offset,
                     "invalid block offset")
             f.seek(physical)
@@ -446,6 +495,7 @@ def validate(path, max_notes=10_000_000):
             payload = decode(header[4], read_exact(f, packed_size), raw_size)
             require(hashlib.sha256(payload).digest() == header[20:52], "block hash mismatch")
             cursor, found = 0, 0
+            low=high=latest=None
             # Count physical decoded records to the end of the block, not by
             # iterating the declared block count.
             while cursor < len(payload):
@@ -459,12 +509,20 @@ def validate(path, max_notes=10_000_000):
                 require(isinstance(note, list) and len(note) >= 3
                         and type(note[0]) in (int, Decimal) and type(note[1]) is int
                         and type(note[2]) in (int, Decimal), "invalid note array")
+                if temporal is not None:
+                    t=temporal_number(str(note[0]))
+                    end=temporal_end(note)
+                    low=t if low is None else min(low,t)
+                    high=t if high is None else max(high,t)
+                    latest=end if latest is None else max(latest,end)
                 cursor += n
                 previous = section
                 found += 1
                 total += 1
                 require(total <= max_notes and total <= expected, "note budget/count exceeded")
             require(found == count, "declared block count differs from actual records")
+            require(temporal is None or temporal[block_id]==(low,high,latest),
+                    "temporal index differs from actual records")
             physical += 52 + packed_size
         require(physical == offset and total == expected, "final layout or count mismatch")
         return {"actual_notes": total, "blocks": len(index), "valid": True}
