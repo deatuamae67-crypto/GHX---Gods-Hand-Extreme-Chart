@@ -333,3 +333,7 @@ v0.50 shared-model research passed, with hypothetical focused-baseline improveme
 ## v0.52 — exact-window production encoder cache
 
 v0.51 promotion gate and reference tests passed; all ten comparisons retained native Absolute. Tags 31–34 remain research-only. Python flat/paged and native writers now reuse exact consecutive input-window compression results, while writing every physical block in full. Independent output equivalence and worker-order tests added. See [WINDOW_CACHE.md](WINDOW_CACHE.md). CI pending; no wire-format change.
+
+## v0.53 — decoded-window reuse
+
+v0.52 reference and 16 other workflows passed; native cache conformance failed on a missing flat-validator digest field, not a demonstrated archive mismatch. Added ordered SHA-256 to flat validation, exact compressed-byte cache in both readers and independent validators, and repeated-block corruption regression. Every physical hash and individual record is still checked. Native/Python reruns pending. No new revision or codec.

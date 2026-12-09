@@ -787,9 +787,13 @@ class Reader:
 
     def block_records(self, i):
         codec,count,size,checksum,payload=self.block_payload(i)
-        raw=self.decode_payload(codec,payload,size)
+        # Exact byte key; every physical block hash and record is checked.
+        key=(codec,size,payload)
+        cached=getattr(self,"_decoded_window",None)
+        raw=cached[1] if cached is not None and cached[0]==key else self.decode_payload(codec,payload,size)
         if digest(raw) != checksum:
             fail("block hash mismatch")
+        self._decoded_window=(key,raw)
         pos = 0
         bounds = ghx_index.Bounds() if self.temporal is not None else None
         for _ in range(count):

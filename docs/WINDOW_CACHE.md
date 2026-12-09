@@ -28,3 +28,7 @@ Tests compare complete cached and uncached archives, independent record
 digests, index modes, adaptive/fixed windows and native workers 1/4.
 Timings include parsing, validation and publication, not just compression.
 No trillion-note timing extrapolation is certified.
+
+## v0.53 decoded window reuse
+
+Readers and independent validators retain one decoded block, keyed by exact codec, raw extent and compressed bytes; model banks are fixed per archive. Every block still reads and compares its own SHA-256, walks each record, checks applicable section/index constraints and counts, and contributes all bytes to the global digest. The native reader keeps a local owning reference to protect callback lifetime. Independent validators support reuse_decoded_blocks=False. Flat validation now returns the same ordered record SHA-256 field as paged validation. v0.52 reference and 16 other workflows passed, but the native conformance cache test failed on both platforms because the flat validator did not supply record_sha256. This change addresses that missing field; rerun pending.

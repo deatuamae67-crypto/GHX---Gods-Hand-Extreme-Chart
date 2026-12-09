@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <functional>
 #include <fstream>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -94,6 +95,10 @@ private:
     void load_group(std::size_t group);
     bool paged_indexed_=false,trusted_directory_=false;
     ModelBank models_{};
+    unsigned decoded_codec_=0;
+    std::size_t decoded_size_=0;
+    std::string decoded_packed_;
+    std::shared_ptr<const std::string> decoded_window_;
     std::uint64_t section_count_=0,section_pages_=0,section_start_=0,section_directory_=0;
     std::size_t section_rows_=0;
     std::uint64_t cached_section_page_=static_cast<std::uint64_t>(-1);

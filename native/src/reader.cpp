@@ -654,9 +654,17 @@ U Reader::visit_block(std::size_t index,const NoteVisitor& visitor,U budget) {
           count>0 && count<=raw/8 && count<=budget,"invalid block sizes or budget");
     auto packed=read(file_,static_cast<std::size_t>(stored));
     check(codec!=27 || revision_==5 || revision_==7,"trained codec requires revision 5 or 7");
-    auto bytes=codec==27?decode_trained(packed,static_cast<std::size_t>(raw),models_):decode_block(codec,packed,static_cast<std::size_t>(raw));
-    hash(bytes,checksum);
-    V data(bytes); std::size_t pos=0; U found=0,previous=0;
+    // Cache only identical compressed bytes with the same codec and extent.
+    // Keep a local owning reference so a reentrant visitor cannot invalidate data.
+    auto bytes=decoded_window_;
+    if(!bytes || codec!=decoded_codec_ || raw!=decoded_size_ || packed!=decoded_packed_){
+        auto expanded=codec==27?decode_trained(packed,static_cast<std::size_t>(raw),models_):decode_block(codec,packed,static_cast<std::size_t>(raw));
+        bytes=std::make_shared<const std::string>(std::move(expanded));
+    }
+    hash(*bytes,checksum);
+    decoded_codec_=codec;decoded_size_=static_cast<std::size_t>(raw);
+    decoded_packed_=std::move(packed);decoded_window_=bytes;
+    V data(*bytes); std::size_t pos=0; U found=0,previous=0;
     while(pos<data.size()) {
         check(data.size()-pos>=8,"truncated note record");
         U section=le(data,pos,4), n=le(data,pos+4,4); pos+=8;
@@ -670,7 +678,7 @@ U Reader::visit_block(std::size_t index,const NoteVisitor& visitor,U budget) {
         previous=section;
     }
     check(found==count,"actual block count differs from declaration");
-    if(revision_>=3 && indexed())compare_temporal_bounds(block_bounds(index),temporal_bounds(bytes));
+    if(revision_>=3 && indexed())compare_temporal_bounds(block_bounds(index),temporal_bounds(*bytes));
     return found;
 }
 U Reader::visit_all(const NoteVisitor& visitor,U budget) {

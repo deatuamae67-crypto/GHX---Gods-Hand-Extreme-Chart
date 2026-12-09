@@ -174,7 +174,7 @@ class GroupEntries:
         return self.rows[j]
 
 
-def validate(path,max_notes=10_000_000,*,logical_size=None):
+def validate(path,max_notes=10_000_000,*,logical_size=None,reuse_decoded_blocks=True):
     require(type(max_notes) is int and 0<=max_notes<2**64,"invalid note budget")
     with open(path,"rb") as f:
         magic,revision=struct.unpack("<4sI",read_exact(f,8))
@@ -235,6 +235,7 @@ def validate(path,max_notes=10_000_000,*,logical_size=None):
             require(not sections,"section-paged root notes must be empty")
             sections=SectionPages(f,root,start,directory_end)
         physical=8;previous_section=-1;total=0;record_digest=hashlib.sha256()
+        cached_key=None;cached_raw=None
         for i in range(pages):
             pos,first,stored_len,raw_len,checksum=page_entry(i)
             require(first==physical,"page first block mismatch")
@@ -282,11 +283,12 @@ def validate(path,max_notes=10_000_000,*,logical_size=None):
                     codec=header[4];checksum=header[20:52]
                 require(0<raw_size<=8*1024**2 and 0<packed_size<=8*1024**2 and 0<declared<=raw_size//8 and f.tell()+packed_size==limit,"bad block size")
                 payload=read_exact(f,packed_size)
-                if codec==27:
-                    require(revision in (5,7),"trained codec outside revision 5/7")
-                    raw=trained(payload,raw_size,models)
-                else:raw=decode(codec,payload,raw_size)
+                if codec==27:require(revision in (5,7),"trained codec outside revision 5/7")
+                key=(codec,raw_size,payload)
+                if reuse_decoded_blocks and key==cached_key:raw=cached_raw
+                else:raw=trained(payload,raw_size,models) if codec==27 else decode(codec,payload,raw_size)
                 require(hashlib.sha256(raw).digest()==checksum,"block hash mismatch")
+                if reuse_decoded_blocks:cached_key,cached_raw=key,raw
                 record_digest.update(raw)
                 cursor=found=0;low=high=latest=None
                 while cursor<len(raw):

@@ -26,6 +26,8 @@ on:
       - 'tests/native_predictor_conformance.py'
       - 'tests/native_grouped_conformance.py'
       - 'tests/native_window_cache.py'
+      - 'tests/native_decoded_cache.py'
+      - 'tests/test_decoded_cache.py'
       - 'tests/test_window_cache.py'
       - 'tests/test_grouped.py'
       - 'tests/test_predictor_codec.py'
@@ -77,6 +79,7 @@ jobs:
       - run: PYTHONPATH=. python tests/native_predictor_conformance.py build/native/ghx-native build/native/ghx-encoder-test
       - run: PYTHONPATH=. python tests/native_grouped_conformance.py build/native/ghx-native
       - run: PYTHONPATH=. python tests/native_window_cache.py build/native/ghx-native
+      - run: PYTHONPATH=. python tests/native_decoded_cache.py build/native/ghx-native
       - name: Adaptive segmentation benchmark
         run: python segment_benchmark.py --notes 20000 --native build/native/ghx-native
       - name: Mixed numeric segmentation benchmark
@@ -157,3 +160,4 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/native_grouped_conformance.py build/native/ghx-native.exe
           python tests/native_window_cache.py build/native/ghx-native.exe
+          python tests/native_decoded_cache.py build/native/ghx-native.exe

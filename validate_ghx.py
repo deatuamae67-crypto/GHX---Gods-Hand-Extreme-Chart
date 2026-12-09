@@ -942,7 +942,7 @@ def temporal_end(note):
         return a+b
 
 
-def validate(path, max_notes=10_000_000):
+def validate(path, max_notes=10_000_000, *, reuse_decoded_blocks=True):
     require(type(max_notes) is int and 0 <= max_notes < 2**64, "invalid note budget")
     with open(path, "rb") as f:
         magic, revision = struct.unpack("<4sI", read_exact(f, 8))
@@ -989,6 +989,7 @@ def validate(path, max_notes=10_000_000):
                 require(values[0]<=values[1]<=values[2],"invalid temporal bounds")
                 temporal.append(values)
         physical, previous, total = 8, -1, 0
+        record_digest=hashlib.sha256();cached_key=None;cached_raw=None
         for block_id, position in enumerate(index):
             require(type(position) is int and position == physical and physical + 52 <= offset,
                     "invalid block offset")
@@ -999,8 +1000,14 @@ def validate(path, max_notes=10_000_000):
             require(0 < raw_size <= 8 * 1024**2 and 0 < packed_size <= 8 * 1024**2
                     and 0 < count <= raw_size // 8
                     and physical + 52 + packed_size <= offset, "bad block sizes")
-            payload = decode(header[4], read_exact(f, packed_size), raw_size)
+            stored=read_exact(f, packed_size)
+            key=(header[4],raw_size,stored)
+            if reuse_decoded_blocks and key==cached_key:payload=cached_raw
+            else:
+                payload=decode(header[4],stored,raw_size)
             require(hashlib.sha256(payload).digest() == header[20:52], "block hash mismatch")
+            if reuse_decoded_blocks:cached_key,cached_raw=key,payload
+            record_digest.update(payload)
             cursor, found = 0, 0
             low=high=latest=None
             # Count physical decoded records to the end of the block, not by
@@ -1032,7 +1039,7 @@ def validate(path, max_notes=10_000_000):
                     "temporal index differs from actual records")
             physical += 52 + packed_size
         require(physical == offset and total == expected, "final layout or count mismatch")
-        return {"actual_notes": total, "blocks": len(index), "valid": True}
+        return {"actual_notes": total, "blocks": len(index), "record_sha256":record_digest.hexdigest(), "valid": True}
 
 
 if __name__ == "__main__":
