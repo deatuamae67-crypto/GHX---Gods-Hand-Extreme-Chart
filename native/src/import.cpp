@@ -1,7 +1,10 @@
 #include "ghx/writer.hpp"
 #include "ghx/temporal.hpp"
 #include <rapidjson/document.h>
+#include <algorithm>
 #include <chrono>
+#include <openssl/evp.h>
+#include <array>
 #include <fstream>
 #include <functional>
 #include <random>
@@ -149,4 +152,51 @@ U pack_json(const std::filesystem::path& source,const std::filesystem::path& des
     std::filesystem::create_hard_link(candidate,destination);
     return total;
 }
+
+namespace {
+std::array<unsigned char,32> source_digest(const std::filesystem::path& path) {
+    std::ifstream in(path,std::ios::binary);
+    check(bool(in),"cannot open source for fingerprint");
+    std::unique_ptr<EVP_MD_CTX,decltype(&EVP_MD_CTX_free)> ctx(EVP_MD_CTX_new(),EVP_MD_CTX_free);
+    check(bool(ctx) && EVP_DigestInit_ex(ctx.get(),EVP_sha256(),nullptr)==1,"SHA-256 init failed");
+    std::array<char,65536> bytes{};
+    while(in) {
+        in.read(bytes.data(),static_cast<std::streamsize>(bytes.size()));
+        auto n=in.gcount();
+        if(n) check(EVP_DigestUpdate(ctx.get(),bytes.data(),static_cast<std::size_t>(n))==1,"SHA-256 update failed");
+    }
+    check(in.eof() && !in.bad(),"source fingerprint read failed");
+    std::array<unsigned char,32> result{};
+    unsigned size=0;
+    check(EVP_DigestFinal_ex(ctx.get(),result.data(),&size)==1 && size==result.size(),"SHA-256 final failed");
+    return result;
+}
+}
+OptimizationResult optimize_json(const std::filesystem::path& source,const std::filesystem::path& destination,
+                                 WriterOptions options,std::vector<std::size_t> sizes) {
+    check(!std::filesystem::exists(destination),"destination already exists");
+    check(!sizes.empty() && sizes.size()<=16,"supply 1..16 block targets");
+    std::sort(sizes.begin(),sizes.end());
+    sizes.erase(std::unique(sizes.begin(),sizes.end()),sizes.end());
+    for(auto n:sizes) check(n>0 && n<=max_block,"invalid block target");
+    const auto fingerprint=source_digest(source);
+    Temp temp(destination);
+    auto candidate=temp.dir/"candidate.ghx",winner=temp.dir/"winner.ghx";
+    OptimizationResult best{};bool first=true;
+    for(auto n:sizes) {
+        options.block_size=n;
+        auto count=pack_json(source,candidate,options);
+        check(source_digest(source)==fingerprint,"source changed during optimization");
+        check(first || count==best.notes,"candidate note count mismatch");
+        auto bytes=std::filesystem::file_size(candidate);
+        if(first || bytes<best.bytes) {
+            if(!first) std::filesystem::remove(winner);
+            std::filesystem::rename(candidate,winner);
+            best={count,n,bytes};first=false;
+        } else std::filesystem::remove(candidate);
+    }
+    std::filesystem::create_hard_link(winner,destination);
+    return best;
+}
+
 }
