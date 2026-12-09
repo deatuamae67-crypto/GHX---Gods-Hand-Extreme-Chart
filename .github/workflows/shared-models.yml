@@ -1,0 +1,23 @@
+name: GHX shared model and cross-column research
+on:
+  push:
+    paths:
+      - 'shared_models_*.py'
+      - 'tests/test_shared_models.py'
+      - '.github/workflows/shared-models.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  research:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements-codecs.txt
+      - run: python -m unittest discover -s tests -p test_shared_models.py -v
+      - run: python shared_models_benchmark.py --notes 1500 --block-targets 65536 --context
+      - run: python shared_models_benchmark.py --notes 20000 --block-targets 8388608
