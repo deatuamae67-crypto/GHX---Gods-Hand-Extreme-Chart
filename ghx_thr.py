@@ -48,7 +48,7 @@ def float_count(x, maximum=MAX_COUNT):
 
 def decimal(x):
     require(math.isfinite(x), "nonfinite THR value")
-    return Decimal.from_float(x)
+    return Decimal('-0.0') if x == 0 and math.copysign(1,x)<0 else Decimal.from_float(x)
 
 
 def binary64(x):
@@ -140,7 +140,8 @@ class ThrReader:
                 f.seek(names+extra,1)
                 packed=ghx.exact_read(f,info.compress_size)
             params=ghx.zstd.get_frame_parameters(packed)
-            require(params.window_size<=MAX_ENTRY and params.dict_id==0,
+            require(params.window_size<=MAX_ENTRY and params.dict_id==0 and
+                    params.content_size==info.file_size,
                     "unsupported Zstandard window/dictionary")
             data=ghx.zstd.ZstdDecompressor().decompress(packed,max_output_size=info.file_size,
                                                         allow_extra_data=False)
@@ -186,6 +187,7 @@ class ThrReader:
         self.per_file=integer(p["notesPerFile"],MAX_ROWS)
         require(self.per_file>0 and self.files==(self.total+self.per_file-1)//self.per_file,
                 "THR note file count mismatch")
+        require(type(p.get("prefix","")) is str,"invalid THR prefix")
         self.prefix="notes/"+p.get("prefix","")
         require(type(p.get("prefix","")) is str and ".." not in self.prefix.split("/") and
                 "\\" not in self.prefix,"invalid THR prefix")
@@ -193,6 +195,9 @@ class ThrReader:
                 "THR extras.bin is not supported; refusing possible data loss")
         self.keys=integer(p["keyCount"],32768)
         require(self.keys>0,"invalid key count")
+        actual_files={n for n in self.entries if n.startswith(self.prefix+"notes-") and n.endswith(".bin")}
+        require(actual_files=={self.prefix+f"notes-{i:05d}.bin" for i in range(self.files)},
+                "unexpected or missing THR note tables")
         self.types=p["types"]
         require(type(self.types) is list and 1<=len(self.types)<=65536 and
                 self.types[0] is None and all(type(t) is str and t for t in self.types[1:]),
