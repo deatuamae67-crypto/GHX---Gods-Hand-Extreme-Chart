@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools==80.9.0", "wheel==0.45.1"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ghx-chart"
+version = "0.45.0"
+description = "Standalone lossless explicit-note GHX chart tools"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["zstandard==0.25.0"]
+
+[project.scripts]
+ghx-tool = "ghx_tool:main"
+ghx = "ghx:main"
+ghx-paged = "ghx_paged:main"
+ghx-grouped = "ghx_grouped:main"
+ghx-train = "train_models:main"
+ghx-hierarchy = "ghx_hierarchy:main"
+ghx-edit = "ghx_edit:main"
+ghx-thr = "ghx_thr:main"
+ghx-corpus-audit = "corpus_audit:main"
+
+[tool.setuptools]
+py-modules = ["ghx", "ghx_arithmetic", "ghx_binary", "ghx_columns", "ghx_context", "ghx_cross", "ghx_edit", "ghx_entropy", "ghx_grouped", "ghx_hierarchy", "ghx_ieee", "ghx_index", "ghx_limits", "ghx_lzma", "ghx_mixed", "ghx_paged", "ghx_predictor", "ghx_preset", "ghx_rans", "ghx_sections", "ghx_segment", "ghx_thr", "ghx_trained", "ghx_tool", "train_models", "validate_ghx", "validate_paged", "corpus_audit"]

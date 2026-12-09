@@ -525,3 +525,7 @@ See [PREDICTOR_CODEC.md](docs/PREDICTOR_CODEC.md).
 Revision 8 preserves compact base layouts 4–7 while grouping authenticated page directories. Use `ghx-native reframe-groups` or `python ghx_grouped.py`; opt in to global search with `--group-targets 16 64 256`. See [GROUPED_DIRECTORY.md](docs/GROUPED_DIRECTORY.md).
 
 Revision 8 direct native edits and Python/native training preserve group width (v0.41). Regenerate GHXI/GHXH after modifications. See [GROUPED_DIRECTORY.md](docs/GROUPED_DIRECTORY.md).
+
+## Standalone distribution snapshot (v0.45)
+
+Install the CI-built Python wheel or use the native installation bundle. `ghx-tool validate` and `ghx-tool unpack` accept ordinary revisions 1–8; `--embedded` handles GHXH. See [distribution instructions](docs/DISTRIBUTION.md). Public release remains gated on licensing and final validation.

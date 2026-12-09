@@ -53,6 +53,8 @@ void usage() {
 }
 int main(int argc,char** argv) {
     try {
+        if(argc==2 && std::string_view(argv[1])=="--version"){std::cout << "GHX " << GHX_VERSION << '\n';return 0;}
+        if(argc==2 && std::string_view(argv[1])=="--help"){usage();return 0;}
         if(argc<3) { usage(); return 2; }
         std::string_view command=argv[1];
         if(command=="reframe-groups"){

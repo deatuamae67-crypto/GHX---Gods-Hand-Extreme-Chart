@@ -297,3 +297,7 @@ The v0.42 sparse offset and 16 MiB dense test and v0.41 native Linux/Windows con
 ## v0.44 — measured security result and regression repair
 
 Security run 48379608014 at b590d7d passed: 1,073 three-way codec comparisons, 229 archive cases, 60 model-bank cases (12 valid and 48 invalid), nine expansion-boundary cases and 70,000 coverage-guided executions. No decoder divergence was reported. Earlier reference runs failed in the independent revision 8 layout enumeration test because the test supplied section_rows=0 instead of None for unpaged sections. The regression now uses None and reproduces the optimizer's actual compact reframe path. A focused Linux/Windows workflow is provided; the corrected complete suite must still pass before a release. The security evidence does not establish safety for arbitrary inputs or large dense archives.
+
+## v0.45 — standalone distribution preparation
+
+Python wheel/sdist metadata, unified all-revision streaming export/validation and CMake installation/versioning. The corrected revision 8 exact layout enumeration passed Linux/Windows (48380305359). Package smoke tests, dependency inventories and license review remain release gates. No project license is assigned by this change.
