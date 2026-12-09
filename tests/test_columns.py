@@ -76,7 +76,7 @@ class ColumnTests(unittest.TestCase):
             src = Path(tmp)/"source.json"
             src.write_text(json.dumps(chart), encoding="utf-8")
             sizes = {}
-            for profile in ("legacy-max", "max", "absolute"):
+            for profile in ("legacy-max", "max", "v02-absolute"):
                 dest = Path(tmp)/(profile+".ghx")
                 self.assertEqual(ghx.pack(src, dest, profile), 20000)
                 self.assertEqual(ghx.verify(dest, src), 20000)
@@ -90,7 +90,7 @@ class ColumnTests(unittest.TestCase):
                     else:
                         self.assertIn(codec, (4, 5, 6))
             self.assertLess(sizes["max"], sizes["legacy-max"])
-            self.assertLessEqual(sizes["absolute"], sizes["max"])
+            self.assertLessEqual(sizes["v02-absolute"], sizes["max"])
 
 
 if __name__ == "__main__":
