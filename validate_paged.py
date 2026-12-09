@@ -127,11 +127,57 @@ class SectionPages:
         return self.values[j]
 
 
+class GroupEntries:
+    """Independent streaming group table and page-entry validator."""
+    def __init__(self,f,start,end,pages,width,expected):
+        require(type(width) is int and width in (16,64,256),"invalid group width")
+        self.f=f;self.start=start;self.end=end;self.pages=pages;self.width=width
+        self.groups=(pages+width-1)//width;self.table=self.groups*48;self.cached=-1
+        require(self.table<=end-start,"invalid group table extent")
+        h=hashlib.sha256();pos=self.table
+        for i in range(self.groups):
+            f.seek(start+48*i);data=read_exact(f,48);h.update(data)
+            offset,stored,raw,_=struct.unpack("<QII32s",data)
+            require(offset==pos and 0<stored<=raw<=8*1024**2 and stored<=end-start-pos,"invalid group extent")
+            pos+=stored
+        require(pos==end-start and h.hexdigest()==expected,"invalid group table digest")
+    def entry(self,i):
+        require(0<=i<self.pages,"invalid group page index")
+        group,j=divmod(i,self.width)
+        if group!=self.cached:
+            f=self.f;f.seek(self.start+48*group)
+            pos,stored,raw,digest=struct.unpack("<QII32s",read_exact(f,48))
+            require(self.table<=pos<=self.end-self.start and 0<stored<=raw<=8*1024**2 and stored<=self.end-self.start-pos,"invalid group extent")
+            f.seek(self.start+pos);data=read_exact(f,stored)
+            require(hashlib.sha256(data).digest()==digest,"group hash mismatch")
+            it=iter(expand(data,raw))
+            def byte():
+                b=next(it,None);require(b is not None,"truncated group");return b
+            def var():
+                u=0
+                for k in range(10):
+                    b=byte();require(k<9 or b<=1,"group integer overflow")
+                    u+=(b%128)*128**k
+                    if b<128:
+                        require(k==0 or b!=0,"noncanonical group integer");return u
+                raise ValueError("unterminated group integer")
+            offset=var();first=0;result=[]
+            for _ in range(min(self.width,self.pages-group*self.width)):
+                delta=var();stored=var();raw=stored+var();first+=delta
+                require(delta>0 and first<2**64 and 0<stored<=raw<=8*1024**2 and offset+stored<2**64,"invalid group entry")
+                result.append((offset,first,stored,raw,bytes(byte() for _ in range(32))))
+                offset+=stored
+            require(next(it,None) is None,"trailing group bytes")
+            self.cached=group;self.rows=result
+        return self.rows[j]
+
+
 def validate(path,max_notes=10_000_000,*,logical_size=None):
     require(type(max_notes) is int and max_notes>=0,"invalid note budget")
     with open(path,"rb") as f:
         magic,revision=struct.unpack("<4sI",read_exact(f,8))
-        require(magic==b"GHX1" and revision in (3,4,5,6,7),"unsupported paged header")
+        require(magic==b"GHX1" and revision in (3,4,5,6,7,8),"unsupported paged header")
+        wire_revision=revision
         size=f.seek(0,os.SEEK_END)
         if logical_size is not None:
             require(type(logical_size) is int and 60<=logical_size<=size,"invalid logical archive extent")
@@ -139,7 +185,7 @@ def validate(path,max_notes=10_000_000,*,logical_size=None):
         require(size>=60,"short archive")
         f.seek(size-52)
         tag,start,length,checksum=struct.unpack("<4sQQ32s",read_exact(f,52))
-        require(tag==(b"GHP7" if revision==7 else b"GHP6" if revision in (6,7) else b"GHP5" if revision in (5,7) else b"GHP4" if revision==4 else b"GHP3") and 8<=start and 9<length<=manifest_budget()+9 and start+length+52==size,"bad root extent")
+        require(tag==(b"GHP8" if revision==8 else b"GHP7" if revision==7 else b"GHP6" if revision in (6,7) else b"GHP5" if revision in (5,7) else b"GHP4" if revision==4 else b"GHP3") and 8<=start and 9<length<=manifest_budget()+9 and start+length+52==size,"bad root extent")
         f.seek(start);stored=read_exact(f,length)
         require(hashlib.sha256(stored).digest()==checksum,"bad root hash")
         mode,n=struct.unpack_from("<BQ",stored)
@@ -147,6 +193,9 @@ def validate(path,max_notes=10_000_000,*,logical_size=None):
         require((len(stored)-9==n) if mode==0 else (len(stored)-9<n),"invalid root storage")
         root=load_json(expand(stored[9:],n))
         keys={"chart","notes","blocks","page_rows","block_end","directory","directory_sha256","indexed"}
+        if wire_revision==8:
+            require(type(root) is dict and type(root.get("base_revision")) is int and root["base_revision"] in (4,5,6,7),"invalid base revision")
+            revision=root["base_revision"];keys.update(("base_revision","directory_groups"))
         if revision in (5,7):keys.add("models")
         if revision in (6,7):keys.update(("section_count","section_rows","section_start","section_directory","section_directory_sha256"))
         require(type(root) is dict and set(root)==keys,"invalid root")
@@ -167,29 +216,32 @@ def validate(path,max_notes=10_000_000,*,logical_size=None):
         require(type(indexed) is bool and expected<=max_notes and 1<=rows<=4096 and 8<=end<=directory<=start,"invalid root limits")
         pages=(blocks+rows-1)//rows
         directory_end=root["section_start"] if revision in (6,7) else start
-        require(type(directory_end) is int and directory+56*pages==directory_end<=start and blocks<=(end-8)//(36 if revision>=4 else 53) and blocks<=expected,"invalid directory extent")
+        require(type(directory_end) is int and directory<=directory_end<=start and (wire_revision==8 or directory+56*pages==directory_end) and blocks<=(end-8)//(36 if revision>=4 else 53) and blocks<=expected,"invalid directory extent")
         require(blocks or (end==8 and expected==0),"invalid empty file")
-        h=hashlib.sha256();f.seek(directory);page_pos=end;previous=7
+        groups=GroupEntries(f,directory,directory_end,pages,root["directory_groups"],root["directory_sha256"]) if wire_revision==8 else None
+        def page_entry(i):
+            if groups is not None:return groups.entry(i)
+            f.seek(directory+56*i);return struct.unpack("<QQII32s",read_exact(f,56))
+        h=hashlib.sha256();page_pos=end;previous=7
         for i in range(pages):
-            entry=read_exact(f,56);h.update(entry)
-            pos,first,stored_len,raw_len,_=struct.unpack("<QQII32s",entry)
+            row=page_entry(i);h.update(struct.pack("<QQII32s",*row))
+            pos,first,stored_len,raw_len,_=row
             require(pos==page_pos and 0<stored_len<=raw_len<=8*1024**2 and previous<first<end and (i!=0 or first==8),"invalid directory entry")
             page_pos+=stored_len;previous=first
-        require(page_pos==directory and h.hexdigest()==root["directory_sha256"],"directory hash or length mismatch")
+        require(page_pos==directory and (groups is not None or h.hexdigest()==root["directory_sha256"]),"directory hash or length mismatch")
         if revision in (6,7):
             require(not sections,"section-paged root notes must be empty")
             sections=SectionPages(f,root,start,directory_end)
         physical=8;previous_section=-1;total=0;record_digest=hashlib.sha256()
         for i in range(pages):
-            f.seek(directory+56*i)
-            pos,first,stored_len,raw_len,checksum=struct.unpack("<QQII32s",read_exact(f,56))
+            pos,first,stored_len,raw_len,checksum=page_entry(i)
             require(first==physical,"page first block mismatch")
             f.seek(pos);stored=read_exact(f,stored_len)
             require(hashlib.sha256(stored).digest()==checksum,"bad page hash")
             entries=decode_page(expand(stored,raw_len),first,min(rows,blocks-i*rows),indexed)
             require(type(entries) is list and len(entries)==min(rows,blocks-i*rows),"invalid page row count")
             if i+1<pages:
-                f.seek(directory+56*(i+1));next_page=struct.unpack("<QQ",read_exact(f,16))[1]
+                next_page=page_entry(i+1)[1]
             else:next_page=end
             for row_index,entry in enumerate(entries):
                 require(type(entry) is list and len(entry)==(2 if indexed else 1) and type(entry[0]) is int and entry[0]==physical,"invalid block offset")

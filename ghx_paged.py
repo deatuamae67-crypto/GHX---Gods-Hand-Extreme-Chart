@@ -129,7 +129,8 @@ class PagedReader(ghx.Reader):
     def _open(self):
         f=self.file
         magic,revision=ghx.HEADER.unpack(ghx.exact_read(f,8))
-        if magic!=b"GHX1" or revision not in (3,4,5,6,7):ghx.fail("expected paged revision 3/4/5/6/7")
+        if magic!=b"GHX1" or revision not in (3,4,5,6,7,8):ghx.fail("expected paged revision 3..8")
+        wire_revision=revision
         size=f.seek(0,os.SEEK_END)
         if self.logical_size is not None:
             if type(self.logical_size) is not int or not 60<=self.logical_size<=size:ghx.fail("invalid logical archive extent")
@@ -137,7 +138,7 @@ class PagedReader(ghx.Reader):
         if size<60:ghx.fail("truncated paged archive")
         f.seek(size-52)
         tag,start,length,checksum=ghx.FOOTER.unpack(ghx.exact_read(f,52))
-        if tag!=(b"GHP7" if revision==7 else b"GHP6" if revision in (6,7) else b"GHP5" if revision in (5,7) else b"GHP4" if revision==4 else b"GHP3") or not 8<=start<=size-52 or not ROOT.size<length<=ghx.manifest_budget()+ROOT.size or start+length+52!=size:
+        if tag!=(b"GHP8" if revision==8 else b"GHP7" if revision==7 else b"GHP6" if revision in (6,7) else b"GHP5" if revision in (5,7) else b"GHP4" if revision==4 else b"GHP3") or not 8<=start<=size-52 or not ROOT.size<length<=ghx.manifest_budget()+ROOT.size or start+length+52!=size:
             ghx.fail("invalid paged root bounds")
         f.seek(start);stored=ghx.exact_read(f,length)
         if ghx.digest(stored)!=checksum:ghx.fail("paged root hash mismatch")
@@ -148,6 +149,10 @@ class PagedReader(ghx.Reader):
             ghx.fail("invalid root storage size")
         root=ghx.decode_json(expand(stored[ROOT.size:],n,mode))
         keys={"chart","notes","blocks","page_rows","block_end","directory","directory_sha256","indexed"}
+        if wire_revision==8:
+            if type(root) is not dict or type(root.get("base_revision")) is not int or root["base_revision"] not in (4,5,6,7):ghx.fail("invalid grouped base revision")
+            revision=root["base_revision"];keys.update(("base_revision","directory_groups"))
+        self.base_revision=revision;self.grouped=None
         if revision in (5,7):keys.add("models")
         if revision in (6,7):keys.update(ghx_sections.KEYS)
         if type(root) is not dict or set(root)!=keys:ghx.fail("invalid paged root schema")
@@ -165,7 +170,7 @@ class PagedReader(ghx.Reader):
         self.page_count=(self.block_count+self.page_rows-1)//self.page_rows
         block_directory_end=self.directory+self.page_count*ENTRY.size
         directory_end=root["section_start"] if revision in (6,7) else start
-        if type(directory_end) is not int or not 8<=self.end<=self.directory<=directory_end<=start or block_directory_end!=directory_end:
+        if type(directory_end) is not int or not 8<=self.end<=self.directory<=directory_end<=start or (wire_revision!=8 and block_directory_end!=directory_end):
             ghx.fail("invalid directory extent")
         if self.block_count>(self.end-8)//(36 if revision>=4 else 53) or self.block_count>self.total:
             ghx.fail("impossible block count")
@@ -173,21 +178,27 @@ class PagedReader(ghx.Reader):
             ghx.fail("invalid empty archive")
         expected=root["directory_sha256"]
         if type(expected) is not str or len(expected)!=64:ghx.fail("invalid directory digest")
+        if wire_revision==8:
+            from ghx_grouped import Directory
+            self.grouped=Directory(f,self.directory,directory_end,self.page_count,root["directory_groups"],self.end,expected,self.trust_directory)
+            block_directory_end=directory_end
         # Authenticate the entire small fixed-record directory by streaming.
         # Keep no list of page entries in RAM.
         if not self.trust_directory:
-            f.seek(self.directory);h=hashlib.sha256();next_page=self.end;previous=7
+            h=hashlib.sha256();next_page=self.end;previous=7
             for i in range(self.page_count):
-                entry=ghx.exact_read(f,ENTRY.size);h.update(entry)
-                pos,first,stored_len,raw_len,_=ENTRY.unpack(entry)
+                if self.grouped is None:
+                    f.seek(self.directory+i*ENTRY.size);entry=ghx.exact_read(f,ENTRY.size);h.update(entry)
+                    pos,first,stored_len,raw_len,_=ENTRY.unpack(entry)
+                else:pos,first,stored_len,raw_len,_=self.grouped.entry(i)
                 if pos!=next_page or not 0<stored_len<=raw_len<=PAGE_BYTES_MAX or not previous<first<self.end:
                     ghx.fail("invalid page entry")
                 if i==0 and first!=8:ghx.fail("invalid first block")
                 next_page+=stored_len;previous=first
-            if next_page!=self.directory or h.hexdigest()!=expected:
+            if next_page!=self.directory or (self.grouped is None and h.hexdigest()!=expected):
                 ghx.fail("directory extent or hash mismatch")
         if revision in (6,7):self.sections=ghx_sections.Sections(f,root,start,block_directory_end,self.cache_pages,self.trust_directory)
-        self.revision=revision;self.compressed_manifest=bool(mode)
+        self.revision=wire_revision;self.compressed_manifest=bool(mode)
         self.manifest=root
         self.offsets=Column(self,0)
         self.temporal=Column(self,1) if self.indexed else None
@@ -199,7 +210,7 @@ class PagedReader(ghx.Reader):
     @property
     def chart(self):
         """Explicit full metadata materialization for compatibility callers."""
-        if self.revision not in (6,7):return self.root_chart
+        if self.base_revision not in (6,7):return self.root_chart
         song=dict(self.root_chart["song"]);song["notes"]=list(self.sections)
         result=dict(self.root_chart);result["song"]=song
         return result
@@ -212,6 +223,7 @@ class PagedReader(ghx.Reader):
 
     def entry(self,i):
         if not 0<=i<self.page_count:ghx.fail("invalid directory page index")
+        if self.grouped is not None:return self.grouped.entry(i)
         self.file.seek(self.directory+i*ENTRY.size)
         return ENTRY.unpack(ghx.exact_read(self.file,ENTRY.size))
 
@@ -430,7 +442,7 @@ def reframe(source,destination,compact_blocks=True,page_rows=None,max_notes=ghx.
     if dest.exists() or dest.is_symlink():ghx.fail("destination exists")
     report=validate_paged.validate(source,max_notes)
     with PagedReader(source) as reader,tempfile.TemporaryDirectory(prefix=".ghx-reframe-",dir=dest.parent) as tmp:
-        if reader.revision in (5,6,7):ghx.fail("use restore for trained or section-paged archives; reframing would lose metadata")
+        if reader.revision in (5,6,7,8):ghx.fail("use restore for trained or section-paged archives; reframing would lose metadata")
         width=reader.page_rows if page_rows is None else page_rows
         if type(width) is not int or not 1<=width<=PAGE_ROWS_MAX:ghx.fail("invalid page rows")
         candidate=Path(tmp)/"candidate.ghx"
