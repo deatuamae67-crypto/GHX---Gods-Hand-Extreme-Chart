@@ -129,3 +129,11 @@ the bank; native training/writing remains outstanding. See [TRAINED.md](TRAINED.
 ## v0.28.2 — corpus and scale audit
 
 The regional experiment found no benefit from extra banks in its Windows fixtures; no revision 6 is introduced. See [CORPUS_AUDIT.md](CORPUS_AUDIT.md) for a streaming source-identity and matched THR comparison tool and a million-note regression target. Gates remain open until actual results and real inputs are available.
+
+
+## v0.29 — experimental section metadata pages
+
+Revision 6 pages the section skeletons using a separate hashed directory.
+Python direct pack and selective reading avoid materializing all sections;
+full chart access and restore still materialize them. Native parity and
+trained-bank integration remain outstanding. See [SECTION_PAGES.md](SECTION_PAGES.md).

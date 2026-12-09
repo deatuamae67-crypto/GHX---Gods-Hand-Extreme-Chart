@@ -1,0 +1,83 @@
+# Experimental revision 6 — section metadata paging (v0.29)
+
+This revision is for metadata scalability, not the rejected multi-bank
+regional compression proposal. It uses compact revision 4 note blocks
+and exactly the existing codecs 0..26. Codec 27 and trained banks are
+not supported in revision 6. The revision is opt-in and Python-only
+until native parity is implemented. No earlier wire grammar changes.
+
+## Physical order
+
+GHX1 + little-endian u32 6; compact note blocks; block-index pages;
+fixed block directory; section metadata pages; fixed section directory;
+root envelope; existing 52-byte footer with magic GHP6.
+
+The original root schema is extended by exactly five keys:
+- section_count: integer in 0..2^32 (number of individual sections).
+- section_rows: integer in 1..4096 (sections per page except last).
+- section_start: byte offset immediately following the block directory.
+- section_directory: byte offset immediately following section pages.
+- section_directory_sha256: lowercase SHA-256 hex of the directory.
+
+The original chart key contains the exact root/song metadata, but
+song.notes is an empty array in the root. All section objects (including
+empty sections and sections with absent sectionNotes) are stored in
+their original order in the pages. A present sectionNotes field must
+be an empty array. No individual note is stored in these pages.
+
+Each page is one UTF-8 JSON array of section skeletons. Raw size is
+1..8 MiB; use one zlib stream only when strictly smaller than plain.
+A directory entry is 48 bytes, struct <QII32s: absolute page offset,
+stored length, raw length, SHA-256 of stored page bytes. The fixed
+directory ends exactly at the root. Pages are contiguous; each except
+the final page has section_rows entries. An empty section array has
+zero pages. The root SHA-256 covers both directory digest strings.
+Block directory extent ends at section_start; all prior block and
+temporal integrity rules remain unchanged.
+
+## Streaming API
+
+    python ghx_paged.py pack chart.json chart.ghx --profile fast --section-rows 128
+    python ghx_paged.py inspect chart.ghx
+    python ghx_paged.py verify chart.ghx
+
+Direct pack calls a section callback as soon as its skeleton is
+parsed, rather than appending it to a full list. Current section
+page bytes and note block bytes are bounded; temporary page/entry
+streams are spooled to disk. A single section and non-section
+metadata are still materialized. An oversized section page is
+rejected; choose fewer rows. This is not a constant total memory
+guarantee for arbitrary metadata or compression profiles.
+
+PagedReader.sections is an integer-indexed lazy Sequence. Its cache
+has the same configurable 1..16 page count as the independent block
+page cache. PagedReader.root_chart exposes the small root skeleton;
+explicit PagedReader.chart access materializes all sections for
+compatibility with callers expecting a normal JSON dictionary.
+Do not use chart for bounded-memory reading. Opening authenticates
+both fixed directories, not every page or note. Full independent
+validation scans all section pages, including unused sections, then
+validates each record against the relevant section. It returns a
+SHA-256 of length-prefixed raw section pages in addition to the
+ordered raw-record digest. Direct packing checks both digests before
+publication.
+
+Restore materializes full old metadata and therefore still requires
+the flat manifest budget. Reframe rejects revision 6 rather than
+dropping section pages. Training, corpus auditing and native readers
+do not yet accept revision 6; use restore where feasible. There is
+no persistent temporal hierarchy yet. The page cache limits raw
+page size but Python object overhead is not included in that bound.
+
+## Validation
+
+    python -m unittest discover -s tests -p test_section_pages.py -v
+    python section_scale.py --sections 100000 --section-rows 128
+
+Compare isolated pack/read worker wall time and process peak RSS on
+Linux (unavailable on Windows through resource), full file sizes,
+exact section metadata digests and raw-record digests. The flat and
+paged representations have identical notes and metadata; independent
+page framing can increase file size. This is a scalability choice,
+not a promise of stronger compression. No engine integration or
+external record-list eligibility review.

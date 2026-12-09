@@ -200,3 +200,11 @@ trained rANS frequency tables in the authenticated root. Python
 train_models.py compares the entire candidate against its revision 4
 source. The native reader supports independent block decoding using
 the bank; native training/writing remains outstanding. See [TRAINED.md](TRAINED.md). No change to prior codecs or default writers.
+
+
+## v0.29 — experimental section metadata pages
+
+Revision 6 pages the section skeletons using a separate hashed directory.
+Python direct pack and selective reading avoid materializing all sections;
+full chart access and restore still materialize them. Native parity and
+trained-bank integration remain outstanding. See [SECTION_PAGES.md](SECTION_PAGES.md).

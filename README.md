@@ -461,3 +461,11 @@ Use `corpus_audit.py` on local JSON/THR files to compare complete flat,
 paged, compact and trained GHX candidates and supported THR exports.
 Use `extreme_scale.py` to test explicit-note streaming at chosen scale.
 See [CORPUS_AUDIT.md](docs/CORPUS_AUDIT.md). No new wire revision.
+
+
+## v0.29 — experimental section metadata pages
+
+Revision 6 pages the section skeletons using a separate hashed directory.
+Python direct pack and selective reading avoid materializing all sections;
+full chart access and restore still materialize them. Native parity and
+trained-bank integration remain outstanding. See [SECTION_PAGES.md](docs/SECTION_PAGES.md).
