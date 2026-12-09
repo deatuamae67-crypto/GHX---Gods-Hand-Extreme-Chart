@@ -52,7 +52,7 @@ class SectionSpool:
                 "section_directory":directory,"section_directory_sha256":h.hexdigest()}
 
 class Sections(Sequence):
-    def __init__(self,file,root,root_start,block_directory_end,cache_pages=2):
+    def __init__(self,file,root,root_start,block_directory_end,cache_pages=2,trust_directory=False):
         self.file=file;self.cache_pages=cache_pages;self.cache=OrderedDict()
         self.count,self.rows,self.start,self.directory=(root[k] for k in ("section_count","section_rows","section_start","section_directory"))
         if any(type(x) is not int for x in (self.count,self.rows,self.start,self.directory)) or not (
@@ -61,14 +61,15 @@ class Sections(Sequence):
         self.pages=(self.count+self.rows-1)//self.rows
         if self.directory+self.pages*ENTRY.size!=root_start:ghx.fail("invalid section directory extent")
         expected=root["section_directory_sha256"]
-        self.file.seek(self.directory);h=hashlib.sha256();pos=self.start
-        for _ in range(self.pages):
-            data=ghx.exact_read(self.file,ENTRY.size);h.update(data)
-            offset,stored,raw,_=ENTRY.unpack(data)
-            if offset!=pos or not 0<stored<=raw<=MAX_PAGE or stored>self.directory-pos:
-                ghx.fail("invalid section page entry")
-            pos+=stored
-        if pos!=self.directory or h.hexdigest()!=expected:ghx.fail("section directory hash or extent mismatch")
+        if not trust_directory:
+            self.file.seek(self.directory);h=hashlib.sha256();pos=self.start
+            for _ in range(self.pages):
+                data=ghx.exact_read(self.file,ENTRY.size);h.update(data)
+                offset,stored,raw,_=ENTRY.unpack(data)
+                if offset!=pos or not 0<stored<=raw<=MAX_PAGE or stored>self.directory-pos:
+                    ghx.fail("invalid section page entry")
+                pos+=stored
+            if pos!=self.directory or h.hexdigest()!=expected:ghx.fail("section directory hash or extent mismatch")
 
     def __len__(self):return self.count
 
@@ -78,6 +79,7 @@ class Sections(Sequence):
             self.cache.move_to_end(i);return self.cache[i]
         self.file.seek(self.directory+i*ENTRY.size)
         pos,n,raw_n,checksum=ENTRY.unpack(ghx.exact_read(self.file,ENTRY.size))
+        if not (self.start<=pos<=self.directory and 0<n<=raw_n<=MAX_PAGE and n<=self.directory-pos):ghx.fail("invalid section page entry")
         self.file.seek(pos);data=ghx.exact_read(self.file,n)
         if ghx.digest(data)!=checksum:ghx.fail("section page hash mismatch")
         if n<raw_n:

@@ -118,10 +118,11 @@ class Column(Sequence):
 
 
 class PagedReader(ghx.Reader):
-    def __init__(self,path,cache_pages=2):
+    def __init__(self,path,cache_pages=2,*,logical_size=None,trust_directory=False):
         if type(cache_pages) is not int or not 1<=cache_pages<=16:
             ghx.fail("page cache must be 1..16")
         self.cache_pages=cache_pages
+        self.logical_size=logical_size;self.trust_directory=trust_directory
         self.cache=OrderedDict()
         super().__init__(path)
 
@@ -130,6 +131,9 @@ class PagedReader(ghx.Reader):
         magic,revision=ghx.HEADER.unpack(ghx.exact_read(f,8))
         if magic!=b"GHX1" or revision not in (3,4,5,6,7):ghx.fail("expected paged revision 3/4/5/6/7")
         size=f.seek(0,os.SEEK_END)
+        if self.logical_size is not None:
+            if type(self.logical_size) is not int or not 60<=self.logical_size<=size:ghx.fail("invalid logical archive extent")
+            size=self.logical_size
         if size<60:ghx.fail("truncated paged archive")
         f.seek(size-52)
         tag,start,length,checksum=ghx.FOOTER.unpack(ghx.exact_read(f,52))
@@ -171,21 +175,26 @@ class PagedReader(ghx.Reader):
         if type(expected) is not str or len(expected)!=64:ghx.fail("invalid directory digest")
         # Authenticate the entire small fixed-record directory by streaming.
         # Keep no list of page entries in RAM.
-        f.seek(self.directory);h=hashlib.sha256();next_page=self.end;previous=7
-        for i in range(self.page_count):
-            entry=ghx.exact_read(f,ENTRY.size);h.update(entry)
-            pos,first,stored_len,raw_len,_=ENTRY.unpack(entry)
-            if pos!=next_page or not 0<stored_len<=raw_len<=PAGE_BYTES_MAX or not previous<first<self.end:
-                ghx.fail("invalid page entry")
-            if i==0 and first!=8:ghx.fail("invalid first block")
-            next_page+=stored_len;previous=first
-        if next_page!=self.directory or h.hexdigest()!=expected:
-            ghx.fail("directory extent or hash mismatch")
-        if revision in (6,7):self.sections=ghx_sections.Sections(f,root,start,block_directory_end,self.cache_pages)
+        if not self.trust_directory:
+            f.seek(self.directory);h=hashlib.sha256();next_page=self.end;previous=7
+            for i in range(self.page_count):
+                entry=ghx.exact_read(f,ENTRY.size);h.update(entry)
+                pos,first,stored_len,raw_len,_=ENTRY.unpack(entry)
+                if pos!=next_page or not 0<stored_len<=raw_len<=PAGE_BYTES_MAX or not previous<first<self.end:
+                    ghx.fail("invalid page entry")
+                if i==0 and first!=8:ghx.fail("invalid first block")
+                next_page+=stored_len;previous=first
+            if next_page!=self.directory or h.hexdigest()!=expected:
+                ghx.fail("directory extent or hash mismatch")
+        if revision in (6,7):self.sections=ghx_sections.Sections(f,root,start,block_directory_end,self.cache_pages,self.trust_directory)
         self.revision=revision;self.compressed_manifest=bool(mode)
         self.manifest=root
         self.offsets=Column(self,0)
         self.temporal=Column(self,1) if self.indexed else None
+
+    def records(self,limit=ghx.DEFAULT_LIMIT):
+        if self.trust_directory:ghx.fail("full validation requires authenticated directories")
+        return super().records(limit)
 
     @property
     def chart(self):
@@ -202,6 +211,7 @@ class PagedReader(ghx.Reader):
         return ghx.decompress(codec,payload,size)
 
     def entry(self,i):
+        if not 0<=i<self.page_count:ghx.fail("invalid directory page index")
         self.file.seek(self.directory+i*ENTRY.size)
         return ENTRY.unpack(ghx.exact_read(self.file,ENTRY.size))
 
@@ -209,11 +219,14 @@ class PagedReader(ghx.Reader):
         if i in self.cache:
             self.cache.move_to_end(i);return self.cache[i]
         pos,first,stored_len,raw_len,checksum=self.entry(i)
+        if not (self.end<=pos<=self.directory and 0<stored_len<=raw_len<=PAGE_BYTES_MAX and stored_len<=self.directory-pos and 8<=first<self.end and (i or first==8)):
+            ghx.fail("invalid directory page entry")
         self.file.seek(pos);stored=ghx.exact_read(self.file,stored_len)
         if ghx.digest(stored)!=checksum:ghx.fail("page hash mismatch")
         count=min(self.page_rows,self.block_count-i*self.page_rows)
         rows=decode_page(expand(stored,raw_len,stored_len<raw_len),first,count,self.indexed)
         ceiling=self.entry(i+1)[1] if i+1<self.page_count else self.end
+        if not first<ceiling<=self.end or (i+1<self.page_count and ceiling==self.end):ghx.fail("invalid next page offset")
         if type(rows) is not list or len(rows)!=count:ghx.fail("invalid page row count")
         result=[];previous=first-1
         for row in rows:

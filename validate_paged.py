@@ -127,12 +127,16 @@ class SectionPages:
         return self.values[j]
 
 
-def validate(path,max_notes=10_000_000):
+def validate(path,max_notes=10_000_000,*,logical_size=None):
     require(type(max_notes) is int and max_notes>=0,"invalid note budget")
     with open(path,"rb") as f:
         magic,revision=struct.unpack("<4sI",read_exact(f,8))
         require(magic==b"GHX1" and revision in (3,4,5,6,7),"unsupported paged header")
-        size=f.seek(0,os.SEEK_END);require(size>=60,"short archive")
+        size=f.seek(0,os.SEEK_END)
+        if logical_size is not None:
+            require(type(logical_size) is int and 60<=logical_size<=size,"invalid logical archive extent")
+            size=logical_size
+        require(size>=60,"short archive")
         f.seek(size-52)
         tag,start,length,checksum=struct.unpack("<4sQQ32s",read_exact(f,52))
         require(tag==(b"GHP7" if revision==7 else b"GHP6" if revision in (6,7) else b"GHP5" if revision in (5,7) else b"GHP4" if revision==4 else b"GHP3") and 8<=start and 9<length<=manifest_budget()+9 and start+length+52==size,"bad root extent")
