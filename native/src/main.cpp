@@ -36,7 +36,7 @@ void record(const ghx::NoteRecord& note) {
 void usage() {
     std::cerr << "Usage: ghx-native validate|records|inspect chart.ghx [--max-notes N]\n"
               << "       ghx-native block chart.ghx INDEX [--max-notes N]\n"
-              << "       ghx-native range chart.ghx BEGIN END [--max-notes N]\n"
+              << "       ghx-native range|overlap chart.ghx BEGIN END [--trusted-index] [--max-notes N]\n"
               << "records/block/range write binary records to stdout; discard output on any error.\n";
 }
 }
@@ -44,7 +44,7 @@ int main(int argc,char** argv) {
     try {
         if(argc<3) { usage(); return 2; }
         std::string_view command=argv[1];
-        if(command!="validate" && command!="records" && command!="inspect" && command!="block" && command!="range") {
+        if(command!="validate" && command!="records" && command!="inspect" && command!="block" && command!="range" && command!="overlap") {
             usage(); return 2;
         }
         int next=3; std::uint64_t index=0,limit=ghx::default_note_budget;
@@ -53,19 +53,21 @@ int main(int argc,char** argv) {
             index=number(argv[next++]);
         }
         std::string_view begin,end;
-        if(command=="range") {
+        if(command=="range" || command=="overlap") {
             if(argc<next+2) throw std::runtime_error("missing interval bounds");
             begin=argv[next++]; end=argv[next++];
         }
-        if(argc!=next) {
-            if(argc!=next+2 || std::string_view(argv[next])!="--max-notes")
-                throw std::runtime_error("invalid arguments");
-            limit=number(argv[next+1]);
+        bool trusted=false;
+        while(next<argc) {
+            std::string_view option=argv[next++];
+            if(option=="--trusted-index" && (command=="range" || command=="overlap")) trusted=true;
+            else if(option=="--max-notes" && next<argc) limit=number(argv[next++]);
+            else throw std::runtime_error("invalid arguments");
         }
-        if(command=="range") {
-            ghx::StreamingOptions options; options.max_notes=limit;
+        if(command=="range" || command=="overlap") {
+            ghx::StreamingOptions options; options.max_notes=limit; options.trust_embedded_index=trusted;
             ghx::TemporalReader reader(argv[2],options);
-            binary_stdout(); reader.query(begin,end,record,limit);
+            binary_stdout(); reader.query(begin,end,record,limit,command=="overlap"?ghx::QueryMode::overlaps:ghx::QueryMode::starts);
             std::cout.flush();
             if(!std::cout) throw std::runtime_error("output failed");
             return 0;
@@ -73,10 +75,10 @@ int main(int argc,char** argv) {
         ghx::Reader reader(argv[2]);
         if(command=="inspect") {
             std::cout << "{\"declared_notes\":" << reader.declared_notes()
-                      << ",\"blocks\":" << reader.blocks()
+                      << ",\"blocks\":" << reader.blocks() << ",\"revision\":" << reader.revision()
                       << ",\"records_verified\":false}\n";
         } else if(command=="validate") {
-            auto n=reader.visit_all({},limit);
+            auto n=reader.revision()==2?ghx::TemporalReader(argv[2],ghx::StreamingOptions{limit}).notes():reader.visit_all({},limit);
             std::cout << "{\"actual_notes\":" << n << ",\"valid\":true}\n";
         } else {
             binary_stdout();
