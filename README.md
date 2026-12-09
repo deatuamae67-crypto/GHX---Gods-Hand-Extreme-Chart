@@ -4,11 +4,12 @@ Experimental standalone lossless FNF chart container for [God's Hand of Principa
 
 **Every note exists. Every note counts once. Every note is preserved.**
 
-GHX1 v0.2 preserves one explicit serialized note record per original note, including identical duplicates and ordering. Generic compression exploits byte redundancy. The chart schema contains no note multipliers, count-as-N notes, or procedural generators. GHX is not yet a format approved by any record list.
+GHX1 v0.3 preserves one explicit serialized note record per original note, including identical duplicates and ordering. Generic compression exploits byte redundancy. The chart schema contains no note multipliers, count-as-N notes, or procedural generators. GHX is not yet a format approved by any record list.
 
-## Quick start (Python 3.10+; no third-party packages)
+## Quick start (Python 3.10+; optional Zstandard dependency)
 
 ```sh
+python -m pip install -r requirements-codecs.txt
 python ghx.py pack song.json song.ghx --profile absolute
 python ghx.py inspect song.ghx
 python ghx.py verify song.ghx --against song.json
@@ -28,9 +29,10 @@ Profiles:
 | `legacy-max` | Original v0.1 max: stored, DEFLATE, bzip2, XZ/LZMA2 |
 | `balanced` | Stored, DEFLATE, bzip2, including predictive columns |
 | `max` | All original and predictive-column codecs |
-| `absolute` | Max plus additional DEFLATE strategies, bzip2 levels and XZ settings |
+| `v02-absolute` | Previous Absolute: max plus extra DEFLATE, bzip2 and XZ settings |
+| `absolute` | Previous Absolute plus static byte rANS and optional Zstandard |
 
-Per block the encoder retains the smallest complete payload, including filter framing. At identical block boundaries max cannot exceed legacy-max in payload size and absolute cannot exceed max. Use `--block-size` to choose a raw target up to 8388608 bytes. v0.2 readers open v0.1 files; v0.1 readers cannot open the new codec IDs (use legacy-max for compatibility). No claim is made that GHX always beats THR or achieves a mathematical compression optimum.
+Per block the encoder retains the smallest complete payload, including filter framing. At identical block boundaries max cannot exceed legacy-max in payload size and absolute cannot exceed max. Use `--block-size` to choose a raw target up to 8388608 bytes. v0.3 readers open v0.1/v0.2 files; old readers cannot open new codec IDs. Use legacy-max for v0.1 or v02-absolute for v0.2 compatibility. Zstandard is optional for encoding; decoding IDs 7–8 requires it. No claim is made that GHX always beats THR or achieves a mathematical compression optimum.
 
 ## Implemented
 
@@ -41,7 +43,9 @@ Per block the encoder retains the smallest complete payload, including filter fr
 - Five reversible columns: section, timestamp, lane, sustain, and remaining JSON fields.
 - Exact decimal coefficient prediction (timestamp delta-of-delta, lane delta, direct sustain); literal fallback for exceptional numeric spellings.
 - No run-length or note multiplicity operation in the chart representation.
-- Absolute compression search and legacy-max baseline.
+- Absolute compression search, legacy-max and v02-absolute baselines.
+- Static byte rANS and optional Zstandard (BSD-3-Clause binding; pinned in requirements-codecs.txt).
+- Full-container block-size search with independent validation before atomic publication.
 - Reference verification against a source JSON.
 - Separate structural validator that counts actual decoded records rather than trusting header counts.
 - Round-trip and corruption tests; Windows/Linux CI workflow.
@@ -61,4 +65,12 @@ This reference implementation is experimental. Block offsets enable selective bl
 
 ### Reproducible benchmarks
 
-`python benchmark.py song.json --profiles legacy-max max absolute` compares the original and new profiles on the same input. `python bench_synthetic.py --notes 20000` produces three small synthetic fixtures (regular, dense, irregular) with explicit individual notes; these are not record-list charts. Both scripts validate equivalence before reporting measured sizes.
+`python benchmark.py song.json --profiles legacy-max v02-absolute absolute` compares the original and new profiles on the same input. `python bench_synthetic.py --notes 20000` produces three small synthetic fixtures (regular, dense, irregular) with explicit individual notes; these are not record-list charts. Both scripts validate equivalence before reporting measured sizes.
+
+Try complete archive sizes with:
+
+```sh
+python ghx.py pack song.json song.ghx --profile absolute --optimize-blocks 262144 1048576 4194304 8388608
+```
+
+This performs multiple full source scans and keeps the smallest complete validated file. Keep the source unchanged. The search is finite and can be slow. Brotli, context mixing, arithmetic coding and adaptive dictionary work remain future experiments; no claim of beating THR is made.
