@@ -1,4 +1,4 @@
-# GHX1 — draft binary specification (v0.5)
+# GHX1 — draft binary specification (v0.8)
 
 Status: experimental; format identifier GHX1, version 1. Not yet approved by any record list. All integers in the container are unsigned little-endian. Offsets refer to physical byte positions. No implicit note generators, note-count multipliers, nested archives, or cross-block aliases exist in this version.
 
@@ -8,7 +8,7 @@ The initial interchange model is a Psych-style JSON object containing song.notes
 
 ## Layout
 
-- File header: ASCII GHX1, followed by u32 version (1).
+- File header: ASCII GHX1, followed by u32 container revision (1 or 2; revision 2 adds an embedded temporal index, see below).
 - Zero or more independently coded blocks, in original note order.
 - Manifest: UTF-8 JSON.
 - Fixed 52-byte footer: ASCII GHXE, u64 manifest offset, u64 manifest length, 32-byte SHA-256 of manifest bytes. No bytes follow the footer.
@@ -106,3 +106,18 @@ Decoder requires at least five bytes and first byte zero. Initialize code from b
 Canonical unsigned LEB128 row count, then five entries in column order. Each entry consists of u8 flags, LEB128 original length, LEB128 intermediate length only when flags bit 7 is set, and LEB128 stored length. Without bit 7 the intermediate length equals original length. Stored column payloads follow in order. All existing codec 11 size/dictionary rules apply. Byte subcodec 13 (arithmetic) is additionally permitted by v0.5 readers in mixed columns. No recursively nested mixed payloads. Encoder emits subcodec 13 only inside codec 15. The fixed codec 11 directory remains supported and the v04-absolute profile generates only IDs 0–12.
 
 The new absolute profile retains all v04-absolute candidates and compares compact directories, independently chosen arithmetic column candidates, raw and filtered arithmetic. The pure-Python encoder currently only tries arithmetic for candidate streams at most 65536 bytes, to bound search cost; decoder supports the normal block limit. This threshold is encoder policy, not wire format. Selection compares full payload sizes. No absolute optimum is claimed. Older readers cannot decode IDs 13–15.
+
+
+## Container revision 2: embedded temporal index (v0.8)
+
+Revision 1 is unchanged. Revision 2 uses the same GHX1 magic, u32 revision=2, block framing, codecs 0–15, footer and SHA-256 rules. Its manifest has exactly four keys: chart, blocks, notes, temporal. Temporal is an array containing exactly one three-element array per block, in physical block order. Each entry contains three JSON strings in finite JSON-number syntax: the minimum start timestamp, maximum start timestamp and maximum endpoint. Values are decimal-exact. The endpoint of a note with start t and sustain d is t+max(d,0). The index does not store individual notes, replace any record, or contribute to the verified note count.
+
+Full validation independently decodes every record, checks integrity, ordering and counts and recomputes all three bounds for each block. Values compare numerically rather than by their string spelling. A valid manifest hash is not proof of correct bounds: the index is untrusted until checked. Revision 2 with zero blocks has an empty temporal array.
+
+Reference writers reject temporal number tokens longer than 1 MiB, exponent magnitudes above 10^9, and endpoint additions of two nonzero values with a significant-digit alignment span exceeding 4096 decimal places (after insignificant trailing zeros are removed). This bounds resource use without rounding. The native JSON parser has additional existing acceptance limits. No change is made to the original numeric note bytes.
+
+Verified temporal opening checks all blocks before serving queries. Trusted-index opening explicitly skips the initial full scan: it parses the manifest, verifies its hash and validates the index shape and ordering. Accessed blocks are still individually checked, including their actual temporal bounds. It cannot detect a false index that causes an unread block to be omitted, nor certify the declared global note count or all block hashes. Use verified mode for untrusted archives and record-list validation. Revision 1 falls back to a scan.
+
+For a nonempty half-open window [a,b), a start query selects a<=t<b; an overlap query selects t<b and (a<=t or t+max(d,0)>a). A sustain ending exactly at a does not overlap. Zero or negative sustains are treated as point events for querying only; their stored values are unchanged. Output preserves archive order and duplicates. Empty intervals return nothing.
+
+The reference encoder defaults to revision 1. Its --indexed flag emits revision 2, including in block-size optimization. The index command validates and upgrades an existing archive to a separate file by copying its compressed block region without recompression and rebuilding the manifest. The input must remain immutable during the operation. Old readers reject revision 2; v0.8 readers support both revisions. The manifest cap remains 64 MiB. The persistent index adds physical overhead proportional to block count and timestamp spelling length; no constant-time opening or petabyte-scale validation is claimed.
