@@ -31,7 +31,7 @@ struct Result {
     std::array<S,3> bounds;
 };
 Result encode(S raw,U rows,WriterOptions options) {
-    auto encoded=encode_block(raw,options.profile);
+    auto encoded=options.checkpoint_encoder?options.checkpoint_encoder(raw,rows):encode_block(raw,options.profile);
     if(options.models){auto candidate=encode_trained(raw,*options.models);
         if(!candidate.empty() && candidate.size()<encoded.payload.size())encoded={27,std::move(candidate)};
     }
@@ -407,6 +407,7 @@ struct Writer::Impl {
     Impl(std::ostream& o,WriterOptions opts):out(o),options(opts) {
         check(opts.block_size>0 && opts.block_size<=max_block,"invalid block target");
         check(opts.workers>=1 && opts.workers<=4,"workers must be 1..4");
+        check(!opts.checkpoint_encoder || (opts.workers==1 && !opts.adaptive_blocks && !opts.models && !opts.reuse_identical_blocks),"checkpoint requires fixed single-worker encoding without cache or bank");
         check(opts.page_rows<=4096 && (!opts.compact_blocks || opts.page_rows),"invalid page rows or compact layout");
         if(opts.page_rows)spool=std::make_unique<PageSpool>(opts.page_rows,opts.indexed);
         check(opts.section_rows<=4096 && (!opts.section_rows || (opts.compact_blocks && opts.page_rows)),"section pages require compact paged blocks");

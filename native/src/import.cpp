@@ -13,6 +13,13 @@
 #include <stdexcept>
 #include <system_error>
 #include <tuple>
+#include <cstdio>
+#include <limits>
+#ifdef _WIN32
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace ghx {
 namespace {
@@ -159,7 +166,7 @@ struct Temp {
     ~Temp(){std::error_code ec;std::filesystem::remove_all(dir,ec);}
 };
 }
-U pack_json(const std::filesystem::path& source,const std::filesystem::path& destination,WriterOptions options) {
+static U pack_json_impl(const std::filesystem::path& source,const std::filesystem::path& destination,WriterOptions options,const std::function<void()>& before_publish) {
     check(!std::filesystem::exists(destination),"destination already exists");
     std::ifstream in(source,std::ios::binary);check(bool(in),"cannot open source JSON");
     Temp temp(destination);auto candidate=temp.dir/"chart.ghx";
@@ -189,8 +196,12 @@ U pack_json(const std::filesystem::path& source,const std::filesystem::path& des
     }
     // Atomic no-overwrite publication on the same filesystem. Hard links must
     // be supported by the destination filesystem; no unsafe overwrite fallback.
+    if(before_publish)before_publish();
     std::filesystem::create_hard_link(candidate,destination);
     return total;
+}
+U pack_json(const std::filesystem::path& source,const std::filesystem::path& destination,WriterOptions options) {
+    return pack_json_impl(source,destination,std::move(options),{});
 }
 
 namespace {
@@ -211,6 +222,140 @@ std::array<unsigned char,32> source_digest(const std::filesystem::path& path) {
     check(EVP_DigestFinal_ex(ctx.get(),result.data(),&size)==1 && size==result.size(),"SHA-256 final failed");
     return result;
 }
+namespace fs=std::filesystem;
+S binary_digest(V value){
+    RecordDigest d;d.bytes(value);auto result=d.finish();
+    return S(reinterpret_cast<const char*>(result.data()),result.size());
+}
+void journal_le(S& out,U value,unsigned n){for(unsigned i=0;i<n;++i)out.push_back(char((value>>(8*i))&255));}
+U journal_int(V data,std::size_t offset,unsigned n){
+    check(offset<=data.size() && n<=data.size()-offset,"short journal integer");
+    U value=0;for(unsigned i=0;i<n;++i)value|=U(static_cast<unsigned char>(data[offset+i]))<<(8*i);return value;
+}
+void different(const fs::path& a,const fs::path& b){
+    check(fs::weakly_canonical(a)!=fs::weakly_canonical(b),"checkpoint paths must differ");
+    if(fs::exists(a) && fs::exists(b))check(!fs::equivalent(a,b),"aliased checkpoint paths");
+}
+struct ResumeLock {
+    fs::path path;
+    explicit ResumeLock(fs::path p):path(std::move(p)){check(fs::create_directory(path),"checkpoint locked");}
+    ~ResumeLock(){std::error_code ec;fs::remove(path,ec);}
+};
+struct PauseResume {};
+class NativeJournal {
+    fs::path path;
+    std::unique_ptr<std::FILE,decltype(&std::fclose)> f{nullptr,std::fclose};
+    U position=0,old_end=0;
+    void open(bool existing){
+#ifdef _WIN32
+        f.reset(_wfopen(path.c_str(),existing?L"r+b":L"w+b"));
+#else
+        f.reset(std::fopen(path.c_str(),existing?"r+b":"w+b"));
+#endif
+        check(bool(f),"cannot open native journal");
+    }
+    void seek(U offset){
+        check(offset<=U(std::numeric_limits<std::int64_t>::max()),"journal offset exceeds native range");
+#ifdef _WIN32
+        check(_fseeki64(f.get(),static_cast<std::int64_t>(offset),SEEK_SET)==0,"journal seek failed");
+#else
+        check(::fseeko(f.get(),static_cast<off_t>(offset),SEEK_SET)==0,"journal seek failed");
+#endif
+        position=offset;
+    }
+    void sync(){
+        check(std::fflush(f.get())==0,"journal flush failed");
+#ifdef _WIN32
+        check(_commit(_fileno(f.get()))==0,"journal commit failed");
+#else
+        check(::fsync(fileno(f.get()))==0,"journal sync failed");
+#endif
+    }
+    S read(std::size_t n){
+        S result(n,'\0');check(std::fread(result.data(),1,n,f.get())==n,"truncated journal");position+=n;return result;
+    }
+    void write(V data){
+        check(data.size()<=std::numeric_limits<U>::max()-position,"journal overflow");
+        check(std::fwrite(data.data(),1,data.size(),f.get())==data.size(),"journal write failed");position+=data.size();
+    }
+    void repair(U offset){
+        f.reset();fs::resize_file(path,offset);open(true);seek(offset);sync();
+        old_end=offset;repaired=true;
+    }
+public:
+    U reused=0,added=0;bool repaired=false;
+    NativeJournal(const fs::path& p,const S& header):path(p){
+        auto status=fs::symlink_status(path);
+        bool existing=status.type()!=fs::file_type::not_found;
+        if(existing)check(fs::is_regular_file(status),"checkpoint must be a regular file");
+        open(existing);
+        if(existing){
+            old_end=fs::file_size(path);
+            check(old_end>=header.size() && read(header.size())==header,"checkpoint source or settings mismatch");
+        }else{write(header);sync();old_end=position;}
+    }
+    EncodedBlock encode(V raw,U rows,CompressionProfile profile,U stop_after){
+        constexpr std::size_t header_size=77;
+        const auto start=position;
+        if(start<old_end){
+            if(old_end-start<header_size)repair(start);
+            else{
+                auto frame=read(header_size);auto codec=static_cast<unsigned char>(frame[0]);
+                auto count=journal_int(frame,1,4),size=journal_int(frame,5,4),stored=journal_int(frame,9,4);
+                check((codec<=26 || codec==30) && size>0 && size<=max_block && count>0 && count<=size/8 &&
+                    stored>0 && stored<=max_block,"invalid journal frame");
+                if(stored>old_end-position)repair(start);
+                else{
+                    auto packed=read(static_cast<std::size_t>(stored));
+                    check(count==rows && size==raw.size() && frame.substr(13,32)==binary_digest(raw) &&
+                          frame.substr(45,32)==binary_digest(packed),"journal hash or source mismatch");
+                    check(decode_block(codec,packed,static_cast<std::size_t>(size))==raw,"journal decoded source mismatch");
+                    ++reused;return EncodedBlock{codec,std::move(packed)};
+                }
+            }
+        }
+        check(position>=old_end,"journal has unconsumed frames");
+        // Positioning between reads and writes is required for update streams.
+        seek(position);
+        auto result=encode_block(raw,profile);
+        check((result.codec<=26 || result.codec==30) && !result.payload.empty() && result.payload.size()<=max_block &&
+              decode_block(result.codec,result.payload,raw.size())==raw,"new journal compression mismatch");
+        S frame;frame.push_back(char(result.codec));journal_le(frame,rows,4);journal_le(frame,raw.size(),4);
+        journal_le(frame,result.payload.size(),4);frame+=binary_digest(raw);frame+=binary_digest(result.payload);
+        write(frame);write(result.payload);sync();++added;
+        if(stop_after && added>=stop_after)throw PauseResume{};
+        return result;
+    }
+    void finish(){check(position>=old_end,"journal contains excess frames");}
+};
+}
+ResumeResult resume_pack_json(const fs::path& source,const fs::path& destination,const fs::path& journal,
+                              WriterOptions options,U stop_after){
+    check(options.workers==1 && !options.adaptive_blocks && !options.models && !options.checkpoint_encoder,
+          "native checkpoint requires fixed single-worker encoding without bank");
+    different(source,destination);different(source,journal);different(destination,journal);
+    check(fs::symlink_status(destination).type()==fs::file_type::not_found,"destination already exists");
+    auto lock_path=journal;lock_path+=".lock";
+    different(source,lock_path);different(destination,lock_path);
+    ResumeLock lock(lock_path);
+    auto fingerprint=source_digest(source);
+    // Native lexical parser and encoder are deliberately a separate journal
+    // namespace from Python. No ABI or platform-dependent struct dump.
+    S header("GXNJ\x01\0\0\0",8);
+    header.append(reinterpret_cast<const char*>(fingerprint.data()),fingerprint.size());
+    for(U value:{U(options.profile),U(options.block_size),U(options.page_rows),U(options.indexed),
+                 U(options.compact_blocks),U(options.compressed_manifest),U(options.section_rows),
+                 U(options.directory_groups),options.max_notes})journal_le(header,value,8);
+    header+=binary_digest(header);
+    NativeJournal saved(journal,header);ResumeResult result;
+    options.reuse_identical_blocks=false;
+    options.checkpoint_encoder=[&](V raw,U rows){return saved.encode(raw,rows,options.profile,stop_after);};
+    auto unchanged=[&](){check(source_digest(source)==fingerprint,"source changed during compression");};
+    try{
+        result.notes=pack_json_impl(source,destination,options,[&](){saved.finish();unchanged();});
+    }catch(const PauseResume&){unchanged();result.paused=true;}
+    result.reused_blocks=saved.reused;result.new_blocks=saved.added;result.repaired_tail=saved.repaired;
+    return result;
 }
 GroupResult reframe_groups(const std::filesystem::path& source,const std::filesystem::path& destination,
                           std::vector<std::size_t> widths,U limit,bool force){

@@ -92,7 +92,9 @@ def pack(source,destination,checkpoint,profile="absolute",block_size=8<<20,page_
          compact=True,section_rows=None,group_width=0,max_notes=ghx.DEFAULT_LIMIT,*,stop_after=None):
     """Return a verified archive report, or a paused report for explicit test/CLI limit."""
     source=Path(source);dest=Path(destination);journal=Path(checkpoint)
-    for a,b in ((source,dest),(source,journal),(dest,journal)):ghx.distinct(a,b)
+    for a,b in ((source,dest),(source,journal),(dest,journal)):
+        require(a.resolve()!=b.resolve(),"source, destination and checkpoint must differ")
+        if a.exists() and b.exists():require(not os.path.samefile(a,b),"aliased checkpoint path")
     require(not dest.exists() and not dest.is_symlink(),"destination exists")
     require(stop_after is None or type(stop_after) is int and stop_after>=1,"invalid pause threshold")
     config=configuration(source,profile,block_size,page_rows,indexed,compact,section_rows,group_width,max_notes)

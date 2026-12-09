@@ -345,3 +345,7 @@ v0.53 exact-cache regression and sanitizer/fuzzing passed; native conformance an
 ## v0.55 — resumable fixed-window compression
 
 v0.53 all 20 workflows passed; v0.54 security and native section pages passed, remaining native/reference runs in progress at inspection. Python resumable pack uses a source/settings-bound journal, per-frame raw and stored hashes, fsynced appends, exact source replay, partial-tail recovery, exclusive lock and independent final validation. Supports 3/4/6/8 (base 4/6), no wire changes. See [RESUME.md](RESUME.md). CI pending; no native resume, adaptive or trained recovery yet.
+
+## v0.56 — native resume
+
+v0.54 all four workflows passed; ordered parallel records and validation confirmed on revisions 1–8 on Windows/Linux. v0.55 Python resume tests failed due to samefile on a nonexistent destination; path check corrected. Native fixed-window checkpoint callback, durable GXNJ journal, exact source replay, pause, tail recovery and no-overwrite publication implemented; dedicated native comparison against uninterrupted output added. See [RESUME.md](RESUME.md). CI pending; no parallel/adaptive/trained resume or faster source replay yet.

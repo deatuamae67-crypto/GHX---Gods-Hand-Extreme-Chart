@@ -19,6 +19,8 @@ struct WriterOptions {
     std::shared_ptr<const ModelBank> models; // explicit immutable bank: revisions 5/7
     std::size_t directory_groups=0; // 0 or 16/64/256; compact paged revision 8
     bool reuse_identical_blocks=true; // encoder-only, exact byte comparison
+    // Internal checkpoint hook; fixed windows, single worker, no model bank.
+    std::function<EncodedBlock(std::string_view,std::uint64_t)> checkpoint_encoder;
 };
 // Writes to a fresh binary stream. Caller owns publication/rollback and must
 // discard output on failure. finish() takes a Psych JSON skeleton (empty
@@ -45,6 +47,9 @@ private:
 // Convert a Psych JSON source incrementally to a new GHX path. Destination
 // must not exist. Validates the completed temporary file before publication.
 std::uint64_t pack_json(const std::filesystem::path&, const std::filesystem::path&, WriterOptions={});
+struct ResumeResult {std::uint64_t notes=0,reused_blocks=0,new_blocks=0;bool paused=false,repaired_tail=false;};
+ResumeResult resume_pack_json(const std::filesystem::path&,const std::filesystem::path&,
+                             const std::filesystem::path& journal,WriterOptions={},std::uint64_t stop_after=0);
 // Source metadata, revision and model bank are preserved; only affected blocks are recompressed.
 EditResult write_edited_archive(Reader&,std::ostream&,const std::vector<EditOperation>&,WriterOptions);
 EditResult edit_archive(const std::filesystem::path&,const std::filesystem::path&,

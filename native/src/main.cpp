@@ -35,7 +35,7 @@ void record(const ghx::NoteRecord& note) {
     if(!std::cout) throw std::runtime_error("output failed");
 }
 void usage() {
-    std::cerr << "Usage: ghx-native pack chart.json chart.ghx [--profile fast|balanced|max|v11-absolute|v12-absolute|v13-absolute|v14-absolute|v20-absolute|v21-absolute|v22-absolute|v23-absolute|v25-absolute|v26-absolute|v38-absolute|absolute] [--indexed] [--compressed-manifest] [--page-rows N | --optimize-layouts] [--compact-blocks | --optimize-headers] [--section-rows N | --section-targets N N ...] [--group-targets 16 64 256] [--train-models | --force-trained] [--adaptive-blocks | --optimize-segments] [--workers N] [--no-block-cache] [--block-size N | --optimize-blocks N N ...] [--max-notes N]\n"
+    std::cerr << "Usage: ghx-native pack chart.json chart.ghx [--profile fast|balanced|max|v11-absolute|v12-absolute|v13-absolute|v14-absolute|v20-absolute|v21-absolute|v22-absolute|v23-absolute|v25-absolute|v26-absolute|v38-absolute|absolute] [--indexed] [--compressed-manifest] [--page-rows N | --optimize-layouts] [--compact-blocks | --optimize-headers] [--section-rows N | --section-targets N N ...] [--group-targets 16 64 256] [--train-models | --force-trained] [--adaptive-blocks | --optimize-segments] [--workers N] [--no-block-cache] [--checkpoint PATH] [--stop-after-blocks N] [--block-size N | --optimize-blocks N N ...] [--max-notes N]\n"
               << "       ghx-native reframe-groups source.ghx target.ghx [--widths N N ...] [--force] [--max-notes N]\n"
               << "       ghx-native edit source.ghx target.ghx plan.json [--profile fast|balanced|max|absolute] [--block-size N] [--max-notes N] [--compressed-manifest]\n"
               << "       ghx-native embed-hierarchy|extract-hierarchy chart.ghx output.ghx [--max-notes N]\n"
@@ -196,6 +196,7 @@ int main(int argc,char** argv) {
             if(argc<4) throw std::runtime_error("missing output file");
             ghx::WriterOptions options;
             std::vector<std::size_t> targets,section_targets,group_targets;
+            std::filesystem::path checkpoint;std::uint64_t stop_after=0;
             bool explicit_size=false,compare_layouts=false,compare_segments=false,compare_headers=false,train=false,force_train=false;
             for(int i=4;i<argc;) {
                 std::string_view flag=argv[i++];
@@ -258,6 +259,13 @@ int main(int argc,char** argv) {
                         else if(value=="v38-absolute") options.profile=ghx::CompressionProfile::v38_absolute;
                         else if(value=="absolute") options.profile=ghx::CompressionProfile::absolute;
                         else throw std::runtime_error("unknown native profile");
+                    } else if(flag=="--checkpoint") {
+                        if(!checkpoint.empty())throw std::runtime_error("duplicate checkpoint");
+                        checkpoint=std::filesystem::path(std::string(value));
+                        if(checkpoint.empty())throw std::runtime_error("empty checkpoint");
+                    } else if(flag=="--stop-after-blocks") {
+                        if(stop_after)throw std::runtime_error("duplicate pause threshold");
+                        stop_after=number(value);if(!stop_after)throw std::runtime_error("invalid pause threshold");
                     } else if(flag=="--workers") {
                         auto n=number(value);
                         if(n<1 || n>4) throw std::runtime_error("workers must be 1..4");
@@ -281,6 +289,8 @@ int main(int argc,char** argv) {
                 }
             }
             const bool search=!targets.empty() || compare_layouts || compare_segments || compare_headers || !section_targets.empty() || !group_targets.empty();
+            if(stop_after && checkpoint.empty())throw std::runtime_error("pause requires checkpoint");
+            if(!checkpoint.empty() && (search || train || options.adaptive_blocks || options.workers!=1))throw std::runtime_error("checkpoint requires fixed single-worker pack without training or search");
             if(force_train && search)throw std::runtime_error("forced training requires one explicit layout");
             if(train && !search){
                 options.compact_blocks=true;if(!options.page_rows)options.page_rows=256;
@@ -310,6 +320,13 @@ int main(int argc,char** argv) {
                           << ",\"page_rows\":" << result.page_rows << ",\"section_rows\":" << result.section_rows
                           << ",\"directory_groups\":" << result.directory_groups << ",\"base_revision\":" << result.base_revision
                           << ",\"candidates\":" << result.candidates << ",\"adaptive\":" << (result.adaptive?"true":"false") << ",\"valid\":true}\n";
+                return 0;
+            }
+            if(!checkpoint.empty()){
+                auto result=ghx::resume_pack_json(argv[2],argv[3],checkpoint,options,stop_after);
+                std::cout << "{\"actual_notes\":" << result.notes << ",\"reused_blocks\":" << result.reused_blocks
+                          << ",\"new_blocks\":" << result.new_blocks << ",\"repaired_tail\":" << (result.repaired_tail?"true":"false")
+                          << ",\"paused\":" << (result.paused?"true":"false") << ",\"valid\":" << (result.paused?"false":"true") << "}\n";
                 return 0;
             }
             auto n=ghx::pack_json(argv[2],argv[3],options);
