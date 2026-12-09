@@ -115,3 +115,12 @@ Codec 26 adds eight immutable rANS models to the compact column
 directory. Blocks remain independently decodable, with no external
 model table or prior-block state. Absolute compares the new candidate;
 v26-absolute retains the previous codec set. See [PRESET.md](PRESET.md). Archive-trained models, real charts, extreme-scale and security gates remain open.
+
+
+## v0.28 — archive-trained statistical models
+
+Experimental revision 5 and codec 27 store a shared bank of five
+trained rANS frequency tables in the authenticated root. Python
+train_models.py compares the entire candidate against its revision 4
+source. The native reader supports independent block decoding using
+the bank; native training/writing remains outstanding. See [TRAINED.md](TRAINED.md). No change to prior codecs or default writers.

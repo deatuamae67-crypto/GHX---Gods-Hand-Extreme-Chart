@@ -126,6 +126,36 @@ def main():
         assert (report["bytes"],report["revision"])==(size,4 if compact else 3)
         assert selected.read_bytes()==winner.read_bytes()
         print("native revision 4 compact blocks, Python parity and corruption OK",flush=True)
+        from test_trained import raw_archive,replace_bank
+        import train_models
+        # Force stored source to guarantee use of the new trained codec.
+        for indexed in (False,True):
+            source=root/f"trained-source-{indexed}.ghx";target=root/f"trained-{indexed}.ghx"
+            # Single section for the fixture.
+            raw_archive(source,notes,rows=8,indexed=indexed)
+            result=train_models.train(source,target,500,force=True)
+            assert result["trained_blocks"]>0
+            wanted=b"".join(struct.pack("<II",0,len(data))+data for note in notes
+                            for data in [ghx.encode_json(note).encode()])
+            assert run("records",target)==wanted
+            assert json.loads(run("validate",target))["actual_notes"]==500
+            assert json.loads(run("inspect",target))["revision"]==5
+            with paged.PagedReader(target) as reader:
+                for i in (0,reader.block_count//2,reader.block_count-1):
+                    assert run("block",target,i)==b"".join(struct.pack("<II",0,len(data))+data
+                          for note in notes[i*8:(i+1)*8] for data in [ghx.encode_json(note).encode()])
+                bank=reader.models
+            for mode in ("range","overlap"):
+                want=b"".join(struct.pack("<II",0,len(data))+data for note in notes
+                    if note[0]<300 and (note[0]>=-200 or (mode=="overlap" and note[0]+max(0,note[2])>-200))
+                    for data in [ghx.encode_json(note).encode()])
+                assert run(mode,target,-200,300)==want
+                if indexed:assert run(mode,target,-200,300,"--trusted-index")==want
+            original=target.read_bytes()
+            for bad in (bank[:-1],[[1]*256]*5,[[16]*256]*5):
+                target.write_bytes(original);replace_bank(target,bad)
+                run("validate",target,ok=False)
+        print("native revision 5 trained model bank, selective access and invalid bank OK",flush=True)
         # Direct native writes, independent Python validation, deterministic workers.
         for indexed in (False,True):
             for width in (1,3,256):
