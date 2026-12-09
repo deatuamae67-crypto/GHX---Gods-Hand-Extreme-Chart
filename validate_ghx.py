@@ -359,7 +359,113 @@ def inverse_compact_columns(data, n):
     return inverse_mixed(expanded+data[cursor:], n)
 
 
+def inverse_binary(data, expected):
+    """Independent inverse of codec 16, with explicit bounded row tokens."""
+    limit=8*1024**2
+    pos=0
+    def take(n):
+        nonlocal pos
+        require(0<=n<=len(data)-pos,"truncated binary directory")
+        b=data[pos:pos+n];pos+=n;return b
+    def var():
+        n=0
+        for i in range(10):
+            b=take(1)[0]
+            require(i<9 or b<=1,"oversized binary integer")
+            n+=(b%128)*128**i
+            if b<128:
+                require(not i or b!=0,"noncanonical binary integer")
+                return n
+        raise ValueError("unterminated binary integer")
+    rows=var()
+    require(0<rows<=expected//8 and expected<=limit,"invalid binary row count")
+    entries=[]
+    for i in range(5):
+        mode,codec=take(2);length,stored=var(),var()
+        require(mode in (0,1) and (not mode or 1<=i<=3) and
+                codec in (0,1,2,3,7,9,12,13) and 0<stored<=length<=limit,
+                "invalid binary directory")
+        entries.append((mode,codec,length,stored))
+
+    def numeric(stream):
+        offset=0
+        def read(n):
+            nonlocal offset
+            require(0<=n<=len(stream)-offset,"truncated binary numeric stream")
+            b=stream[offset:offset+n];offset+=n;return b
+        scale,style,order,method=read(4)
+        require(scale<=12 and style<=2 and order<=3 and method<=2,"invalid numeric format")
+        scales=None
+        if style==1:scales=[read(1)[0]]*rows
+        elif style==2:
+            raw=read((rows+1)//2)
+            scales=[(raw[i//2]>>(4*(i%2)))%16 for i in range(rows)]
+            require(rows%2==0 or raw[-1]<16,"nonzero scale padding")
+        out=bytearray();last=gap=0
+        for base in range(0,rows,128):
+            count=min(128,rows-base);w=read(1)[0]
+            if method==0:
+                require(w<=64,"invalid bit width")
+                x=int.from_bytes(read((count*w+7)//8),"little")
+                values=[]
+                for _ in range(count):
+                    values.append(x%2**w);x>>=w
+                require(x==0,"nonzero bit padding")
+            elif method==2:
+                require(w<=8,"invalid plane width")
+                raw=read(w*count)
+                values=[int.from_bytes(raw[i::count],"little") for i in range(count)]
+            else:
+                require(w<=63,"invalid Rice parameter")
+                used=0;current=0
+                def bit():
+                    nonlocal used,current
+                    if not used:current=read(1)[0];used=8
+                    v=current%2;current//=2;used-=1
+                    return v
+                values=[]
+                for _ in range(count):
+                    q=0
+                    while bit()==0:
+                        q+=1;require(q<=127,"oversized Rice quotient")
+                    v=q*2**w+sum(bit()*2**j for j in range(w))
+                    require(v<2**64,"oversized Rice residual")
+                    values.append(v)
+                require(current==0,"nonzero Rice padding")
+            for j,r in enumerate(values):
+                if order==3:
+                    v=(last%2**64)^r
+                    if v>=2**63:v-=2**64
+                else:
+                    v=(0,last,last+gap)[order]+(r//2 if r%2==0 else -r//2)
+                require(abs(v)<=10**18,"binary coefficient out of bounds")
+                gap=v-last;last=v
+                s=scale if scales is None else scales[base+j]
+                require(s<=scale,"invalid scale")
+                if scales is None:
+                    while s and v%10==0:v//=10;s-=1
+                else:
+                    v,rem=divmod(v,10**(scale-s));require(rem==0,"inexact scale")
+                whole,frac=divmod(abs(v),10**s)
+                token=("-" if v<0 else "")+str(whole)
+                if s:token+="."+str(frac).zfill(s)
+                b=token.encode("ascii")
+                out.extend((13,len(b)));out.extend(b)
+                require(len(out)<=limit,"expanded numeric column exceeds limit")
+        require(offset==len(stream),"trailing binary numeric bytes")
+        return bytes(out)
+    columns=[]
+    for mode,codec,n,stored in entries:
+        column=decode(codec,take(stored),n)
+        columns.append(numeric(column) if mode else column)
+        require(24+sum(map(len,columns))<=limit,"expanded columns exceed limit")
+    require(pos==len(data),"trailing binary directory data")
+    return inverse_columns(struct.pack("<6I",rows,*map(len,columns))+b"".join(columns),expected)
+
+
 def decode(codec, data, n):
+    if codec == 16:
+        return inverse_binary(data,n)
     if codec == 13:
         return inverse_arithmetic(data, n)
     if codec == 14:
