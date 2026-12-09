@@ -268,6 +268,83 @@ S mixed(V data,std::size_t n,bool compact) {
     }
     check(c.done(),"trailing mixed data"); return restore(rows,views,n);
 }
+S binary_numeric(V data,U rows) {
+    Cursor c{data};
+    unsigned scale=c.byte(),style=c.byte(),order=c.byte(),method=c.byte();
+    check(scale<=12 && style<=2 && order<=3 && method<=2,"invalid binary numeric header");
+    unsigned fixed=style==1?c.byte():0;
+    V scales=style==2?c.take(static_cast<std::size_t>((rows+1)/2)):V{};
+    check(style!=2 || rows%2==0 || static_cast<unsigned char>(scales.back())<16,"nonzero scale padding");
+    S out;I previous=0,gap=0;
+    for(U base=0;base<rows;base+=128) {
+        auto n=std::min<U>(128,rows-base);unsigned width=c.byte();
+        check(width<=(method==0?64u:method==1?63u:8u),"invalid binary width");
+        V planes=method==2?c.take(static_cast<std::size_t>(n*width)):V{};
+        unsigned acc=0,used=0;
+        auto bit=[&]() {
+            if(!used) {acc=c.byte();used=8;}
+            unsigned b=acc&1;acc>>=1;--used;return b;
+        };
+        auto read_bits=[&](unsigned k) {
+            U x=0;for(unsigned i=0;i<k;++i) x|=U(bit())<<i;return x;
+        };
+        for(U j=0;j<n;++j) {
+            U residual=0;
+            if(method==0) residual=read_bits(width);
+            else if(method==2) {
+                for(unsigned b=0;b<width;++b) residual|=U(static_cast<unsigned char>(planes[b*n+j]))<<(8*b);
+            } else {
+                U q=0;while(!bit()) {++q;check(q<=127,"Rice quotient exceeds limit");}
+                check(q<=(std::numeric_limits<U>::max()>>width),"Rice residual overflow");
+                residual=(q<<width)|read_bits(width);
+            }
+            I value;
+            if(order==3) {
+                U x=U(previous)^residual;
+                value=(x>>63)?-I(~x)-1:I(x);
+            } else {
+                I prediction=order==0?0:order==1?previous:previous+gap;
+                value=add(prediction,signed_var(residual));
+            }
+            check(value>=-1000000000000000000LL && value<=1000000000000000000LL,"binary coefficient out of range");
+            gap=value-previous;previous=value;
+            unsigned s=style==0?scale:style==1?fixed:
+                (static_cast<unsigned char>(scales[(base+j)/2])>>(4*((base+j)%2)))&15;
+            check(s<=scale,"invalid original scale");
+            if(style==0) {while(s && value%10==0) {value/=10;--s;}}
+            else for(unsigned k=s;k<scale;++k) {
+                check(value%10==0,"inexact original scale");value/=10;
+            }
+            S token=std::to_string(value<0?-value:value);
+            if(token.size()<=s) token.insert(0,s+1-token.size(),'0');
+            if(s) token.insert(token.size()-s,1,'.');
+            if(value<0) token.insert(token.begin(),'-');
+            check(out.size()+2+token.size()<=max_block,"expanded numeric column exceeds limit");
+            out.push_back(13);put_var(out,token.size());out+=token;
+        }
+        check(!acc,"nonzero binary padding");
+    }
+    check(c.done(),"trailing binary numeric bytes");return out;
+}
+S binary_columns(V data,std::size_t n) {
+    Cursor c{data};U rows=c.var();
+    check(rows>0 && rows<=n/8,"invalid binary row count");
+    struct Entry {unsigned mode,codec;U length,stored;};
+    std::array<Entry,5> entries{};
+    for(unsigned i=0;i<5;++i) {
+        auto& e=entries[i];e.mode=c.byte();e.codec=c.byte();e.length=c.var();e.stored=c.var();
+        check(e.mode<=1 && (!e.mode || (i>=1 && i<=3)) && subcodec(e.codec) &&
+              e.stored>0 && e.stored<=e.length && e.length<=max_block,"invalid binary directory");
+    }
+    std::array<S,5> columns;std::array<V,5> views;U total=24;
+    for(unsigned i=0;i<5;++i) {
+        auto e=entries[i];
+        auto raw=decode_block(e.codec,c.take(static_cast<std::size_t>(e.stored)),static_cast<std::size_t>(e.length));
+        columns[i]=e.mode?binary_numeric(raw,rows):std::move(raw);views[i]=columns[i];
+        total+=columns[i].size();check(total<=max_block,"expanded binary columns exceed limit");
+    }
+    check(c.done(),"trailing binary directory");return restore(rows,views,n);
+}
 }
 std::string decode_block(unsigned codec,V data,std::size_t expected) {
     check(expected>0 && expected<=max_block && !data.empty() && data.size()<=max_block,"invalid block bounds");
@@ -276,6 +353,7 @@ std::string decode_block(unsigned codec,V data,std::size_t expected) {
         case 9: return rans(data,expected);
         case 12: return context(data,expected);
         case 13: return arithmetic(data,expected);
+        case 16: return binary_columns(data,expected);
         case 11: case 15: return mixed(data,expected,codec==15);
         case 4: case 5: case 6: case 8: case 10: case 14: {
             Cursor c{data}; auto size=c.little(4);
