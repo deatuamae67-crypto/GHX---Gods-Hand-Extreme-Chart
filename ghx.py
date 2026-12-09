@@ -224,9 +224,9 @@ def compress(raw, profile):
         offer(1+shift, prefix + zlib.compress(data, 1 if profile == "fast" else 9))
         if profile != "fast":
             offer(2+shift, prefix + bz2.compress(data, compresslevel=9))
-        if profile in ("legacy-max", "max", "v02-absolute", "v03-absolute", "absolute"):
+        if profile in ("legacy-max", "max", "v02-absolute", "v03-absolute", "v04-absolute", "absolute"):
             offer(3+shift, prefix + lzma.compress(data, format=lzma.FORMAT_XZ, preset=6))
-        if profile in ("v02-absolute", "v03-absolute", "absolute"):
+        if profile in ("v02-absolute", "v03-absolute", "v04-absolute", "absolute"):
             for strategy in (zlib.Z_FILTERED, zlib.Z_RLE, zlib.Z_HUFFMAN_ONLY):
                 obj = zlib.compressobj(9, zlib.DEFLATED, 15, 9, strategy)
                 offer(1+shift, prefix + obj.compress(data) + obj.flush())
@@ -236,7 +236,7 @@ def compress(raw, profile):
                 offer(3+shift, prefix + lzma.compress(data, format=lzma.FORMAT_XZ, preset=preset))
 
     def try_new(data, filtered=False):
-        if profile not in ("v03-absolute", "absolute"):
+        if profile not in ("v03-absolute", "v04-absolute", "absolute"):
             return
         prefix = struct.pack("<I", len(data)) if filtered else b""
         if zstd is not None:
@@ -286,7 +286,7 @@ def compress(raw, profile):
         packed = arithmetic_candidate(raw)
         if packed is not None:
             offer(13, packed)
-    if profile in ("balanced", "max", "v02-absolute", "v03-absolute", "absolute"):
+    if profile in ("balanced", "max", "v02-absolute", "v03-absolute", "v04-absolute", "absolute"):
         filtered = ghx_columns.transform(raw)
         if len(filtered) <= MAX_BLOCK:
             try_codecs(filtered, shift=3, prefix=struct.pack("<I", len(filtered)))
