@@ -22,6 +22,8 @@ import ghx_ieee
 import ghx_entropy
 import ghx_cross
 from test_context import forced as force_context
+from test_raw_lzma import forced as force_lzma
+import ghx_lzma
 from test_entropy import forced as force_entropy
 from test_ieee import exact_tokens, forced as force_ieee
 from test_binary import make_rows, forced
@@ -94,7 +96,7 @@ def main():
         return p.stdout
     with tempfile.TemporaryDirectory() as tmp:
         path=Path(tmp)/"forced.ghx"
-        cases=codecs(raw)+[(20,force_context(raw))]
+        cases=codecs(raw)+[(20,force_context(raw)),(21,b"\0"+ghx_lzma.encode(raw)),(21,b"\1"+struct.pack("<I",len(ghx_columns.transform(raw)))+ghx_lzma.encode(ghx_columns.transform(raw))),(22,force_lzma(raw))]
         for codec,packed in cases:
             path.write_bytes(archive([(codec,raw,packed,500)]))
             assert json.loads(run("validate",path))["actual_notes"]==500

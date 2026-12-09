@@ -37,7 +37,7 @@ def main():
         fixture=root/"raw.bin"
         fixture.write_bytes(raw)
         subprocess.run([str(args.encoder_test.resolve()),str(fixture),str(root)],check=True,timeout=120)
-        for codec in range(21):
+        for codec in range(23):
             packed=(root/f"{codec}.bin").read_bytes()
             assert ghx.decompress(codec,packed,len(raw))==raw,codec
             assert validate_ghx.decode(codec,packed,len(raw))==raw,codec
@@ -50,6 +50,12 @@ def main():
         subprocess.run([str(args.encoder_test.resolve()),"--decode","20",
                         str(context_path),str(fixture)],check=True,timeout=60)
         print("native higher-order context column and plane substreams verified",flush=True)
+        from test_raw_lzma import forced_plane as lzma_plane
+        raw,packed=lzma_plane();fixture.write_bytes(raw)
+        lzma_path=root/"lzma-plane.bin";lzma_path.write_bytes(packed)
+        subprocess.run([str(args.encoder_test.resolve()),"--decode","22",
+                        str(lzma_path),str(fixture)],check=True,timeout=60)
+        print("native raw LZMA2 residual plane verified",flush=True)
         # A second native-encoded fixture must exercise IEEE mode, not just legacy columns.
         import ghx_columns
         raw=make_rows(exact_tokens(500))
