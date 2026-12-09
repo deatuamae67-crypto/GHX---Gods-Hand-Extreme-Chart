@@ -6,10 +6,10 @@ generation, deduplication or rounding is allowed. Paging is optional and is
 not necessarily a compression improvement. Existing GHX revisions 1/2
 remain the stable interoperable formats.
 
-Revision 3 is an experimental Python implementation, not a frozen wire
-contract. Native readers/writers, temporal-query engine, transactional editor
-and THR converter do not directly support revision 3 yet. Restore to
-revision 1/2 for those tools. No engine integration or external record-list
+Revision 3 is experimental, not a frozen wire contract. Python writers and
+Python/C++ readers support it, including native exact temporal queries.
+Native writers, transactional editor and THR converter do not yet directly
+write revision 3. Restore to revision 1/2 for those tools. No engine integration or external record-list
 evaluation is performed before the standalone format is complete.
 
 ## Layout
@@ -75,8 +75,11 @@ It walks the complete physical block region and checks every individual
 decoded record, section order, block hashes, actual counts, exact temporal
 bounds, page and directory framing, and computes a SHA-256 of the entire
 ordered raw record stream. Merely opening or visiting one page is not
-validation of the entire archive. No trusted temporal pruning API exists
-yet. Hierarchical temporal search and native parity remain outstanding.
+validation of the entire archive. The native temporal engine supports verified opening (default) and explicit
+trusted-index opening for revision 3. The latter is not full certification:
+unvisited blocks and their bounds remain unverified. A visited indexed
+block always has its actual temporal bounds independently recomputed.
+Persistent hierarchical indexing and native writing remain outstanding.
 
 ## Commands
 
@@ -101,3 +104,47 @@ resource limits. There is no claim of petabyte-scale certification.
 The current benchmark intentionally uses small 256-byte block targets to
 exercise many directory pages; it is not an Absolute compression benchmark.
 Always compare total archive bytes, with equivalent metadata and notes.
+
+
+## Native paged reader and two-level query
+
+The native Reader authenticates the root and streams through the fixed
+directory at opening, then keeps one decoded page in its directory cache.
+The public blocks(), indexed(), block_bounds(), directory_pages() and
+directory_page_rows() methods work for revision 3 (page counts/width are
+zero for earlier revisions). The legacy temporal_index() vector is only
+populated for revision 2; use block_bounds() for either indexed revision.
+manifest_json() returns the expanded root JSON in revision 3, not a flat
+revision 1/2 manifest. A Reader is not thread-safe. Prefetch workers use
+separate Reader instances, each with its own root and page cache.
+
+The native TemporalReader verifies every record by default. Revision 3
+does not allocate the old per-block flat temporal index. After validation,
+it may derive one min-start/max-start/max-end summary per page, subject to
+StreamingOptions::index_bytes. If the summary vector and retained decimal
+strings do not fit, it discards all summaries and falls back to a
+sequential page/block index scan; this does not change results. The
+page_summaries statistic reports the number retained. These derived
+summaries are not persisted, so the file size is unchanged. Query results
+are streamed in original archive order. Both levels use exact decimal
+comparison, including positive sustain overlap. The summary scan is
+linear in the number of pages, not a persistent logarithmic search tree.
+
+Trusted-index mode skips initial note validation and does not derive page
+summaries. It may prune using unverified page bounds, so it is only
+appropriate for immutable archives already independently validated.
+Every visited indexed block still checks its hash, framing, individual
+records, count and actual bounds. Unindexed archives fall back to verified
+opening. A streaming callback may have received records before a later
+error; consumers must discard output on failure.
+
+```sh
+ghx-native inspect chart-paged.ghx
+ghx-native validate chart-paged.ghx --max-notes 10000000
+ghx-native range chart-paged.ghx 1000 2000
+ghx-native overlap chart-paged.ghx 1000 2000
+```
+
+The root chart skeleton is still materialized and the page cache is separate
+from the note block cache and the optional summary budget. This is not a
+total RSS limit. The current native writer still emits revisions 1/2.

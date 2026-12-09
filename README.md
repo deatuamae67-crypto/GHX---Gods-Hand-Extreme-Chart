@@ -337,8 +337,13 @@ loads the chart skeleton and scans directory entries when opening.
 
 See [PAGED.md](docs/PAGED.md) for wire details, commands and limitations.
 This is experimental and optional; revision 1/2 remains the stable format.
-Native revision 3 support, hierarchical temporal querying, section metadata
-paging and large real-chart validation are outstanding. The format's
+Native revision 3 reading and exact temporal queries are supported, with
+optional derived page summaries under the index budget. Native writing,
+persistent hierarchy, section metadata paging and large real-chart
+validation are outstanding. The format's
 primary goal remains maximum practical lossless compression with every
 individual note preserved. Engine integration and external record-list
 evaluation remain deferred until standalone completion.
+
+Native revision 3 commands are documented in [PAGED.md](docs/PAGED.md).
+The new in-memory page-summary level adds zero bytes to the archive.

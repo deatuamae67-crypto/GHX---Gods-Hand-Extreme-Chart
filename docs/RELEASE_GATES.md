@@ -15,7 +15,7 @@ not merely the presence of a test or workflow.
 | THR compatibility | Numbered TBL v1 subset; extras.bin and legacy formats outstanding |
 | Bounded streaming scale | 250k end-to-end synthetic regression passed in v0.16 |
 | Real chart corpus | Outstanding; compare selected parts with identical notes and metadata |
-| Large metadata / index scalability | 65 MiB regression passed; experimental Python revision 3 paged directory implemented; native parity, hierarchical index and chart skeleton paging outstanding |
+| Large metadata / index scalability | 65 MiB regression passed; experimental revision 3 Python writer and Python/C++ readers implemented; native writing, persistent hierarchy and chart skeleton paging outstanding |
 | Reproducible standalone packages | Outstanding; include dependencies, build provenance, checksums and instructions |
 | Record-list eligibility | Evaluation deferred until standalone format complete; external approval not guaranteed |
 
@@ -48,3 +48,8 @@ not modify the Gods Hand engine until the user expressly authorizes it.
 
 
 Revision 3 is experimental, not a release gate closure. The flat revision 1/2 readers remain supported. Compare the smallest full archive across compatible representations rather than forcing pagination for small charts. No external list submission before standalone completion.
+
+
+The native revision 3 two-level query derives summaries in memory under
+an explicit budget and falls back to sequential page scans. It does not
+increase archive size. This is not a persistent hierarchical directory.

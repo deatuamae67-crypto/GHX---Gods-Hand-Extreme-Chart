@@ -267,3 +267,14 @@ node budget. Do not modify environment variables concurrently with an operation.
 GHXZ uses a u32 expanded length; larger manifests use plain GHXE. Native
 compression and inflation use bounded chunks and do not rely on zlib's
 aggregate counters. See [MANIFEST_BUDGET.md](../docs/MANIFEST_BUDGET.md).
+
+
+## v0.18 experimental paged reading
+
+Native validate, records, block, inspect, range and overlap accept revision 3.
+The Reader loads one directory page at a time and authenticates the entire
+directory by streaming. The default TemporalReader validates all records
+then optionally retains page summaries within its index budget. Small
+budgets fall back to page scans. Trusted-index opening is not validation.
+See [PAGED.md](../docs/PAGED.md) for the full limitations. Native pack
+still writes revisions 1/2, not revision 3.
