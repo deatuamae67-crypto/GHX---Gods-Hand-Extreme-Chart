@@ -25,3 +25,7 @@ jobs:
       - name: Synthetic compression benchmark
         if: matrix.os == 'ubuntu-latest' && matrix.python == '3.12'
         run: python bench_synthetic.py --notes 20000
+
+      - name: THR versus GHX benchmark (20000 explicit notes)
+        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.12'
+        run: python thr_benchmark.py --notes 20000
