@@ -68,3 +68,7 @@ Native model-bank entry validation rejects invalid frequencies and sums even for
 ## v0.44 — direct three-way comparison and lexical parsers
 
 The deterministic codec mutations now exercise native decoding in a bounded binary batch, comparing exact success bytes and rejection with both Python implementations, including codec 27 with the same uniform bank. Actual discrepant payloads are saved to the corpus. A separate coverage-guided JSON target bypasses container hashes and exercises note validation and edit-plan parsing directly, including exact decimal tokens, UTF-8/escape boundaries, depth, duplicate keys and uint64/uint32 ordinal limits. It requests 25,000 additional runs. Native sanitizer failures are not suppressed; the completed runs must be inspected before claiming validation.
+
+## Recorded result — commit b590d7d
+
+[Security workflow 48379608014](https://github.com/deatuamae67-crypto/GHX---Gods-Hand-Extreme-Chart/actions/runs/48379608014) completed successfully. 1,073 deterministic codec cases across all 29 official IDs agreed in all three decoders. 229 archive cases covered revisions 1–8; 12 valid banks, 48 invalid banks and nine expansion-boundary cases passed. The four instrumented campaigns completed 25,000 codec, 10,000 bank, 10,000 archive/hierarchy and 25,000 lexical JSON/edit-parser executions (70,000 total), without a reported sanitizer failure in that run. These figures are bounded empirical evidence, not exhaustive proof.

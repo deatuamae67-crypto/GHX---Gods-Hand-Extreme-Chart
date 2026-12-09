@@ -35,9 +35,15 @@ class GroupedLayoutSearchTests(unittest.TestCase):
         size, rows = 96, 1
         for revision, section_rows in ((3, 0), (4, 0), (6, 2)):
             base = self.root / f"base-{revision}.ghx"
-            self.assertEqual(paged.pack(self.source, base, "fast", size, rows,
-                                        True, self.count, False,
-                                        revision != 3, section_rows), self.count)
+            if revision == 4:
+                # Match the optimizer's compact reframe path, not a second
+                # independently encoded baseline. No section paging here.
+                self.assertEqual(paged.reframe(self.root / "base-3.ghx", base,
+                                               True, max_notes=self.count), self.count)
+            else:
+                self.assertEqual(paged.pack(self.source, base, "fast", size, rows,
+                                            True, self.count, False,
+                                            revision != 3, section_rows or None), self.count)
             variants = [(base, revision)]
             if revision != 3:
                 trained = self.root / f"trained-{revision}.ghx"
