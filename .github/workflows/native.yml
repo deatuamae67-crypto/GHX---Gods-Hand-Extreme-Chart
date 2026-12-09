@@ -8,6 +8,7 @@ on:
       - 'tests/temporal_conformance.py'
       - 'tests/native_writer_conformance.py'
       - 'native_benchmark.py'
+      - 'native_pack_benchmark.py'
       - '.github/workflows/native.yml'
   pull_request:
   workflow_dispatch:
@@ -33,6 +34,8 @@ jobs:
           python -c "from pathlib import Path; from bench_synthetic import fixture; fixture(Path('native-bench.json'),'typed',100000)"
           python ghx.py pack native-bench.json native-bench.ghx --profile v04-absolute
           python native_benchmark.py build/native/ghx-native native-bench.ghx
+      - name: Native compression benchmark (20000 explicit synthetic notes)
+        run: python native_pack_benchmark.py build/native/ghx-native --notes 20000
   windows:
     runs-on: windows-latest
     steps:
