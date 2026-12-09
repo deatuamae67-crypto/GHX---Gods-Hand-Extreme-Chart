@@ -8,6 +8,7 @@ on:
       - 'tests/test_binary.py'
       - 'tests/test_ieee.py'
       - 'tests/test_entropy.py'
+      - 'tests/test_cross.py'
       - 'validate_ghx.py'
       - 'tests/native_conformance.py'
       - 'tests/temporal_conformance.py'

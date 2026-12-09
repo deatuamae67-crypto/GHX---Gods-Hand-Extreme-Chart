@@ -14,7 +14,7 @@ def main():
     p.add_argument("source", type=Path)
     p.add_argument("--max-notes", type=int, default=ghx.DEFAULT_LIMIT)
     p.add_argument("--profiles", nargs="+", choices=ghx.PROFILES,
-                   default=["legacy-max", "v02-absolute", "v03-absolute", "v04-absolute", "v11-absolute", "v12-absolute", "v13-absolute", "absolute"])
+                   default=["legacy-max", "v02-absolute", "v03-absolute", "v04-absolute", "v11-absolute", "v12-absolute", "v13-absolute", "v14-absolute", "absolute"])
     p.add_argument("--block-size", type=int, default=1 << 20)
     args = p.parse_args()
     size = args.source.stat().st_size

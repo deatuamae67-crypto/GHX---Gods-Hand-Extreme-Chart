@@ -14,6 +14,8 @@ from native_conformance import rows as fixture_rows
 from test_ieee import exact_tokens, make_rows, forced as force_ieee
 import ghx_ieee
 import ghx_entropy
+import ghx_cross
+from test_cross import fixture_rows as cross_rows, choose as cross_choose
 from test_entropy import forced as force_entropy, forced_models
 
 
@@ -34,7 +36,7 @@ def main():
         fixture=root/"raw.bin"
         fixture.write_bytes(raw)
         subprocess.run([str(args.encoder_test.resolve()),str(fixture),str(root)],check=True,timeout=120)
-        for codec in range(19):
+        for codec in range(20):
             packed=(root/f"{codec}.bin").read_bytes()
             assert ghx.decompress(codec,packed,len(raw))==raw,codec
             assert validate_ghx.decode(codec,packed,len(raw))==raw,codec
@@ -79,6 +81,14 @@ def main():
                             str(forced_path),str(fixture)],check=True,timeout=60)
             print("native entropy plane codec",codec,"OK",flush=True)
         print("native IEEE and entropy extreme-value render tests passed",flush=True)
+        raw=cross_rows()
+        fixture.write_bytes(raw)
+        for mode in range(4):
+            forced_path=root/"cross-forced.bin"
+            forced_path.write_bytes(ghx_cross.encode(raw,mode,cross_choose))
+            subprocess.run([str(args.encoder_test.resolve()),"--decode","19",
+                            str(forced_path),str(fixture)],check=True,timeout=60)
+            print("native cross-field mode",mode,"OK",flush=True)
         src=root/"source.json"
         rng=random.Random(921)
         rows=[[i*125,i%8,0,"Normal",{"tag":"a,b"}] for i in range(600)]

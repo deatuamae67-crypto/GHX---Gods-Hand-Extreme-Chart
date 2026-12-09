@@ -40,7 +40,7 @@ def real_thr(source,part,max_notes):
                           "bytes":source.stat().st_size,
                           "comparable_to_selected_part":False,
                           "note":"Original may contain multiple parts/extra ZIP metadata"}),flush=True)
-        for profile in ("v13-absolute","absolute"):
+        for profile in ("v14-absolute","absolute"):
             path=root/(profile+".ghx")
             start=perf_counter()
             count=thr.import_thr(source,path,part=part,profile=profile,max_notes=max_notes)
@@ -49,7 +49,7 @@ def real_thr(source,part,max_notes):
             print(json.dumps({"fixture":"real-thr","format":"GHX "+profile,"notes":count,
                               "bytes":path.stat().st_size,"seconds":elapsed,"verified":True}),flush=True)
         archive=root/"absolute.ghx"
-        assert archive.stat().st_size<=(root/"v13-absolute.ghx").stat().st_size
+        assert archive.stat().st_size<=(root/"v14-absolute.ghx").stat().st_size
         methods=[("THR store",0),("THR deflate",8),("THR lzma",14)]
         if ghx.zstd is not None:methods.append(("THR zstd",93))
         for name,method in methods:
@@ -78,12 +78,12 @@ def main():
         for kind in ("regular","dense","typed","irregular","ieee-exact"):
             src=root/(kind+".json")
             fixture(src,kind,args.notes)
-            baseline=root/(kind+"-v13.ghx")
+            baseline=root/(kind+"-v14.ghx")
             start=perf_counter()
-            ghx.pack(src,baseline,"v13-absolute")
+            ghx.pack(src,baseline,"v14-absolute")
             assert ghx.verify(baseline,src)==args.notes
             assert validate_ghx.validate(baseline)["actual_notes"]==args.notes
-            print(json.dumps({"fixture":kind,"format":"GHX v0.13","notes":args.notes,
+            print(json.dumps({"fixture":kind,"format":"GHX v0.14","notes":args.notes,
                               "bytes":baseline.stat().st_size,"seconds":perf_counter()-start,"verified":True}),flush=True)
             archive=root/(kind+".ghx")
             start=perf_counter()

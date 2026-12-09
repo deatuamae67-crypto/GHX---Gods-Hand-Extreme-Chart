@@ -20,6 +20,7 @@ import ghx_arithmetic
 import ghx_binary
 import ghx_ieee
 import ghx_entropy
+import ghx_cross
 from test_entropy import forced as force_entropy
 from test_ieee import exact_tokens, forced as force_ieee
 from test_binary import make_rows, forced
@@ -134,6 +135,11 @@ def main():
             print("native entropy predictor",numeric[1],"OK",flush=True)
         # All six entropy predictors have a finite, explicit record stream.
         assert len(list(ghx_entropy.candidates(tokens,ghx.zstd)))==6
+        for mode in range(4):
+            packed=ghx_cross.encode(raw,mode,lambda d:min([(0,d),(1,zlib.compress(d))],key=lambda x:len(x[1])))
+            path.write_bytes(archive([(19,raw,packed,500)]))
+            assert run("records",path)==raw
+            print("native cross-field mode",mode,"OK",flush=True)
         # Multiple blocks, global ordering, empty chart and truncation.
         first=b"".join(struct.pack("<II",0,len(n))+n for n in (b"[0,0,0]",b"[1,0,0]"))
         second=struct.pack("<II",1,7)+b"[2,1,0]"
@@ -155,7 +161,7 @@ def main():
         # Real encoder output, including identical duplicates and exact decimals.
         src=Path(tmp)/"source.json"
         src.write_text('{"song":{"notes":[{"sectionNotes":[[1.234567890123456789,0,0],[1.234567890123456789,0,0],[2,1,0,"x"]]}]}}',encoding="utf-8")
-        for profile in ("legacy-max","v02-absolute","v03-absolute","v04-absolute","v11-absolute","v12-absolute","v13-absolute","absolute"):
+        for profile in ("legacy-max","v02-absolute","v03-absolute","v04-absolute","v11-absolute","v12-absolute","v13-absolute","v14-absolute","absolute"):
             ghx.pack(src,path,profile,32)
             expected=bytearray()
             with ghx.Reader(path) as reader:
@@ -163,7 +169,21 @@ def main():
                     encoded=ghx.encode_json(note).encode()
                     expected.extend(struct.pack("<II",section,len(encoded))+encoded)
             assert run("records",path)==expected
-        print("all native conformance tests passed",flush=True)
+        # Compressed manifest readback with both revisions and exact record bytes.
+        src.write_text('{"song":{"notes":[{"sectionNotes":[[1,0,0],[1,0,0]],"custom":"'+
+                       'metadata'*1000+'"}]}}',encoding="utf-8")
+        for indexed in (False,True):
+            ghx.pack(src,path,"fast",indexed=indexed)
+            dest=Path(tmp)/("meta-"+str(indexed)+".ghx")
+            assert ghx.repack_manifest(path,dest)["compressed"]
+            assert run("records",dest)==run("records",path)
+            assert json.loads(run("validate",dest))["actual_notes"]==2
+            data=dest.read_bytes()
+            with ghx.Reader(dest) as reader:off=reader.end
+            envelope=data[off:-52]+b"\0"
+            dest.write_bytes(data[:off]+envelope+ghx.FOOTER.pack(b"GHXZ",off,len(envelope),ghx.digest(envelope)))
+            run("validate",dest,ok=False)
+        print("native compressed manifests and all native conformance tests passed",flush=True)
 
 
 if __name__=="__main__":
