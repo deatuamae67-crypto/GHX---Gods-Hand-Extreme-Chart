@@ -3,6 +3,7 @@
 #include "ghx/reader.hpp"
 #include <memory>
 #include <ostream>
+#include <vector>
 namespace ghx {
 struct WriterOptions {
     CompressionProfile profile=CompressionProfile::balanced;
@@ -29,4 +30,12 @@ private:
 // Convert a Psych JSON source incrementally to a new GHX path. Destination
 // must not exist. Validates the completed temporary file before publication.
 std::uint64_t pack_json(const std::filesystem::path&, const std::filesystem::path&, WriterOptions={});
+struct OptimizationResult {
+    std::uint64_t notes;
+    std::size_t block_size;
+    std::uintmax_t bytes;
+};
+// Compare full validated archives at a finite set of block targets.
+OptimizationResult optimize_json(const std::filesystem::path&, const std::filesystem::path&,
+                                 WriterOptions, std::vector<std::size_t> block_sizes);
 }
