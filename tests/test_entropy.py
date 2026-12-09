@@ -1,0 +1,89 @@
+from decimal import Decimal
+import random
+import struct
+import unittest
+
+import ghx
+import ghx_binary
+import ghx_columns as c
+import ghx_entropy as entropy
+import ghx_ieee as ieee
+import validate_ghx as validator
+from test_ieee import exact_tokens, make_rows
+
+
+def forced(raw,numeric):
+    source=c.transform(raw)
+    count,*sizes=c.HEAD.unpack_from(source)
+    streams=[];pos=24
+    for i,n in enumerate(sizes):
+        streams.append(numeric if i==1 else source[pos:pos+n]);pos+=n
+    head=bytearray();c.put(head,count)
+    for i,data in enumerate(streams):
+        head.extend((3 if i==1 else 0,0));c.put(head,len(data));c.put(head,len(data))
+    return bytes(head)+b"".join(streams)
+
+
+class EntropyTests(unittest.TestCase):
+    def test_six_predictors_exact(self):
+        words=[0,1,2,(1<<52)-1,1<<52,0x3fb999999999999a,
+               0x7fefffffffffffff,0x8000000000000000,0x8000000000000001,
+               0xbfb999999999999a,0xffefffffffffffff]
+        rng=random.Random(137)
+        words.extend(x for x in (rng.getrandbits(64) for _ in range(260))
+                     if (x>>52)&2047!=2047)
+        for style in (0,1):
+            tokens=[ieee.render(w,style) for w in words]
+            raw=make_rows(tokens)
+            seen=set()
+            for numeric in entropy.candidates(tokens,ghx.zstd):
+                seen.add(numeric[1])
+                payload=forced(raw,numeric)
+                for decode in (ghx.decompress,validator.decode):
+                    self.assertEqual(decode(18,payload,len(raw)),raw)
+                    with self.assertRaises(ValueError):
+                        decode(17,payload,len(raw))
+                    for bad in (payload[:-1],payload+b"\0"):
+                        with self.assertRaises(ValueError):
+                            decode(18,bad,len(raw))
+            self.assertEqual(seen,set(range(6)))
+
+    def test_plane_choices(self):
+        # Zero, constant, small alphabet, and full-byte data.
+        for data in (bytes(257),bytes([7])*257,bytes(i%4 for i in range(257)),
+                     bytes(i%256 for i in range(257))):
+            entry=entropy.encode_plane(data,ghx.zstd)
+            cur=c.Cursor(entry);w=cur.take(1)[0]
+            if not w:restored=bytes(len(data))
+            else:
+                codec=cur.take(1)[0];n=cur.var()
+                raw=ghx.decompress(codec,cur.take(n),(len(data)*w+7)//8)
+                restored=bytes(ghx_binary.unbits(c.Cursor(raw),len(data),w))
+            self.assertTrue(cur.done())
+            self.assertEqual(restored,data)
+
+    def test_malformed_planes(self):
+        raw=make_rows([b"0"])
+        for numeric in (b"\x02\0\0\0",b"\0\x06\0\0",b"\0\0\x40\0",
+                        b"\0\0\x3f\x02",b"\0\0\0\1\x09",
+                        b"\0\0\0\1\1\x12\1\0",b"\0\0\0\1\1\0\1\x80",
+                        b"\0\0\x3f\1\x02\0\1\x02"):
+            for decode in (ghx.decompress,validator.decode):
+                with self.assertRaises(ValueError):
+                    decode(18,forced(raw,numeric),len(raw))
+
+    def test_frozen_profile_and_selection(self):
+        tokens=exact_tokens(1500)
+        raw=make_rows(tokens)
+        old_id,old=ghx.compress(raw,"v13-absolute")
+        new_id,new=ghx.compress(raw,"absolute")
+        self.assertLessEqual(old_id,17)
+        self.assertLessEqual(len(new),len(old))
+        self.assertEqual(ghx.decompress(new_id,new,len(raw)),raw)
+        self.assertEqual(validator.decode(new_id,new,len(raw)),raw)
+        forced_payload=forced(raw,min(entropy.candidates(tokens,ghx.zstd),key=len))
+        self.assertEqual(validator.decode(18,forced_payload,len(raw)),raw)
+
+
+if __name__=="__main__":
+    unittest.main()

@@ -13,6 +13,8 @@ import validate_ghx
 from native_conformance import rows as fixture_rows
 from test_ieee import exact_tokens, make_rows, forced as force_ieee
 import ghx_ieee
+import ghx_entropy
+from test_entropy import forced as force_entropy
 
 
 def main():
@@ -32,7 +34,7 @@ def main():
         fixture=root/"raw.bin"
         fixture.write_bytes(raw)
         subprocess.run([str(args.encoder_test.resolve()),str(fixture),str(root)],check=True,timeout=120)
-        for codec in range(18):
+        for codec in range(19):
             packed=(root/f"{codec}.bin").read_bytes()
             assert ghx.decompress(codec,packed,len(raw))==raw,codec
             assert validate_ghx.decode(codec,packed,len(raw))==raw,codec
@@ -65,7 +67,12 @@ def main():
                 forced_path.write_bytes(force_ieee(raw,numeric))
                 subprocess.run([str(args.encoder_test.resolve()),"--decode","17",
                                 str(forced_path),str(fixture)],check=True,timeout=60)
-        print("native IEEE extreme-value render tests passed",flush=True)
+            for numeric in ghx_entropy.candidates(tokens,ghx.zstd):
+                forced_path=root/"entropy-forced.bin"
+                forced_path.write_bytes(force_entropy(raw,numeric))
+                subprocess.run([str(args.encoder_test.resolve()),"--decode","18",
+                                str(forced_path),str(fixture)],check=True,timeout=60)
+        print("native IEEE and entropy extreme-value render tests passed",flush=True)
         src=root/"source.json"
         rng=random.Random(921)
         rows=[[i*125,i%8,0,"Normal",{"tag":"a,b"}] for i in range(600)]

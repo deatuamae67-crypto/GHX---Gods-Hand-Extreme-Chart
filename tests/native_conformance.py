@@ -19,6 +19,8 @@ import ghx_mixed
 import ghx_arithmetic
 import ghx_binary
 import ghx_ieee
+import ghx_entropy
+from test_entropy import forced as force_entropy
 from test_ieee import exact_tokens, forced as force_ieee
 from test_binary import make_rows, forced
 
@@ -125,6 +127,11 @@ def main():
             path.write_bytes(archive([(17,ieee_raw,packed,len(tokens))]))
             assert run("records",path)==ieee_raw
             print("native IEEE predictor",numeric[1],"method",numeric[2],"OK",flush=True)
+        for numeric in ghx_entropy.candidates(tokens,ghx.zstd):
+            packed=force_entropy(ieee_raw,numeric)
+            path.write_bytes(archive([(18,ieee_raw,packed,len(tokens))]))
+            assert run("records",path)==ieee_raw
+            print("native entropy predictor",numeric[1],"OK",flush=True)
         # Multiple blocks, global ordering, empty chart and truncation.
         first=b"".join(struct.pack("<II",0,len(n))+n for n in (b"[0,0,0]",b"[1,0,0]"))
         second=struct.pack("<II",1,7)+b"[2,1,0]"
@@ -146,7 +153,7 @@ def main():
         # Real encoder output, including identical duplicates and exact decimals.
         src=Path(tmp)/"source.json"
         src.write_text('{"song":{"notes":[{"sectionNotes":[[1.234567890123456789,0,0],[1.234567890123456789,0,0],[2,1,0,"x"]]}]}}',encoding="utf-8")
-        for profile in ("legacy-max","v02-absolute","v03-absolute","v04-absolute","v11-absolute","v12-absolute","absolute"):
+        for profile in ("legacy-max","v02-absolute","v03-absolute","v04-absolute","v11-absolute","v12-absolute","v13-absolute","absolute"):
             ghx.pack(src,path,profile,32)
             expected=bytearray()
             with ghx.Reader(path) as reader:
