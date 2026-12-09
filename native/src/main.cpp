@@ -1,5 +1,6 @@
 #include "ghx/reader.hpp"
 #include "ghx/temporal.hpp"
+#include "ghx/writer.hpp"
 #include <charconv>
 #include <iostream>
 #include <limits>
@@ -34,7 +35,8 @@ void record(const ghx::NoteRecord& note) {
     if(!std::cout) throw std::runtime_error("output failed");
 }
 void usage() {
-    std::cerr << "Usage: ghx-native validate|records|inspect chart.ghx [--max-notes N]\n"
+    std::cerr << "Usage: ghx-native pack chart.json chart.ghx [--profile fast|balanced|max|absolute] [--indexed] [--workers N] [--block-size N] [--max-notes N]\n"
+              << "       ghx-native validate|records|inspect chart.ghx [--max-notes N]\n"
               << "       ghx-native block chart.ghx INDEX [--max-notes N]\n"
               << "       ghx-native range|overlap chart.ghx BEGIN END [--trusted-index] [--max-notes N]\n"
               << "records/block/range write binary records to stdout; discard output on any error.\n";
@@ -44,6 +46,37 @@ int main(int argc,char** argv) {
     try {
         if(argc<3) { usage(); return 2; }
         std::string_view command=argv[1];
+        if(command=="pack") {
+            if(argc<4) throw std::runtime_error("missing output file");
+            ghx::WriterOptions options;
+            for(int i=4;i<argc;) {
+                std::string_view flag=argv[i++];
+                if(flag=="--indexed") options.indexed=true;
+                else {
+                    if(i>=argc) throw std::runtime_error("missing pack option value");
+                    std::string_view value=argv[i++];
+                    if(flag=="--profile") {
+                        if(value=="fast") options.profile=ghx::CompressionProfile::fast;
+                        else if(value=="balanced") options.profile=ghx::CompressionProfile::balanced;
+                        else if(value=="max") options.profile=ghx::CompressionProfile::maximum;
+                        else if(value=="absolute") options.profile=ghx::CompressionProfile::absolute;
+                        else throw std::runtime_error("unknown native profile");
+                    } else if(flag=="--workers") {
+                        auto n=number(value);
+                        if(n<1 || n>4) throw std::runtime_error("workers must be 1..4");
+                        options.workers=static_cast<unsigned>(n);
+                    } else if(flag=="--block-size") {
+                        auto n=number(value);
+                        if(n<1 || n>ghx::max_block) throw std::runtime_error("invalid block size");
+                        options.block_size=static_cast<std::size_t>(n);
+                    } else if(flag=="--max-notes") options.max_notes=number(value);
+                    else throw std::runtime_error("unknown pack option");
+                }
+            }
+            auto n=ghx::pack_json(argv[2],argv[3],options);
+            std::cout << "{\"actual_notes\":" << n << ",\"valid\":true}\n";
+            return 0;
+        }
         if(command!="validate" && command!="records" && command!="inspect" && command!="block" && command!="range" && command!="overlap") {
             usage(); return 2;
         }
