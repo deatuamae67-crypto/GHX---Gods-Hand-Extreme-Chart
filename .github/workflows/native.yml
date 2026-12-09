@@ -17,6 +17,8 @@ on:
       - 'native_pack_benchmark.py'
       - 'scale_benchmark.py'
       - 'tests/test_standalone.py'
+      - 'tests/large_manifest_conformance.py'
+      - 'tests/test_manifest_budget.py'
       - '.github/workflows/native.yml'
   pull_request:
   workflow_dispatch:
@@ -37,6 +39,8 @@ jobs:
       - run: PYTHONPATH=. python tests/native_conformance.py build/native/ghx-native
       - run: PYTHONPATH=. python tests/temporal_conformance.py build/native/ghx-native build/native/ghx-temporal-test
       - run: PYTHONPATH=. python tests/native_writer_conformance.py build/native/ghx-native build/native/ghx-encoder-test
+      - name: Large manifest boundary (65 MiB, Python and C++)
+        run: PYTHONPATH=. python tests/large_manifest_conformance.py --native build/native/ghx-native
       - name: Bounded streaming scale regression (250000 explicit notes)
         run: python scale_benchmark.py --notes 250000 --native build/native/ghx-native
       - name: Native validation benchmark (100000 explicit synthetic notes)
