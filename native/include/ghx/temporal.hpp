@@ -3,6 +3,8 @@
 #include <memory>
 
 namespace ghx {
+// Exact min start, max start, max endpoint for a raw record block.
+std::array<std::string,3> temporal_bounds(std::string_view raw);
 struct StreamingOptions {
     std::uint64_t max_notes = default_note_budget;
     std::size_t cache_bytes = 32u << 20;
