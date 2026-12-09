@@ -127,3 +127,12 @@ validated, including unused sections. The exact native section JSON lexical
 representation may differ from Python serialization while preserving JSON
 values. The direct Writer API, as before, requires caller-managed validation
 and rollback. No trained models are added to revision 6 in this change.
+
+Native scale regression:
+
+    python native_section_scale.py --native build/native/ghx-native --sections 100000
+
+The harness compares complete native revision 4 and 6 outputs and
+checks canonical section metadata and ordered record digests. Native
+child peak RSS is measured with GNU time where available (Linux), not
+the Python harness. It is not a formal process-wide memory bound.

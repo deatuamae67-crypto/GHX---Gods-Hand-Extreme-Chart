@@ -7,6 +7,7 @@ on:
       - 'native/include/ghx/reader.hpp'
       - 'tests/native_paged_conformance.py'
       - 'tests/test_section_pages.py'
+      - 'native_section_scale.py'
       - '.github/workflows/native-sections.yml'
   workflow_dispatch:
 permissions:
@@ -25,3 +26,4 @@ jobs:
       - run: cmake --build build/native
       - run: PYTHONPATH=. python tests/native_paged_conformance.py build/native/ghx-native
       - run: python section_scale.py --sections 100000 --section-rows 128
+      - run: python native_section_scale.py --native build/native/ghx-native --sections 100000 --section-rows 128
