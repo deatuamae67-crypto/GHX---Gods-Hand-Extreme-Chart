@@ -7,8 +7,10 @@ struct StreamingOptions {
     std::uint64_t max_notes = default_note_budget;
     std::size_t cache_bytes = 32u << 20;
     std::size_t index_bytes = 64u << 20;
+    bool trust_embedded_index = false; // opt-in, not full validation
     unsigned workers = 2; // bounded to 1..4
 };
+enum class QueryMode { starts, overlaps };
 struct StreamingStats {
     std::uint64_t hits=0, misses=0, decoded_blocks=0, evictions=0;
     std::size_t cached_bytes=0, cached_blocks=0;
@@ -21,17 +23,19 @@ public:
     ~TemporalReader();
     TemporalReader(const TemporalReader&) = delete;
     TemporalReader& operator=(const TemporalReader&) = delete;
-    std::uint64_t notes() const noexcept;
+    bool fully_verified() const noexcept;
+    std::uint64_t notes() const noexcept; // declared count when not fully verified
     std::size_t blocks() const noexcept;
     // Exact decimal timestamp comparison, [begin,end), archive order.
-    // Includes duplicates and unsorted notes; no sustain-overlap semantics.
+    // Includes duplicates and unsorted notes; overlaps includes active positive sustains.
     std::uint64_t query(std::string_view begin, std::string_view end,
                         const NoteVisitor& visitor = {},
-                        std::uint64_t budget = default_note_budget);
+                        std::uint64_t budget = default_note_budget,
+                        QueryMode mode = QueryMode::starts);
     // Explicit, synchronous look-ahead: up to max_blocks candidates,
     // decoded concurrently in bounded batches. No persistent background task.
     void prefetch(std::string_view begin, std::string_view end,
-                  std::size_t max_blocks = 4);
+                  std::size_t max_blocks = 4, QueryMode mode = QueryMode::starts);
     StreamingStats stats() const noexcept;
     void clear_cache() noexcept;
 private:
