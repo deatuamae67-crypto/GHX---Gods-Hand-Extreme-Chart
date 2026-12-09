@@ -35,7 +35,7 @@ void record(const ghx::NoteRecord& note) {
     if(!std::cout) throw std::runtime_error("output failed");
 }
 void usage() {
-    std::cerr << "Usage: ghx-native pack chart.json chart.ghx [--profile fast|balanced|max|v11-absolute|v12-absolute|v13-absolute|absolute] [--indexed] [--workers N] [--block-size N | --optimize-blocks N N ...] [--max-notes N]\n"
+    std::cerr << "Usage: ghx-native pack chart.json chart.ghx [--profile fast|balanced|max|v11-absolute|v12-absolute|v13-absolute|v14-absolute|absolute] [--indexed] [--workers N] [--block-size N | --optimize-blocks N N ...] [--max-notes N]\n"
               << "       ghx-native validate|records|inspect chart.ghx [--max-notes N]\n"
               << "       ghx-native block chart.ghx INDEX [--max-notes N]\n"
               << "       ghx-native range|overlap chart.ghx BEGIN END [--trusted-index] [--max-notes N]\n"
@@ -73,6 +73,7 @@ int main(int argc,char** argv) {
                         else if(value=="v11-absolute") options.profile=ghx::CompressionProfile::v11_absolute;
                         else if(value=="v12-absolute") options.profile=ghx::CompressionProfile::v12_absolute;
                         else if(value=="v13-absolute") options.profile=ghx::CompressionProfile::v13_absolute;
+                        else if(value=="v14-absolute") options.profile=ghx::CompressionProfile::v14_absolute;
                         else if(value=="absolute") options.profile=ghx::CompressionProfile::absolute;
                         else throw std::runtime_error("unknown native profile");
                     } else if(flag=="--workers") {
