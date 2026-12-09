@@ -326,3 +326,11 @@ Native codec 23 extends fixed-point and IEEE residual methods with
 per-chunk low-bit packing and explicit high-part exceptions. The cost
 histogram evaluates all widths 0..64. Use v22-absolute to retain the
 previous codec set. See [PATCHED.md](../docs/PATCHED.md).
+
+
+## v0.24 compact directory
+
+Codec 24 uses one-byte column descriptors and inferred lengths to reduce
+header overhead. Numeric and entropy substreams are unchanged. The native
+encoder reframes existing candidates without recompressing their streams.
+See [COMPACT_DIRECTORY.md](../docs/COMPACT_DIRECTORY.md).

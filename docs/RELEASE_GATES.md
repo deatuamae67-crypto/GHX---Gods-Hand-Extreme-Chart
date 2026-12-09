@@ -83,3 +83,9 @@ v0.23 adds patched numeric residuals (codec 23). Conformance of all 24
 codec IDs and real-chart comparison remain release requirements. The
 encoder improvements do not by themselves close the standalone release
 gates; no engine integration or external list evaluation is performed.
+
+
+v0.24 adds compact binary directories (codec 24) with no change to
+individual note semantics. Cross-language conformance of all 25 codec
+IDs and the outstanding real-chart and extreme-scale release gates are
+still required. The new framing does not remove outer integrity checks.

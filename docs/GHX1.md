@@ -168,3 +168,10 @@ record semantics are unchanged. v21-absolute excludes the new IDs.
 
 See [PATCHED.md](PATCHED.md). Codec 23 extends codec 22 with fixed-point
 method 3 and IEEE method 4. All previous codec syntaxes remain unchanged.
+
+
+## Codec 24 (v0.24)
+
+See [COMPACT_DIRECTORY.md](COMPACT_DIRECTORY.md). Codec 24 changes only
+the five-column directory framing. All local substream grammars match
+codec 23. Prior IDs retain their original framing.
