@@ -541,6 +541,33 @@ S cross_columns(V data,std::size_t n,bool extended=false) {
     check(c.done(),"trailing cross-field bytes");return restore(rows,views,n,int(mode),extended);
 }
 }
+std::string decode_trained(V data,std::size_t expected,const ModelBank& models) {
+    check(expected>0 && expected<=max_block && !data.empty() && data.size()<=max_block,"invalid trained bounds");
+    Cursor c{data};auto rows=c.var();check(rows>0 && rows<=expected/8,"invalid trained rows");
+    struct Entry {unsigned codec;U n,stored;};
+    std::array<Entry,5> entries{};U total=24;
+    for(auto& e:entries){
+        e.codec=c.byte();e.n=c.var();e.stored=e.codec?c.var():e.n;
+        check((e.codec==0 || e.codec==1 || e.codec==27) && e.n>=rows && e.n<=max_block &&
+              e.stored>0 && e.stored<=e.n && e.n<=max_block-total,"invalid trained entry");
+        total+=e.n;
+    }
+    std::array<S,5> columns;std::array<V,5> views;
+    for(unsigned i=0;i<5;++i){
+        auto e=entries[i];auto payload=c.take(static_cast<std::size_t>(e.stored));
+        if(e.codec==27){
+            S stream("\0\1",2);unsigned sum=0;
+            for(unsigned b=0;b<256;++b){
+                auto f=models[i][b];check(f>0 && f<=4096-sum,"invalid trained frequency");sum+=f;
+                stream.push_back(char(b));stream.push_back(char(f&255));stream.push_back(char(f>>8));
+            }
+            check(sum==4096,"invalid trained frequency sum");
+            stream+=payload;columns[i]=rans(stream,static_cast<std::size_t>(e.n));
+        }else columns[i]=decode_block(e.codec,payload,static_cast<std::size_t>(e.n));
+        views[i]=columns[i];
+    }
+    check(c.done(),"trailing trained payload");return restore(rows,views,expected);
+}
 std::string decode_block(unsigned codec,V data,std::size_t expected) {
     check(expected>0 && expected<=max_block && !data.empty() && data.size()<=max_block,"invalid block bounds");
     switch(codec) {

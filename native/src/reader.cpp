@@ -204,11 +204,11 @@ Reader::Reader(const std::filesystem::path& path):file_(path,std::ios::binary) {
     U size=static_cast<U>(static_cast<std::streamoff>(end));
     seek(file_,0); auto header=read(file_,8);
     auto revision=le(header,4,4);
-    check(V(header).substr(0,4)=="GHX1" && (revision==1 || revision==2 || revision==3 || revision==4),"unsupported GHX header");
+    check(V(header).substr(0,4)=="GHX1" && (revision==1 || revision==2 || revision==3 || revision==4 || revision==5),"unsupported GHX header");
     revision_=static_cast<unsigned>(revision);
     seek(file_,size-52); auto footer=read(file_,52);
     auto tag=V(footer).substr(0,4);
-    check(revision_>=3?tag==(revision_==4?"GHP4":"GHP3"):(tag=="GHXE" || tag=="GHXZ"),"invalid GHX footer");
+    check(revision_>=3?tag==(revision_==5?"GHP5":revision_==4?"GHP4":"GHP3"):(tag=="GHXE" || tag=="GHXZ"),"invalid GHX footer");
     manifest_offset_=le(footer,4,8); U length=le(footer,12,8);
     check(manifest_offset_>=8 && manifest_offset_<=size-52 && length>0 &&
           length<=limits::manifest_bytes()+(revision_>=3?9u:0u) && length==size-52-manifest_offset_,"invalid manifest bounds");
@@ -255,8 +255,16 @@ Reader::Reader(const std::filesystem::path& path):file_(path,std::ios::binary) {
         raw.resize(std::size_t(n));manifest_=std::move(raw);
     }
     auto root=parse(manifest_,limits::manifest_nodes());
-    check(root.type==Node::Object && root.object.size()==(revision_>=3?8u:revision_==2?4u:3u),"invalid manifest schema");
+    check(root.type==Node::Object && root.object.size()==(revision_==5?9u:revision_>=3?8u:revision_==2?4u:3u),"invalid manifest schema");
     total_=unsigned_number(root.at("notes"));
+    if(revision_==5){
+        const auto& bank=root.at("models");check(bank.type==Node::Array && bank.array.size()==5,"invalid model bank");
+        for(unsigned i=0;i<5;++i){const auto& model=bank.array[i];
+            check(model.type==Node::Array && model.array.size()==256,"invalid model table");U sum=0;
+            for(unsigned b=0;b<256;++b){auto f=unsigned_number(model.array[b]);check(f>0 && f<=4096-sum,"invalid model frequency");sum+=f;models_[i][b]=static_cast<unsigned>(f);}
+            check(sum==4096,"invalid model sum");
+        }
+    }
     if(revision_>=3) {
         auto root_pos=manifest_offset_;
         auto block_count=unsigned_number(root.at("blocks"));
@@ -268,7 +276,7 @@ Reader::Reader(const std::filesystem::path& path):file_(path,std::ios::binary) {
         paged_indexed_=indexed.text=="true";
         check(rows>=1 && rows<=4096 && block_count<=std::numeric_limits<std::size_t>::max() &&
               manifest_offset_>=8 && manifest_offset_<=directory_ && directory_<=root_pos &&
-              block_count<=(manifest_offset_-8)/(revision_==4?36:53) && block_count<=total_ &&
+              block_count<=(manifest_offset_-8)/(revision_>=4?36:53) && block_count<=total_ &&
               (block_count || (manifest_offset_==8 && total_==0)),"invalid paged layout");
         paged_blocks_=static_cast<std::size_t>(block_count);page_rows_=static_cast<std::size_t>(rows);
         page_count_=paged_blocks_/page_rows_+(paged_blocks_%page_rows_!=0);
@@ -407,11 +415,11 @@ std::array<std::string,3> Reader::block_bounds(std::size_t i) {
 U Reader::visit_block(std::size_t index,const NoteVisitor& visitor,U budget) {
     check(index<blocks(),"block index out of range");
     U start=block_offset(index), end=index+1<blocks()?block_offset(index+1):manifest_offset_;
-    check(end>=start && end-start>=(revision_==4?36u:53u),"truncated block");
+    check(end>=start && end-start>=(revision_>=4?36u:53u),"truncated block");
     seek(file_,start);
     U count=0,raw=0,stored=0;
     unsigned codec=0;std::string checksum;
-    if(revision_==4){
+    if(revision_>=4){
         U consumed=0;
         auto byte=[&](){check(consumed<end-start-32,"truncated compact block integer");
             ++consumed;return unsigned(static_cast<unsigned char>(read(file_,1)[0]));};
@@ -429,7 +437,8 @@ U Reader::visit_block(std::size_t index,const NoteVisitor& visitor,U budget) {
     check(raw>0 && raw<=max_block && stored>0 && stored<=max_block &&
           count>0 && count<=raw/8 && count<=budget,"invalid block sizes or budget");
     auto packed=read(file_,static_cast<std::size_t>(stored));
-    auto bytes=decode_block(codec,packed,static_cast<std::size_t>(raw));
+    check(codec!=27 || revision_==5,"trained codec requires revision 5");
+    auto bytes=codec==27?decode_trained(packed,static_cast<std::size_t>(raw),models_):decode_block(codec,packed,static_cast<std::size_t>(raw));
     hash(bytes,checksum);
     V data(bytes); std::size_t pos=0; U found=0,previous=0;
     while(pos<data.size()) {

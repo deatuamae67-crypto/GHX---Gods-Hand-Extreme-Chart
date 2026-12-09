@@ -18,6 +18,7 @@ import zlib
 import ghx
 import ghx_index
 import ghx_segment
+import ghx_trained
 
 ENTRY=struct.Struct("<QQII32s")
 PAGE_ROWS_MAX=4096
@@ -126,12 +127,12 @@ class PagedReader(ghx.Reader):
     def _open(self):
         f=self.file
         magic,revision=ghx.HEADER.unpack(ghx.exact_read(f,8))
-        if magic!=b"GHX1" or revision not in (3,4):ghx.fail("expected paged revision 3/4")
+        if magic!=b"GHX1" or revision not in (3,4,5):ghx.fail("expected paged revision 3/4/5")
         size=f.seek(0,os.SEEK_END)
         if size<60:ghx.fail("truncated paged archive")
         f.seek(size-52)
         tag,start,length,checksum=ghx.FOOTER.unpack(ghx.exact_read(f,52))
-        if tag!=(b"GHP4" if revision==4 else b"GHP3") or not 8<=start<=size-52 or not ROOT.size<length<=ghx.manifest_budget()+ROOT.size or start+length+52!=size:
+        if tag!=(b"GHP5" if revision==5 else b"GHP4" if revision==4 else b"GHP3") or not 8<=start<=size-52 or not ROOT.size<length<=ghx.manifest_budget()+ROOT.size or start+length+52!=size:
             ghx.fail("invalid paged root bounds")
         f.seek(start);stored=ghx.exact_read(f,length)
         if ghx.digest(stored)!=checksum:ghx.fail("paged root hash mismatch")
@@ -142,7 +143,9 @@ class PagedReader(ghx.Reader):
             ghx.fail("invalid root storage size")
         root=ghx.decode_json(expand(stored[ROOT.size:],n,mode))
         keys={"chart","notes","blocks","page_rows","block_end","directory","directory_sha256","indexed"}
+        if revision==5:keys.add("models")
         if type(root) is not dict or set(root)!=keys:ghx.fail("invalid paged root schema")
+        self.models=ghx_trained.check_models(root["models"]) if revision==5 else None
         self.chart=root["chart"];self.sections=ghx.sections_of(self.chart)
         self.total=root["notes"];self.block_count=root["blocks"];self.page_rows=root["page_rows"]
         self.end=root["block_end"];self.directory=root["directory"]
@@ -155,7 +158,7 @@ class PagedReader(ghx.Reader):
         self.page_count=(self.block_count+self.page_rows-1)//self.page_rows
         if not 8<=self.end<=self.directory<=start or self.directory+self.page_count*ENTRY.size!=start:
             ghx.fail("invalid directory extent")
-        if self.block_count>(self.end-8)//(36 if revision==4 else 53) or self.block_count>self.total:
+        if self.block_count>(self.end-8)//(36 if revision>=4 else 53) or self.block_count>self.total:
             ghx.fail("impossible block count")
         if not self.block_count and (self.end!=8 or self.total):
             ghx.fail("invalid empty archive")
@@ -177,6 +180,12 @@ class PagedReader(ghx.Reader):
         self.manifest=root
         self.offsets=Column(self,0)
         self.temporal=Column(self,1) if self.indexed else None
+
+    def decode_payload(self,codec,payload,size):
+        if codec==27:
+            if self.models is None:ghx.fail("trained codec requires revision 5")
+            return ghx_trained.decode(payload,size,self.models,ghx.decompress)
+        return ghx.decompress(codec,payload,size)
 
     def entry(self,i):
         self.file.seek(self.directory+i*ENTRY.size)
@@ -209,7 +218,9 @@ class PagedReader(ghx.Reader):
 
 class PageSpool:
     """Bounded current page, temporary disk streams for pages and entries."""
-    def __init__(self,pages,entries,page_rows,indexed,compact_blocks=False):
+    def __init__(self,pages,entries,page_rows,indexed,compact_blocks=False,models=None):
+        self.models=models
+        if models is not None and not compact_blocks:ghx.fail("trained models require compact blocks")
         self.compact_blocks=compact_blocks
         self.pages,self.entries=pages,entries
         self.page_rows,self.indexed=page_rows,indexed
@@ -247,12 +258,14 @@ class PageSpool:
             pos,first,stored_len,raw_len,checksum=ENTRY.unpack(entry)
             entry=ENTRY.pack(pos+block_end,first,stored_len,raw_len,checksum)
             h.update(entry);out.write(entry)
-        root=ghx.encode_json({"chart":chart,"notes":total,"blocks":self.blocks,
+        metadata={"chart":chart,"notes":total,"blocks":self.blocks,
             "page_rows":self.page_rows,"block_end":block_end,"directory":directory,
-            "directory_sha256":h.hexdigest(),"indexed":self.indexed}).encode("utf-8")
+            "directory_sha256":h.hexdigest(),"indexed":self.indexed}
+        if self.models is not None:metadata["models"]=self.models
+        root=ghx.encode_json(metadata).encode("utf-8")
         if len(root)>ghx.manifest_budget():ghx.fail("root exceeds metadata budget")
         stored=envelope(root);offset=out.tell();out.write(stored)
-        out.write(ghx.FOOTER.pack(b"GHP4" if self.compact_blocks else b"GHP3",offset,len(stored),ghx.digest(stored)))
+        out.write(ghx.FOOTER.pack(b"GHP5" if self.models is not None else b"GHP4" if self.compact_blocks else b"GHP3",offset,len(stored),ghx.digest(stored)))
 
 
 def write_block(out,codec,rows,size,checksum,payload,compact=False):
@@ -379,6 +392,7 @@ def reframe(source,destination,compact_blocks=True,page_rows=None,max_notes=ghx.
     if dest.exists() or dest.is_symlink():ghx.fail("destination exists")
     report=validate_paged.validate(source,max_notes)
     with PagedReader(source) as reader,tempfile.TemporaryDirectory(prefix=".ghx-reframe-",dir=dest.parent) as tmp:
+        if reader.revision==5:ghx.fail("use restore for trained archives; reframing would lose the bank")
         width=reader.page_rows if page_rows is None else page_rows
         if type(width) is not int or not 1<=width<=PAGE_ROWS_MAX:ghx.fail("invalid page rows")
         candidate=Path(tmp)/"candidate.ghx"
@@ -418,6 +432,9 @@ def restore(source,destination,max_notes=ghx.DEFAULT_LIMIT,compressed_manifest=T
             for i in range(len(reader.offsets)):
                 meta["blocks"].append(out.tell())
                 codec,count,size,checksum,payload=reader.block_payload(i)
+                if codec==27:
+                    raw=reader.decode_payload(codec,payload,size)
+                    codec,payload=min(((0,raw),(1,zlib.compress(raw,9))),key=lambda x:len(x[1]))
                 write_block(out,codec,count,size,checksum,payload)
             ghx.write_manifest(out,ghx.encode_json(meta).encode("utf-8"),compressed_manifest)
             out.flush();os.fsync(out.fileno())

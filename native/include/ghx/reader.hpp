@@ -1,5 +1,6 @@
 #pragma once
 #include <array>
+#include "ghx/codec.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -55,6 +56,7 @@ private:
     std::size_t paged_blocks_=0,page_rows_=0,page_count_=0,cached_page_=static_cast<std::size_t>(-1);
     std::uint64_t directory_=0;
     bool paged_indexed_=false;
+    ModelBank models_{};
     void load_page(std::size_t page);
     std::uint64_t block_offset(std::size_t index);
 };

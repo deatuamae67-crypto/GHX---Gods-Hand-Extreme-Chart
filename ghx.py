@@ -745,7 +745,7 @@ class Reader:
         f=self.file;start=self.offsets[i]
         end=self.offsets[i+1] if i+1<len(self.offsets) else self.end
         f.seek(start)
-        if self.revision==4:
+        if self.revision>=4:
             if end-start<36:fail("truncated compact block")
             codec=exact_read(f,1)[0]
             def var():
@@ -767,9 +767,12 @@ class Reader:
             fail("invalid block sizes")
         return codec,count,size,checksum,exact_read(f,stored)
 
+    def decode_payload(self,codec,payload,size):
+        return decompress(codec,payload,size)
+
     def block_records(self, i):
         codec,count,size,checksum,payload=self.block_payload(i)
-        raw=decompress(codec,payload,size)
+        raw=self.decode_payload(codec,payload,size)
         if digest(raw) != checksum:
             fail("block hash mismatch")
         pos = 0

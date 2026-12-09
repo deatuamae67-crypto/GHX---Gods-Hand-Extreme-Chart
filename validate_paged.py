@@ -5,7 +5,7 @@ import struct
 import zlib
 from decimal import Decimal
 from ghx_limits import manifest_budget
-from validate_ghx import require,read_exact,load_json,decode,temporal_number,temporal_end
+from validate_ghx import require,read_exact,load_json,decode,temporal_number,temporal_end,inverse_columns
 
 
 def expand(stored,n):
@@ -47,22 +47,63 @@ def decode_page(data,first,count,indexed):
     return entries
 
 
+def trained(data,expected,models):
+    pos=0
+    def take(n):
+        nonlocal pos
+        require(0<=n<=len(data)-pos,"truncated trained stream")
+        out=data[pos:pos+n];pos+=n;return out
+    def var():
+        n=0
+        for i in range(10):
+            b=take(1)[0]
+            require(i<9 or b<=1,"trained integer overflow")
+            n+=(b%128)*128**i
+            if b<128:
+                require(not i or b,"noncanonical trained integer")
+                return n
+        raise ValueError("unterminated trained integer")
+    rows=var();require(0<rows<=expected//8,"invalid trained rows")
+    entries=[];total=24
+    for _ in range(5):
+        codec=take(1)[0];n=var();stored=var() if codec else n
+        total+=n
+        require(codec in (0,1,27) and rows<=n and 0<stored<=n and total<=8*1024**2,"invalid trained directory")
+        entries.append((codec,n,stored))
+    columns=[]
+    for i,(codec,n,stored) in enumerate(entries):
+        payload=take(stored)
+        if codec==27:
+            table=struct.pack("<H",256)+b"".join(struct.pack("<BH",b,f) for b,f in enumerate(models[i]))
+            payload=decode(9,table+payload,n)
+        else:payload=decode(codec,payload,n)
+        columns.append(payload)
+    require(pos==len(data),"trailing trained data")
+    return inverse_columns(struct.pack("<6I",rows,*map(len,columns))+b"".join(columns),expected)
+
+
 def validate(path,max_notes=10_000_000):
     require(type(max_notes) is int and max_notes>=0,"invalid note budget")
     with open(path,"rb") as f:
         magic,revision=struct.unpack("<4sI",read_exact(f,8))
-        require(magic==b"GHX1" and revision in (3,4),"unsupported paged header")
+        require(magic==b"GHX1" and revision in (3,4,5),"unsupported paged header")
         size=f.seek(0,os.SEEK_END);require(size>=60,"short archive")
         f.seek(size-52)
         tag,start,length,checksum=struct.unpack("<4sQQ32s",read_exact(f,52))
-        require(tag==(b"GHP4" if revision==4 else b"GHP3") and 8<=start and 9<length<=manifest_budget()+9 and start+length+52==size,"bad root extent")
+        require(tag==(b"GHP5" if revision==5 else b"GHP4" if revision==4 else b"GHP3") and 8<=start and 9<length<=manifest_budget()+9 and start+length+52==size,"bad root extent")
         f.seek(start);stored=read_exact(f,length)
         require(hashlib.sha256(stored).digest()==checksum,"bad root hash")
         mode,n=struct.unpack_from("<BQ",stored)
         require(mode in (0,1) and 0<n<=manifest_budget(),"invalid root envelope")
         require((len(stored)-9==n) if mode==0 else (len(stored)-9<n),"invalid root storage")
         root=load_json(expand(stored[9:],n))
-        require(type(root) is dict and set(root)=={"chart","notes","blocks","page_rows","block_end","directory","directory_sha256","indexed"},"invalid root")
+        keys={"chart","notes","blocks","page_rows","block_end","directory","directory_sha256","indexed"}
+        if revision==5:keys.add("models")
+        require(type(root) is dict and set(root)==keys,"invalid root")
+        models=root.get("models")
+        if revision==5:
+            require(type(models) is list and len(models)==5,"invalid model bank")
+            for f in models:require(type(f) is list and len(f)==256 and all(type(x) is int and 1<=x<=4096 for x in f) and sum(f)==4096,"invalid trained frequencies")
         chart=root["chart"]
         require(type(chart) is dict and type(chart.get("song")) is dict,"invalid chart")
         sections=chart["song"].get("notes")
@@ -72,7 +113,7 @@ def validate(path,max_notes=10_000_000):
         indexed=root["indexed"]
         require(type(indexed) is bool and expected<=max_notes and 1<=rows<=4096 and 8<=end<=directory<=start,"invalid root limits")
         pages=(blocks+rows-1)//rows
-        require(directory+56*pages==start and blocks<=(end-8)//(36 if revision==4 else 53) and blocks<=expected,"invalid directory extent")
+        require(directory+56*pages==start and blocks<=(end-8)//(36 if revision>=4 else 53) and blocks<=expected,"invalid directory extent")
         require(blocks or (end==8 and expected==0),"invalid empty file")
         h=hashlib.sha256();f.seek(directory);page_pos=end;previous=7
         for i in range(pages):
@@ -108,7 +149,7 @@ def validate(path,max_notes=10_000_000):
                     limit=nxt[0]
                 require(physical<limit<=end,"invalid block extent")
                 f.seek(physical)
-                if revision==4:
+                if revision>=4:
                     require(limit-physical>=36,"short compact block")
                     codec=read_exact(f,1)[0]
                     def var():
@@ -129,7 +170,11 @@ def validate(path,max_notes=10_000_000):
                     declared,raw_size,packed_size=struct.unpack_from("<III",header,8)
                     codec=header[4];checksum=header[20:52]
                 require(0<raw_size<=8*1024**2 and 0<packed_size<=8*1024**2 and 0<declared<=raw_size//8 and f.tell()+packed_size==limit,"bad block size")
-                raw=decode(codec,read_exact(f,packed_size),raw_size)
+                payload=read_exact(f,packed_size)
+                if codec==27:
+                    require(revision==5,"trained codec outside revision 5")
+                    raw=trained(payload,raw_size,models)
+                else:raw=decode(codec,payload,raw_size)
                 require(hashlib.sha256(raw).digest()==checksum,"block hash mismatch")
                 record_digest.update(raw)
                 cursor=found=0;low=high=latest=None
