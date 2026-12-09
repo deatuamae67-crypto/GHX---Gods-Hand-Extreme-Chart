@@ -5,6 +5,7 @@ on:
       - 'native/**'
       - 'ghx*.py'
       - 'tests/native_conformance.py'
+      - 'native_benchmark.py'
       - '.github/workflows/native.yml'
   pull_request:
   workflow_dispatch:
@@ -23,6 +24,11 @@ jobs:
       - run: cmake -S native -B build/native -G Ninja -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build/native
       - run: PYTHONPATH=. python tests/native_conformance.py build/native/ghx-native
+      - name: Native validation benchmark (100000 explicit synthetic notes)
+        run: |
+          python -c "from pathlib import Path; from bench_synthetic import fixture; fixture(Path('native-bench.json'),'typed',100000)"
+          python ghx.py pack native-bench.json native-bench.ghx --profile v04-absolute
+          python native_benchmark.py build/native/ghx-native native-bench.ghx
   windows:
     runs-on: windows-latest
     steps:
