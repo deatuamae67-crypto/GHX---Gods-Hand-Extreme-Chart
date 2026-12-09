@@ -68,9 +68,9 @@ struct Predictor {
 S filter(V raw,int cross=-1,bool extended=false) {
     std::array<S,5> cols;
     Predictor time{2},lane{1},sustain{0};
-    std::array<Predictor,64> times{},sustains{};
+    std::array<Predictor,256> times{},sustains{};
     unsigned prior=0;
-    if(cross>=0)for(unsigned j=0;j<(extended?64u:16u);++j){times[j].order=1+(cross&1);sustains[j].order=(cross>>1)&1;}
+    if(cross>=0)for(unsigned j=0;j<(extended?256u:16u);++j){times[j].order=1+(cross&1);sustains[j].order=(cross>>1)&1;}
     std::size_t p=0; U count=0; I prev=0;
     while(p<raw.size()) {
         auto sec=read32(raw,p),n=read32(raw,p+4);p+=8;

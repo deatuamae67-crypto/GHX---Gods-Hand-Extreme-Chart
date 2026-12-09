@@ -99,3 +99,11 @@ from block offsets. Python and native pack support --compact-blocks;
 --optimize-headers compares complete paged layouts. Python reframe
 converts between revisions 3/4 without recompressing notes. Defaults
 remain unchanged. See [compact framing specification](COMPACT_BLOCKS.md).
+
+
+## v0.26 — multi-field context prediction
+
+Codec 25 conditions numeric predictors on the current lane, optional
+exact suffix and optional previous lane. It preserves all existing
+record and integrity semantics. Absolute adds sixteen candidate modes;
+v25-absolute excludes the new ID. See [multi-field specification](MULTIFIELD.md). Synthetic compression tests do not close real-chart or scale gates.

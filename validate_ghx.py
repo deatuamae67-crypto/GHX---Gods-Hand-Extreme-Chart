@@ -76,7 +76,7 @@ def inverse_columns(data, expected, cross=None, extended=False):
 
     states = [{}, {}, {}]
 
-    conditioned = [[{} for _ in range(64 if extended else 16)] for _ in range(2)]
+    conditioned = [[{} for _ in range(256 if extended else 16)] for _ in range(2)]
 
     def numeric(index, context=0):
         stream = streams[index+1]
@@ -110,13 +110,15 @@ def inverse_columns(data, expected, cross=None, extended=False):
             fields = [numeric(i) for i in range(3)]
         else:
             lane=numeric(1);context=0
-            for b in lane:context=(31*context+b)%(64 if extended else 16)
-            next_prior=context%16
+            for b in lane:context=(31*context+b)%16
+            next_prior=context
             if extended:
-                if cross&4:
-                    context=(31*context+255)%64
-                    for b in tail:context=(31*context+b)%64
-                if cross&8:context=(31*context+prior)%64
+                sequence=lane+(bytes([255])+tail if cross&4 else b"")+(bytes([prior]) if cross&8 else b"")
+                h=2166136261
+                for b in sequence:h=((h^b)*16777619)%2**32
+                h=h^(h//2**16);h=(h*0x85ebca6b)%2**32
+                h=h^(h//2**13)
+                context=(h^(h//256)^(h//2**24))%256
             prior=next_prior
             fields=[numeric(0,context),lane,numeric(2,context)]
         require(not tail or tail[0] == 44, "invalid extra fields")

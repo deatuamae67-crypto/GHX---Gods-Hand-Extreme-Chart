@@ -175,3 +175,11 @@ method 3 and IEEE method 4. All previous codec syntaxes remain unchanged.
 See [COMPACT_DIRECTORY.md](COMPACT_DIRECTORY.md). Codec 24 changes only
 the five-column directory framing. All local substream grammars match
 codec 23. Prior IDs retain their original framing.
+
+
+## v0.26 — multi-field context prediction
+
+Codec 25 conditions numeric predictors on the current lane, optional
+exact suffix and optional previous lane. It preserves all existing
+record and integrity semantics. Absolute adds sixteen candidate modes;
+v25-absolute excludes the new ID. See [multi-field specification](MULTIFIELD.md). Synthetic compression tests do not close real-chart or scale gates.

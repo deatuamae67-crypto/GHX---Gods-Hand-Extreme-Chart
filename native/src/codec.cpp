@@ -239,9 +239,9 @@ S restore(U rows,const std::array<V,5>& views,std::size_t n,int cross=-1,bool ex
     }
     check(total<=max_block,"oversized columns");
     Predictor t{2}, l{1}, s{0};
-    std::array<Predictor,64> times{},sustains{};
+    std::array<Predictor,256> times{},sustains{};
     unsigned prior=0;
-    if(cross>=0)for(unsigned j=0;j<(extended?64u:16u);++j){times[j].order=1+(cross&1);sustains[j].order=(cross>>1)&1;}
+    if(cross>=0)for(unsigned j=0;j<(extended?256u:16u);++j){times[j].order=1+(cross&1);sustains[j].order=(cross>>1)&1;}
     S out; out.reserve(n); I section=0;
     for(U i=0;i<rows;++i) {
         section=add(section,signed_var(c[0].var()));

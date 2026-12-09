@@ -1,4 +1,4 @@
-"""Codec 19: lane-conditioned predictors, explicit original record order."""
+"""Codecs 19/25: conditioned predictors, explicit original record order."""
 import ghx_columns as c
 
 SUB=(0,1,2,3,7,9,12,13)
@@ -10,19 +10,22 @@ def context(lane):
 
 def combined_context(lane,tail,previous,mode):
     # Hash exact suffix bytes (all extra fields), never parsed or rounded.
-    h=0
-    for b in lane:h=(31*h+b)&63
+    h=2166136261
+    for b in lane:h=((h^b)*16777619)&0xffffffff
     if mode&4:
-        h=(31*h+255)&63
-        for b in tail:h=(31*h+b)&63
-    if mode&8:h=(31*h+previous)&63
-    return h
+        h=((h^255)*16777619)&0xffffffff
+        for b in tail:h=((h^b)*16777619)&0xffffffff
+    if mode&8:h=((h^previous)*16777619)&0xffffffff
+    h^=h>>16
+    h=(h*0x85ebca6b)&0xffffffff
+    h^=h>>13
+    return (h^(h>>8)^(h>>24))&255
 
 
 def transform(raw,mode,extended=False):
     if not 0<=mode<=(15 if extended else 3):raise ValueError("invalid cross-field mode")
     cols=[bytearray() for _ in range(5)]
-    slots=64 if extended else 16
+    slots=256 if extended else 16
     times=[c.Predictor(1+(mode&1)) for _ in range(slots)]
     sustains=[c.Predictor((mode>>1)&1) for _ in range(slots)]
     prior=0
@@ -69,7 +72,7 @@ def decode(data,expected,unpack,extended=False):
     if 24+sum(n for _,n,_ in entries)>c.LIMIT:raise ValueError("cross-field columns exceed limit")
     cols=[c.Cursor(unpack(codec,cur.take(stored),n)) for codec,n,stored in entries]
     if not cur.done():raise ValueError("trailing cross-field payload")
-    slots=64 if extended else 16
+    slots=256 if extended else 16
     times=[c.Predictor(1+(mode&1)) for _ in range(slots)]
     sustains=[c.Predictor((mode>>1)&1) for _ in range(slots)]
     prior=0

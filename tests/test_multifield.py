@@ -62,8 +62,14 @@ class MultiFieldTests(unittest.TestCase):
         for mode in range(16):
             for lane,tail,prior in ((b"2",b',"A"',7),(b"-123",b"",0),(b"3",b',{"x":"a,b"}',12)):
                 seq=lane+(b"\xff"+tail if mode&4 else b"")+(bytes([prior]) if mode&8 else b"")
-                expected=sum(x*31**i for i,x in enumerate(reversed(seq)))%64
+                h=2166136261
+                for x in seq:h=((h^x)*16777619)%2**32
+                h^=h>>16;h=(h*0x85ebca6b)%2**32;h^=h>>13
+                expected=(h^(h>>8)^(h>>24))%256
                 self.assertEqual(ghx_cross.combined_context(lane,tail,prior,mode),expected)
+        distinct={ghx_cross.combined_context(str(lane).encode(),b"",ord(str(prior))%16,8)
+                  for lane in range(8) for prior in range(8)}
+        self.assertGreaterEqual(len(distinct),48)
 
     def test_all_modes_and_legacy(self):
         for raw in (fixture(),exotic()):
