@@ -1,0 +1,289 @@
+#include "ghx/codec.hpp"
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <limits>
+#include <stdexcept>
+#include <vector>
+#include <zlib.h>
+#include <bzlib.h>
+#include <lzma.h>
+#define ZSTD_STATIC_LINKING_ONLY
+#include <zstd.h>
+
+namespace ghx {
+namespace {
+using U = std::uint64_t;
+using I = std::int64_t;
+using V = std::string_view;
+using S = std::string;
+void check(bool ok, const char* message) {
+    if (!ok) throw std::runtime_error(message);
+}
+struct Cursor {
+    V data; std::size_t pos = 0;
+    V take(std::size_t n) {
+        check(n <= data.size()-pos, "truncated payload");
+        auto v = data.substr(pos,n); pos += n; return v;
+    }
+    unsigned byte() { return static_cast<unsigned char>(take(1)[0]); }
+    U little(unsigned n) {
+        U x=0; for(unsigned i=0;i<n;++i) x |= U(byte())<<(8*i); return x;
+    }
+    U var() {
+        U x=0;
+        for(unsigned i=0;i<10;++i) {
+            unsigned b=byte();
+            check(i!=9 || b<=1,"oversized varint");
+            x|=U(b&127)<<(7*i);
+            if(b<128) { check(i==0 || b!=0,"noncanonical varint"); return x; }
+        }
+        throw std::runtime_error("unterminated varint");
+    }
+    V blob() { auto n=var(); check(n<=max_note,"oversized field"); return take(std::size_t(n)); }
+    bool done() const { return pos==data.size(); }
+};
+I signed_var(U x) { return x&1 ? -I(x>>1)-1 : I(x>>1); }
+void put_var(S& s,U x) {
+    while(x>=128) { s.push_back(char((x&127)|128)); x>>=7; }
+    s.push_back(char(x));
+}
+void put32(S& s,U x) { for(unsigned i=0;i<4;++i) s.push_back(char((x>>(8*i))&255)); }
+I add(I a,I b) {
+    check(!(b>0 && a>std::numeric_limits<I>::max()-b) &&
+          !(b<0 && a<std::numeric_limits<I>::min()-b),"signed overflow");
+    return a+b;
+}
+S standard(unsigned codec,V data,std::size_t n) {
+    S out(n+1,'\0');
+    if(codec==0) { check(data.size()==n,"stored size mismatch"); return S(data); }
+    if(codec==1) {
+        z_stream z{};
+        check(inflateInit(&z)==Z_OK,"zlib init failed");
+        z.next_in=reinterpret_cast<Bytef*>(const_cast<char*>(data.data()));
+        z.avail_in=static_cast<uInt>(data.size());
+        z.next_out=reinterpret_cast<Bytef*>(out.data()); z.avail_out=static_cast<uInt>(out.size());
+        auto r=inflate(&z,Z_FINISH);
+        bool ok=r==Z_STREAM_END && z.avail_in==0 && z.total_out==n;
+        inflateEnd(&z); check(ok,"invalid DEFLATE stream");
+    } else if(codec==2) {
+        bz_stream z{};
+        check(BZ2_bzDecompressInit(&z,0,0)==BZ_OK,"bzip2 init failed");
+        z.next_in=const_cast<char*>(data.data()); z.avail_in=static_cast<unsigned>(data.size());
+        z.next_out=out.data(); z.avail_out=static_cast<unsigned>(out.size());
+        auto r=BZ2_bzDecompress(&z);
+        bool ok=r==BZ_STREAM_END && z.avail_in==0 && z.total_out_hi32==0 && z.total_out_lo32==n;
+        BZ2_bzDecompressEnd(&z); check(ok,"invalid bzip2 stream");
+    } else if(codec==3) {
+        std::uint64_t mem=128ull<<20; std::size_t ip=0,op=0;
+        auto r=lzma_stream_buffer_decode(&mem,0,nullptr,
+            reinterpret_cast<const std::uint8_t*>(data.data()),&ip,data.size(),
+            reinterpret_cast<std::uint8_t*>(out.data()),&op,out.size());
+        check(r==LZMA_OK && ip==data.size() && op==n,"invalid XZ stream");
+    } else if(codec==7) {
+        ZSTD_frameHeader header{};
+        auto r=ZSTD_getFrameHeader(&header,data.data(),data.size());
+        check(r==0 && header.frameType==ZSTD_frame && header.frameContentSize==n &&
+              header.windowSize<=max_block && header.dictID==0,"invalid Zstandard parameters");
+        check(ZSTD_findFrameCompressedSize(data.data(),data.size())==data.size(),"invalid Zstandard frame length");
+        r=ZSTD_decompress(out.data(),n,data.data(),data.size());
+        check(!ZSTD_isError(r) && r==n,"invalid Zstandard stream");
+    } else throw std::runtime_error("unknown standard codec");
+    out.resize(n); return out;
+}
+S rans(V data,std::size_t n) {
+    Cursor c{data}; auto alphabet=c.little(2);
+    check(alphabet>=1 && alphabet<=256,"invalid rANS alphabet");
+    struct Slot { unsigned symbol,freq,start; };
+    std::array<Slot,4096> slots{};
+    unsigned start=0; int previous=-1;
+    for(U i=0;i<alphabet;++i) {
+        unsigned b=c.byte(), f=unsigned(c.little(2));
+        check(int(b)>previous && f>0 && f<=4096-start,"invalid rANS table");
+        std::fill_n(slots.begin()+start,f,Slot{b,f,start});
+        start+=f; previous=int(b);
+    }
+    constexpr U low=1u<<23;
+    U state=c.little(4);
+    check(start==4096 && state>=low && state<256*low,"invalid rANS state");
+    S out(n,'\0');
+    for(auto& b:out) {
+        unsigned slot=unsigned(state&4095); auto s=slots[slot]; b=char(s.symbol);
+        state=U(s.freq)*(state>>12)+slot-s.start;
+        while(state<low) state=(state<<8)|c.byte();
+    }
+    check(c.done() && state==low,"invalid rANS terminal state"); return out;
+}
+S arithmetic(V data,std::size_t n) {
+    Cursor c{data}; check(c.byte()==0,"invalid arithmetic prefix");
+    U code=0; for(unsigned i=0;i<4;++i) code=(code<<8)|c.byte();
+    U range=0xffffffffu;
+    check(code<range,"invalid arithmetic state");
+    std::array<std::vector<unsigned short>,4> prob;
+    std::array<std::vector<unsigned char>,4> count;
+    for(unsigned i=0;i<4;++i) { auto size=i?65536:256; prob[i].assign(size,2048); count[i].assign(size,0); }
+    unsigned h=0; S out(n,'\0');
+    for(auto& byte:out) {
+        unsigned prefix=1;
+        for(unsigned bitpos=0;bitpos<8;++bitpos) {
+            std::array<unsigned,4> k{prefix,((h&255)<<8)|prefix,
+              (((h&65535)*257)^(prefix*251))&65535,
+              (((h&65535)*40503)^((h>>16)*509)^(prefix*257))&65535};
+            unsigned num=0,den=0;
+            for(unsigned i=0;i<4;++i) { unsigned w=1+count[i][k[i]]; num+=w*prob[i][k[i]]; den+=w; }
+            unsigned p=std::clamp(num/den,1u,4095u);
+            U bound=(range>>12)*p; bool bit=code>=bound;
+            if(bit) { code-=bound; range-=bound; } else range=bound;
+            while(range<(1u<<24)) { range<<=8; code=(code<<8)|c.byte(); }
+            check(code<range,"arithmetic state outside interval");
+            int target=bit?1:4095;
+            for(unsigned i=0;i<4;++i) {
+                auto& q=prob[i][k[i]]; int d=target-int(q);
+                if(d>0) q=static_cast<unsigned short>(q+(d+31)/32);
+                else if(d<0) q=static_cast<unsigned short>(q-(-d+31)/32);
+                auto& seen=count[i][k[i]]; if(seen<15) ++seen;
+            }
+            prefix=2*prefix+unsigned(bit);
+        }
+        byte=char(prefix-256); h=((h<<8)|(prefix-256))&0xffffff;
+    }
+    check(c.done() && code==0,"invalid arithmetic termination"); return out;
+}
+S context(V data,std::size_t n) {
+    Cursor c{data};
+    struct Entry { unsigned codec; U raw,stored; };
+    std::array<Entry,17> entries{};
+    U sum=0;
+    for(auto& e:entries) {
+        e={c.byte(),c.little(4),c.little(4)};
+        check(e.codec<=1 && e.raw<=n && e.stored<=e.raw &&
+              (e.codec?e.raw>0:e.stored==e.raw),"invalid context entry");
+        sum+=e.raw;
+    }
+    check(sum==n && entries[16].raw==1,"invalid context sizes");
+    std::array<S,17> streams; std::array<std::size_t,17> positions{};
+    for(unsigned i=0;i<17;++i) {
+        auto e=entries[i]; V payload=c.take(std::size_t(e.stored));
+        streams[i]=e.codec?rans(payload,std::size_t(e.raw)):S(payload);
+    }
+    check(c.done(),"trailing context bytes");
+    S out(n,'\0'); unsigned ctx=16;
+    for(auto& b:out) {
+        check(positions[ctx]<streams[ctx].size(),"context exhausted");
+        b=streams[ctx][positions[ctx]++]; ctx=static_cast<unsigned char>(b)>>4;
+    }
+    for(unsigned i=0;i<17;++i) check(positions[i]==streams[i].size(),"unused context bytes");
+    return out;
+}
+struct Predictor {
+    unsigned order; std::array<I,13> last{},gap{};
+    S decode(Cursor& c) {
+        unsigned scale=c.byte();
+        if(scale==13) return S(c.blob());
+        check(scale<=12,"invalid numeric scale");
+        I prediction=order==0?0:order==1?last[scale]:last[scale]+gap[scale];
+        I value=add(prediction,signed_var(c.var()));
+        check(value>=-1000000000000000000LL && value<=1000000000000000000LL,"numeric coefficient out of bounds");
+        gap[scale]=value-last[scale]; last[scale]=value;
+        S s=std::to_string(value<0?-value:value);
+        if(s.size()<=scale) s.insert(0,scale+1-s.size(),'0');
+        if(scale) s.insert(s.size()-scale,1,'.');
+        if(value<0) s.insert(s.begin(),'-');
+        return s;
+    }
+};
+S restore(U rows,const std::array<V,5>& views,std::size_t n) {
+    check(rows>0 && rows<=n/8,"invalid row count");
+    std::array<Cursor,5> c{};
+    U total=24;
+    for(unsigned i=0;i<5;++i) {
+        check(views[i].size()>=rows,"short column"); c[i]={views[i]}; total+=views[i].size();
+    }
+    check(total<=max_block,"oversized columns");
+    Predictor t{2}, l{1}, s{0}; S out; out.reserve(n); I section=0;
+    for(U i=0;i<rows;++i) {
+        section=add(section,signed_var(c[0].var()));
+        check(section>=0 && U(section)<=0xffffffffu,"invalid section");
+        S note="["+t.decode(c[1])+","+l.decode(c[2])+","+s.decode(c[3]);
+        auto tail=c[4].blob();
+        check(tail.empty() || tail.front()==',',"invalid suffix");
+        note.append(tail); note+=']';
+        check(note.size()<=max_note && out.size()+8+note.size()<=n,"restored length exceeds bound");
+        put32(out,U(section)); put32(out,note.size()); out+=note;
+    }
+    for(auto& stream:c) check(stream.done(),"trailing column data");
+    check(out.size()==n,"restored size mismatch"); return out;
+}
+S restore_filtered(V data,std::size_t n) {
+    Cursor c{data}; U rows=c.little(4); std::array<U,5> sizes{};
+    for(auto& size:sizes) size=c.little(4);
+    std::array<V,5> views{};
+    for(unsigned i=0;i<5;++i) views[i]=c.take(std::size_t(sizes[i]));
+    check(c.done(),"trailing filtered data"); return restore(rows,views,n);
+}
+S dictionary(V data,U rows,std::size_t n) {
+    Cursor c{data}; U count=c.var();
+    check(count>=1 && count<=256 && rows<=n,"invalid dictionary count");
+    std::vector<V> entries; U bytes=0;
+    for(U i=0;i<count;++i) {
+        auto entry=c.blob(); bytes+=entry.size();
+        check(!entry.empty() && entry.front()==',' && bytes<=65536 &&
+              std::find(entries.begin(),entries.end(),entry)==entries.end(),"invalid dictionary entry");
+        entries.push_back(entry);
+    }
+    S out; out.reserve(n);
+    for(U i=0;i<rows;++i) {
+        U index=c.var(); check(index<=count,"invalid dictionary index");
+        V tail=index?entries[std::size_t(index-1)]:c.blob();
+        check(tail.empty() || tail.front()==',',"invalid suffix");
+        put_var(out,tail.size());
+        check(out.size()<=n && tail.size()<=n-out.size(),"dictionary output exceeds bound");
+        out.append(tail);
+    }
+    check(c.done() && out.size()==n,"invalid dictionary termination"); return out;
+}
+bool subcodec(unsigned id) { return id==0 || id==1 || id==2 || id==3 || id==7 || id==9 || id==12 || id==13; }
+S mixed(V data,std::size_t n,bool compact) {
+    Cursor c{data}; U rows=compact?c.var():c.little(4);
+    check(rows>0 && rows<=n/8,"invalid mixed row count");
+    struct Entry { unsigned flags; U raw,intermediate,stored; };
+    std::array<Entry,5> entries{}; U total=24;
+    for(unsigned i=0;i<5;++i) {
+        auto& e=entries[i]; e.flags=c.byte();
+        e.raw=compact?c.var():c.little(4);
+        e.intermediate=compact?((e.flags&128)?c.var():e.raw):c.little(4);
+        e.stored=compact?c.var():c.little(4);
+        check(subcodec(e.flags&127) && e.raw>=rows && e.raw<=max_block &&
+              e.stored>0 && e.stored<=e.intermediate && e.intermediate<=max_block &&
+              ((e.flags&128)?i==4:e.raw==e.intermediate),"invalid mixed column");
+        total+=e.raw;
+    }
+    check(total<=max_block,"mixed output exceeds limit");
+    std::array<S,5> columns; std::array<V,5> views;
+    for(unsigned i=0;i<5;++i) {
+        auto e=entries[i];
+        auto payload=decode_block(e.flags&127,c.take(std::size_t(e.stored)),std::size_t(e.intermediate));
+        columns[i]=(e.flags&128)?dictionary(payload,rows,std::size_t(e.raw)):std::move(payload);
+        views[i]=columns[i];
+    }
+    check(c.done(),"trailing mixed data"); return restore(rows,views,n);
+}
+}
+std::string decode_block(unsigned codec,V data,std::size_t expected) {
+    check(expected>0 && expected<=max_block && !data.empty() && data.size()<=max_block,"invalid block bounds");
+    switch(codec) {
+        case 0: case 1: case 2: case 3: case 7: return standard(codec,data,expected);
+        case 9: return rans(data,expected);
+        case 12: return context(data,expected);
+        case 13: return arithmetic(data,expected);
+        case 11: case 15: return mixed(data,expected,codec==15);
+        case 4: case 5: case 6: case 8: case 10: case 14: {
+            Cursor c{data}; auto size=c.little(4);
+            check(size>=24 && size<=max_block,"invalid filtered size");
+            unsigned base=codec<=6?codec-3:codec-1;
+            return restore_filtered(decode_block(base,c.take(data.size()-c.pos),std::size_t(size)),expected);
+        }
+        default: throw std::runtime_error("unknown codec");
+    }
+}
+}
