@@ -9,11 +9,13 @@ import tempfile
 
 import ghx
 import validate_ghx
+from native_conformance import rows as fixture_rows
 
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary",type=Path)
+    parser.add_argument("encoder_test",type=Path)
     args=parser.parse_args()
     binary=str(args.binary.resolve())
     def run(*cmd,ok=True):
@@ -23,6 +25,15 @@ def main():
         return p.stdout
     with tempfile.TemporaryDirectory() as tmp:
         root=Path(tmp)
+        raw=fixture_rows()
+        fixture=root/"raw.bin"
+        fixture.write_bytes(raw)
+        subprocess.run([str(args.encoder_test.resolve()),str(fixture),str(root)],check=True,timeout=120)
+        for codec in range(16):
+            packed=(root/f"{codec}.bin").read_bytes()
+            assert ghx.decompress(codec,packed,len(raw))==raw,codec
+            assert validate_ghx.decode(codec,packed,len(raw))==raw,codec
+            print("native encoder codec",codec,"verified by both Python decoders",flush=True)
         src=root/"source.json"
         rng=random.Random(921)
         rows=[[i*125,i%8,0,"Normal",{"tag":"a,b"}] for i in range(600)]
