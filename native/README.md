@@ -318,3 +318,11 @@ Codecs 21 and 22 use liblzma's raw LZMA2 stream API, inferred dictionary
 sizes and strict stream termination. No additional library is required.
 Use v21-absolute to restrict the search to the previous codec candidates.
 See [RAW_LZMA.md](../docs/RAW_LZMA.md).
+
+
+## v0.23 patched residuals
+
+Native codec 23 extends fixed-point and IEEE residual methods with
+per-chunk low-bit packing and explicit high-part exceptions. The cost
+histogram evaluates all widths 0..64. Use v22-absolute to retain the
+previous codec set. See [PATCHED.md](../docs/PATCHED.md).

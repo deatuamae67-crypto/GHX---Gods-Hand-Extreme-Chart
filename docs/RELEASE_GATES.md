@@ -77,3 +77,9 @@ fixtures is not a substitute for real-chart comparisons or audit.
 v0.22 adds two compact LZMA2 codecs (IDs 21–22). All 23 codec IDs must
 pass cross-language conformance before the standalone release. The matched
 synthetic THR benchmark is not the outstanding real-chart corpus gate.
+
+
+v0.23 adds patched numeric residuals (codec 23). Conformance of all 24
+codec IDs and real-chart comparison remain release requirements. The
+encoder improvements do not by themselves close the standalone release
+gates; no engine integration or external list evaluation is performed.

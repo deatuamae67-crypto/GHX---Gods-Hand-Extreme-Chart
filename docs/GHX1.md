@@ -162,3 +162,9 @@ See [RAW_LZMA.md](RAW_LZMA.md). Codec 21 stores raw LZMA2, optionally
 with the existing column transform. Codec 22 extends codec 20 with
 bare raw LZMA2 as local subcodec 21. The existing revision numbers and
 record semantics are unchanged. v21-absolute excludes the new IDs.
+
+
+## Codec 23 (v0.23)
+
+See [PATCHED.md](PATCHED.md). Codec 23 extends codec 22 with fixed-point
+method 3 and IEEE method 4. All previous codec syntaxes remain unchanged.

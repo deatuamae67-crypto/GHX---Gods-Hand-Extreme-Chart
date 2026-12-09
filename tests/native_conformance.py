@@ -96,9 +96,6 @@ def main():
         return p.stdout
     with tempfile.TemporaryDirectory() as tmp:
         path=Path(tmp)/"forced.ghx"
-        from test_patched import fixtures as patch_fixtures
-        # Native block CLI uses the general fixture; forced patched numeric
-        # streams with different record bytes are tested by encoder_test.
         cases=codecs(raw)+[(20,force_context(raw)),(21,b"\0"+ghx_lzma.encode(raw)),(21,b"\1"+struct.pack("<I",len(ghx_columns.transform(raw)))+ghx_lzma.encode(ghx_columns.transform(raw))),(22,force_lzma(raw))]
         for codec,packed in cases:
             path.write_bytes(archive([(codec,raw,packed,500)]))

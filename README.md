@@ -4,7 +4,7 @@ Experimental standalone lossless FNF chart container for [God's Hand of Principa
 
 **Every note exists. Every note counts once. Every note is preserved.**
 
-GHX1 v0.22 preserves one explicit serialized note record per original note, including identical duplicates and ordering. Generic compression exploits byte redundancy. The chart schema contains no note multipliers, count-as-N notes, or procedural generators. GHX is not yet a format approved by any record list.
+GHX1 v0.23 preserves one explicit serialized note record per original note, including identical duplicates and ordering. Generic compression exploits byte redundancy. The chart schema contains no note multipliers, count-as-N notes, or procedural generators. GHX is not yet a format approved by any record list.
 
 ## Quick start (Python 3.10+; optional Zstandard dependency)
 
@@ -38,7 +38,8 @@ Profiles:
 | `v14-absolute` | Adds residual plane entropy (18) |
 | `v20-absolute` | Prior Absolute including lane-conditioned prediction (19) |
 | `v21-absolute` | Adds higher-order context interpolation (20) |
-| `absolute` | Adds compact raw LZMA2 blocks (21) and columns/planes (22) |
+| `v22-absolute` | Adds compact raw LZMA2 blocks (21) and columns/planes (22) |
+| `absolute` | Adds patched numeric residuals (23) |
 
 Per block the encoder retains the smallest complete payload, including filter framing. At identical block boundaries max cannot exceed legacy-max in payload size and absolute cannot exceed max. Use `--block-size` to choose a raw target up to 8388608 bytes. v0.17 Python readers open v0.1–v0.5 files; old readers cannot open new codec IDs. Use legacy-max for v0.1, v02-absolute for v0.2 v03-absolute for v0.3, or v04-absolute for v0.4 compatibility. Zstandard is optional for encoding; decoding IDs 7–8 or a mixed column selecting ID 7 requires it. No claim is made that GHX always beats THR or achieves a mathematical compression optimum.
 
@@ -399,3 +400,12 @@ inferred from declared decoded lengths and bounded to 8 MiB. Absolute
 compares the new candidates with the previous set; v21-absolute retains
 codec IDs 0..20. See [RAW_LZMA.md](docs/RAW_LZMA.md) for wire details and
 matched synthetic GHX/THR benchmark commands.
+
+
+## v0.23 — patched numeric residuals
+
+Codec 23 adds a lossless low-bit/high-exception representation for
+fixed-point and IEEE binary64 residual chunks. The low width minimizes
+the exact raw chunk size, including explicit exception positions and
+high parts. Absolute retains the previous candidates; v22-absolute
+excludes the new codec. See [PATCHED.md](docs/PATCHED.md).
