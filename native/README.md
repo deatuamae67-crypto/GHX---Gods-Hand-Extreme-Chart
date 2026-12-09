@@ -151,3 +151,58 @@ bounds. It cannot certify omitted blocks, global ordering or the global
 note count. Index strings are retained in the Reader's manifest-related
 memory, separately from the normalized temporal index budget. Total RSS
 remains higher than the cache/index budgets.
+
+
+## Native compressor v0.9
+
+The wire format is unchanged. The native CLI accepts a Psych JSON chart
+and writes a new GHX archive, with optional revision 2 temporal bounds.
+
+~~~sh
+ghx-native pack chart.json chart.ghx --profile absolute --workers 4 --indexed
+~~~
+
+Profiles fast, balanced, max and absolute select among stored, DEFLATE, bzip2,
+XZ, Zstandard, rANS, contextual byte coding and adaptive binary arithmetic
+coding. Predictive columns, compact mixed columns and suffix dictionaries are
+available in the appropriate profiles. The native encoder supports forced
+encoding of IDs 0–15 through encode_block_as(). Arithmetic candidates in the
+adaptive search are capped at 65536 bytes. The native search is not identical to
+the Python search, and no ratio or speed superiority is guaranteed.
+
+The source parser streams one JSON note at a time, keeping metadata and block
+offsets/index bounds in memory. It removes insignificant whitespace outside
+JSON strings and preserves exact numeric spellings and note ordering; it uses
+the existing native JSON validation limits. Empty/absent sectionNotes remain
+distinct. Unsupported JSON must be rejected, not silently rounded. The chart
+source should be immutable throughout conversion.
+
+~~~cpp
+#include <ghx/writer.hpp>
+// out is a fresh binary std::ostream
+ghx::WriterOptions options;
+options.profile = ghx::CompressionProfile::absolute;
+options.workers = 3;
+options.indexed = true;
+ghx::Writer writer(out, options);
+writer.append(0, "[125,0,0]");
+writer.append(0, "[125,0,0]"); // duplicate remains another record
+writer.finish(R"({"song":{"notes":[{"sectionNotes":[]}]}})");
+~~~
+
+The low-level Writer requires an empty stream, valid section indices, and a
+valid Psych skeleton at finish; the caller must validate the completed archive
+and discard output if any operation fails. The CLI performs full structural
+validation (including index bounds when indexed) before publishing by an
+atomic no-overwrite hard link to a new path. Hard-link support is required.
+No expanded JSON is written to disk. At most four block jobs run concurrently;
+results are emitted in original block order. Each codec can allocate additional
+scratch space (notably XZ); total memory is not bounded by the block size alone.
+There is no native full-file block-size search yet. The default 10 million note
+budget may be increased explicitly. The native runtime is not yet a Gods Hand
+plugin.
+
+~~~sh
+PYTHONPATH=. python tests/native_writer_conformance.py build/native/ghx-native build/native/ghx-encoder-test
+python native_pack_benchmark.py build/native/ghx-native --notes 20000
+~~~
