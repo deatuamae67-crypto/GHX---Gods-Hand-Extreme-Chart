@@ -136,7 +136,13 @@ def main():
             run("pack",src,plain,*options)
             run("pack",src,compact,*options,"--compressed-manifest")
             ghx.repack_manifest(plain,repacked)
-            assert compact.read_bytes()==repacked.read_bytes()
+            # Different zlib versions may choose different DEFLATE streams.
+            # The blocks and expanded manifest must nevertheless be identical.
+            with ghx.Reader(plain) as p,ghx.Reader(compact) as c,ghx.Reader(repacked) as q:
+                assert p.manifest==c.manifest==q.manifest
+                assert p.end==c.end==q.end
+                assert plain.read_bytes()[:p.end]==compact.read_bytes()[:c.end]
+                assert compact.stat().st_size<=plain.stat().st_size
             assert validate_ghx.validate(compact)["actual_notes"]==count
             assert run("records",plain)==run("records",compact)
             if indexed:

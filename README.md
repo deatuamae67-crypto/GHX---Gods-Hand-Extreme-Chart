@@ -4,7 +4,7 @@ Experimental standalone lossless FNF chart container for [God's Hand of Principa
 
 **Every note exists. Every note counts once. Every note is preserved.**
 
-GHX1 v0.15 preserves one explicit serialized note record per original note, including identical duplicates and ordering. Generic compression exploits byte redundancy. The chart schema contains no note multipliers, count-as-N notes, or procedural generators. GHX is not yet a format approved by any record list.
+GHX1 v0.16 preserves one explicit serialized note record per original note, including identical duplicates and ordering. Generic compression exploits byte redundancy. The chart schema contains no note multipliers, count-as-N notes, or procedural generators. GHX is not yet a format approved by any record list.
 
 ## Quick start (Python 3.10+; optional Zstandard dependency)
 
@@ -19,7 +19,7 @@ python benchmark.py song.json
 python -m unittest discover -s tests -v
 ```
 
-The verify, unpack, independent validator and benchmark commands have a default validation budget of 10 million decoded notes; adjust `--max-notes` to an appropriate explicit budget for your own trusted chart. Inspect checks the manifest, not the actual records.
+The pack, verify, unpack, independent validator and benchmark commands have a default note budget of 10 million decoded notes; adjust `--max-notes` to an appropriate explicit budget for your own trusted chart. Inspect checks the manifest, not the actual records.
 
 Profiles:
 
@@ -32,7 +32,11 @@ Profiles:
 | `v02-absolute` | Previous Absolute: max plus extra DEFLATE, bzip2 and XZ settings |
 | `v03-absolute` | v0.2 Absolute plus static byte rANS and optional Zstandard |
 | `v04-absolute` | v0.3 Absolute plus independent column codecs, suffix dictionaries and contextual byte coding |
-| `absolute` | v0.4 Absolute plus adaptive range coding and compact mixed-column directories |
+| `v11-absolute` | v0.4 Absolute plus adaptive range coding and compact mixed-column directories |
+| `v12-absolute` | Adds binary predictive columns (16) |
+| `v13-absolute` | Adds exact IEEE columns (17) |
+| `v14-absolute` | Adds residual plane entropy (18) |
+| `absolute` | Adds lane-conditioned prediction (19); no new codec in v0.16 |
 
 Per block the encoder retains the smallest complete payload, including filter framing. At identical block boundaries max cannot exceed legacy-max in payload size and absolute cannot exceed max. Use `--block-size` to choose a raw target up to 8388608 bytes. v0.15 Python readers open v0.1–v0.5 files; old readers cannot open new codec IDs. Use legacy-max for v0.1, v02-absolute for v0.2 v03-absolute for v0.3, or v04-absolute for v0.4 compatibility. Zstandard is optional for encoding; decoding IDs 7–8 or a mixed column selecting ID 7 requires it. No claim is made that GHX always beats THR or achieves a mathematical compression optimum.
 
@@ -86,7 +90,7 @@ python ghx.py pack song.json song.ghx --profile absolute --optimize-blocks 26214
 
 This performs multiple full source scans and keeps the smallest complete validated file. Keep the source unchanged. The search is finite and can be slow. The pure-Python arithmetic search currently tests streams up to 65536 bytes, to bound search cost. Brotli, PAQ/CMIX, more sophisticated adaptive models and native optimization remain future experiments; no claim of beating THR is made.
 
-## Native runtime v0.15
+## Native runtime v0.16
 
 Revision 1 is unchanged from v0.5. Optional container revision 2 adds persistent temporal bounds; the block codecs are unchanged. The native runtime reads GHX files block-by-block and exposes exact JSON note records without converting timestamp values to floating point. A separate native C++17 compressor supports all twenty codec IDs, bounded parallel block compression and incremental Psych JSON import. Exact start-time seeking, a bounded LRU cache and explicit parallel prefetch are implemented in the native API. Persistent indexing and sustain-overlap queries are implemented. A transactional Python block editor and native block-target optimizer are now available. Engine integration remains outstanding. Native counts use uint64 and the parser has explicit depth/node bounds; the Python reference is the authority for exceptional JSON inputs.
 
@@ -239,7 +243,7 @@ Metadata compression and cross-field conditional models are not implemented in t
 
 Codec 19 conditions timestamp and sustain prediction on the decoded lane. Four combinations of first/second-order time prediction and zero/first-order sustain prediction compete with earlier candidates. Sixteen bounded context states are selected by a deterministic hash of the exact lane token. Every original record is reconstructed in order; no lane sorting, note deduplication or rounding occurs. Use `--profile v14-absolute` for codec compatibility with v0.14 readers.
 
-The optional `GHXZ` footer identifies a zlib-compressed manifest, supported by Python and native readers. `python ghx.py metadata source.ghx compact.ghx` validates and copies the original blocks byte-for-byte, compressing only the manifest when smaller. Add `--plain` to restore the previous plain manifest. This is a separate Python repack operation; native writers and normal pack still emit plain manifests. Old readers reject GHXZ; plain repacking does not change note codecs. Both stored and expanded manifests retain the 64 MiB limit.
+The optional `GHXZ` footer identifies a zlib-compressed manifest, supported by Python and native readers. `python ghx.py metadata source.ghx compact.ghx` validates and copies the original blocks byte-for-byte, compressing only the manifest when smaller. Add `--plain` to restore the previous plain manifest. In v0.15 this was a separate Python repack operation. In v0.16 all standalone writers can opt in directly. Old readers reject GHXZ; plain repacking does not change note codecs. Both stored and expanded manifests retain the 64 MiB limit.
 
 ```sh
 python ghx.py pack chart.json chart.ghx --profile absolute --indexed
@@ -248,3 +252,38 @@ python cross_benchmark.py --notes 5000
 ```
 
 See [CROSS.md](docs/CROSS.md). The v0.14 benchmark confirmed 173,348 bytes versus THR LZMA 174,904 bytes on the 20,000-note IEEE synthetic fixture, with no regressions on four other synthetic fixtures. Results do not establish universal superiority.
+
+
+## v0.16 — standalone writer parity and bounded regression
+
+```sh
+python ghx.py pack song.json song.ghx --profile absolute --indexed --compressed-manifest
+ghx-native pack song.json native.ghx --profile absolute --workers 4 --indexed --compressed-manifest
+python ghx.py index song.ghx indexed.ghx --compressed-manifest
+python ghx_edit.py song.ghx edited.ghx edits.json --compressed-manifest
+python ghx_thr.py import song.thr imported.ghx --indexed --compressed-manifest
+python scale_benchmark.py --notes 250000 --native build/native/ghx-native
+```
+
+All standalone writer paths above accept optional compressed manifests,
+with automatic plain fallback if compression is not smaller. Normal
+pack and editing still default to plain GHXE. The native optimizer
+and Python optimizer compare the complete files with the requested
+manifest option. The Python pack and optimize APIs now enforce an explicit
+note budget (default 10 million, configurable with --max-notes). Python
+optimization is limited to 16 distinct block targets and fingerprints
+the source before and after each pass and final verification. Input
+immutability remains required. Existing Python pack/index publication
+uses atomic replacement; native pack, editor, THR import and metadata
+repack use no-overwrite hard links.
+
+The bounded scale benchmark compares independently decoded record SHA-256
+with the explicitly generated source sequence and validates both complete
+archives. It never writes an expanded output chart. Timings use a fast
+profile, not Absolute, and Linux peak RSS refers to the Python harness,
+not the native child process. The maximum benchmark size is 250,000
+individual notes; this is not evidence of TB/PB scale.
+
+See [standalone release gates](docs/RELEASE_GATES.md). Integration in the
+Gods Hand engine is deliberately deferred until standalone requirements
+are met. No external record-list acceptance is implied.

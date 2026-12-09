@@ -246,4 +246,14 @@ Codec 18 supports six exact IEEE word predictors and independent bit-packed or b
 
 ## v0.15 cross-field prediction
 
-Codec 19 is implemented by both native encoder and decoder. `v14-absolute` freezes the preceding search. Native readers also support the optional GHXZ compressed manifest with the same expanded 64 MiB limit. Native writers still emit plain manifests; use the Python metadata command to compress them. See [CROSS.md](../docs/CROSS.md).
+Codec 19 is implemented by both native encoder and decoder. `v14-absolute` freezes the preceding search. Native readers also support the optional GHXZ compressed manifest with the same expanded 64 MiB limit. Since v0.16 native pack supports --compressed-manifest directly; plain remains the default. See [CROSS.md](../docs/CROSS.md).
+
+
+## v0.16 writer parity
+
+Set `WriterOptions::compressed_manifest = true` or pass
+`--compressed-manifest` to native pack. The writer emits GHXZ only if the
+complete compressed payload (including the four-byte size field) is
+smaller than the plain JSON manifest. The same 64 MiB limit applies.
+The option also works with --optimize-blocks. Both revisions use the
+same metadata envelope as the v0.15 Python repack command.

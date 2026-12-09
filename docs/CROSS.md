@@ -50,8 +50,10 @@ Python and C++ readers support both footer markers. The Python metadata
 command writes a separate archive with unchanged header and blocks, validates
 both input and output and publishes through a no-overwrite hard link.
 It compresses only if the stored envelope is smaller; --plain restores
-the exact original JSON bytes. Source must remain immutable. The
-existing pack, editor, index and native writer paths still emit GHXE.
+the exact original JSON bytes. Source must remain immutable. In v0.15 the
+other writers emitted GHXE. Since v0.16 pack, optimizer, editor, index,
+THR import and native pack can opt in to GHXZ directly; GHXE remains
+the default.
 Older readers reject GHXZ; repacking to GHXE does not convert new codecs.
 Memory use remains proportional to the expanded manifest. Directory
 entry durability after power loss is not guaranteed.

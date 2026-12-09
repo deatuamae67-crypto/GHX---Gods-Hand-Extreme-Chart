@@ -126,7 +126,7 @@ U Writer::finish(V skeleton) {
             if(candidate.size()<meta.size()) {meta=std::move(candidate);footer="GHXZ";}
         }
         auto offset=p.position;p.write(meta);
-       le(footer,offset,8);le(footer,meta.size(),8);footer+=hash(meta);
+        le(footer,offset,8);le(footer,meta.size(),8);footer+=hash(meta);
         p.write(footer);p.out.flush();check(bool(p.out),"archive flush failed");
         p.finished=true;return p.total;
     } catch(...) {p.failed=true;throw;}
