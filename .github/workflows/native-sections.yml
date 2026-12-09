@@ -1,0 +1,27 @@
+name: GHX native section pages
+on:
+  push:
+    paths:
+      - 'native/src/reader.cpp'
+      - 'native/src/main.cpp'
+      - 'native/include/ghx/reader.hpp'
+      - 'tests/native_paged_conformance.py'
+      - 'tests/test_section_pages.py'
+      - '.github/workflows/native-sections.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zlib1g-dev libbz2-dev liblzma-dev libzstd-dev libssl-dev rapidjson-dev
+      - run: python -m pip install -r requirements-codecs.txt
+      - run: cmake -S native -B build/native -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build/native
+      - run: PYTHONPATH=. python tests/native_paged_conformance.py build/native/ghx-native
+      - run: python section_scale.py --sections 100000 --section-rows 128

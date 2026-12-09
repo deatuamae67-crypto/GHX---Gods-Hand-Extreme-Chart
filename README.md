@@ -467,5 +467,5 @@ See [CORPUS_AUDIT.md](docs/CORPUS_AUDIT.md). No new wire revision.
 
 Revision 6 pages the section skeletons using a separate hashed directory.
 Python direct pack and selective reading avoid materializing all sections;
-full chart access and restore still materialize them. Native parity and
+full chart access and restore still materialize them. Native reading is supported; native writing and
 trained-bank integration remain outstanding. See [SECTION_PAGES.md](docs/SECTION_PAGES.md).

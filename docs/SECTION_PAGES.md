@@ -3,8 +3,7 @@
 This revision is for metadata scalability, not the rejected multi-bank
 regional compression proposal. It uses compact revision 4 note blocks
 and exactly the existing codecs 0..26. Codec 27 and trained banks are
-not supported in revision 6. The revision is opt-in and Python-only
-until native parity is implemented. No earlier wire grammar changes.
+not supported in revision 6. The revision is opt-in. Native reading is supported; writing remains Python-only. No earlier wire grammar changes.
 
 ## Physical order
 
@@ -64,8 +63,7 @@ publication.
 
 Restore materializes full old metadata and therefore still requires
 the flat manifest budget. Reframe rejects revision 6 rather than
-dropping section pages. Training, corpus auditing and native readers
-do not yet accept revision 6; use restore where feasible. There is
+dropping section pages. Training and corpus auditing do not yet accept revision 6; use restore where feasible. There is
 no persistent temporal hierarchy yet. The page cache limits raw
 page size but Python object overhead is not included in that bound.
 
@@ -81,3 +79,27 @@ paged representations have identical notes and metadata; independent
 page framing can increase file size. This is a scalability choice,
 not a promise of stronger compression. No engine integration or
 external record-list eligibility review.
+
+## Native reader (v0.29.1)
+
+The native Reader authenticates both directories while opening the root,
+loads one section page on demand, and validates every section page in
+visit_all(), including unused sections. The section page cache is separate
+from the block page cache. Reader::sections(), section_pages(),
+section_page_rows(), section_has_notes(index) and section_page_json(page)
+expose the paged structure. The last returns the exact decoded JSON array
+of a page, not a fully materialized chart. manifest_json() returns the
+small root, with an empty song.notes array. API callers must not mistake
+that empty root array for the total section count. Section queries and
+trusted temporal queries check accessed pages; only full validation
+checks all pages and records. As before, source files must be immutable
+while open and Reader instances are not thread-safe.
+
+    ghx-native inspect chart.ghx
+    ghx-native section-page chart.ghx 0
+    ghx-native validate chart.ghx
+
+Linux section_scale.py now reads VmHWM from /proc/self/status, avoiding
+ru_maxrss values inherited from the launching process before exec.
+Native writing and combined trained-bank/section paging remain separate
+work. No change to the revision 6 wire grammar.

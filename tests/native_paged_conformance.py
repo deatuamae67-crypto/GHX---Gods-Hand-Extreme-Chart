@@ -156,6 +156,59 @@ def main():
                 target.write_bytes(original);replace_bank(target,bad)
                 run("validate",target,ok=False)
         print("native revision 5 trained model bank, selective access and invalid bank OK",flush=True)
+        # Revision 6: section pages are independent of note pages.
+        from test_section_pages import fixture as section_fixture,rewrite_root
+        import hashlib
+        section_src=root/"section-source.json"
+        chart=section_fixture(section_src,137)
+        for indexed in (False,True):
+            target=root/f"section-paged-{indexed}.ghx"
+            n=paged.pack(section_src,target,"fast",256,3,indexed,1000,section_rows=7)
+            report=validate_paged.validate(target,1000)
+            inspection=json.loads(run("inspect",target))
+            assert inspection["revision"]==6 and inspection["sections"]==137
+            assert inspection["section_pages"]==20 and inspection["section_rows"]==7
+            assert json.loads(run("validate",target))["actual_notes"]==n
+            assert hashlib.sha256(run("records",target)).hexdigest()==report["record_sha256"]
+            with paged.PagedReader(target) as reader:
+                for i in (0,19,3,1):
+                    assert ghx.decode_json(run("section-page",target,i))==reader.sections.page(i)
+                for i in (0,reader.block_count-1):
+                    expected_block=b"".join(struct.pack("<II",sec,len(data))+data
+                          for sec,note in reader.block_records(i) for data in [ghx.encode_json(note).encode()])
+                    assert run("block",target,i)==expected_block
+                wanted=b"".join(struct.pack("<II",sec,len(data))+data
+                    for sec,note in reader.records() if 20<=note[0]<100
+                    for data in [ghx.encode_json(note).encode()])
+                assert run("range",target,20,100)==wanted
+                assert run("overlap",target,20,100)==wanted
+                if indexed:assert run("range",target,20,100,"--trusted-index")==wanted
+                directory=reader.sections.directory
+                reader.file.seek(directory+19*48)
+                unused_page=struct.unpack("<Q",reader.file.read(8))[0]
+            run("section-page",target,20,ok=False)
+            run("validate",target,"--max-notes",n-1,ok=False)
+            original=target.read_bytes()
+            # Last page contains no note-bearing sections. Full validation
+            # must reject it even if no record ever refers to it.
+            for offset in (unused_page,directory,len(original)-1):
+                bad=bytearray(original);bad[offset]^=1;target.write_bytes(bad)
+                run("validate",target,ok=False)
+            target.write_bytes(original)
+            rewrite_root(target,lambda r:r.update(section_count=138))
+            run("validate",target,ok=False)
+            target.write_bytes(original)
+            rewrite_root(target,lambda r:r["chart"]["song"].update(notes=[{}]))
+            run("validate",target,ok=False)
+        # Entirely empty archives, with/without unused section metadata.
+        for count in (0,3):
+            section_fixture(section_src,count)
+            target=root/f"section-empty-{count}.ghx"
+            paged.pack(section_src,target,"fast",section_rows=1)
+            assert json.loads(run("validate",target))["actual_notes"]==0
+            assert json.loads(run("inspect",target))["sections"]==count
+            assert run("records",target)==b""
+        print("native revision 6 section paging, selective access, temporal queries and corruption OK",flush=True)
         # Direct native writes, independent Python validation, deterministic workers.
         for indexed in (False,True):
             for width in (1,3,256):
