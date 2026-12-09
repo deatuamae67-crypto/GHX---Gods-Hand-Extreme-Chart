@@ -48,15 +48,17 @@ class RegionalTests(unittest.TestCase):
             for mode,data in (("block",block),("column",column)):
                 for independent in (False,True):
                     self.assertEqual(regional.decode_selected(data,size,banks,mode,independent),raw)
-            for mode,bad in (("block",b"\\xff"+block[1:]),("column",b"\\xff\\xff"+column[2:]),
-                             ("column",b"\\x00"),("block",b"")):
+            for mode,bad in (("block",bytes([255])+block[1:]),("column",bytes([255,255])+column[2:]),
+                             ("column",bytes([0])),("block",b"")):
                 with self.assertRaises(ValueError):regional.decode_selected(bad,size,banks,mode)
             report=regional.evaluate(base,600,adaptive=True)
-            self.assertEqual(len(report["candidates"]),10)
+            self.assertEqual(len(report["candidates"]),13)
             self.assertEqual(report["hypothetical_gain_bytes"],
                 report["smallest_production_cost"]["candidate_bytes"]-report["smallest_cost"]["candidate_bytes"])
             for c in report["candidates"]:
-                self.assertEqual(c["selector_bytes"],c["trained_blocks"]*{"implicit":0,"block":1,"column":2}[c["assignment"]])
+                self.assertEqual(sum(c["selected_assignments"].values()),c["trained_blocks"])
+                self.assertEqual(c["selector_bytes"],sum(n*{"implicit":0,"block":1,"column":2}[mode] for mode,n in c["selected_assignments"].items()))
+                if c["assignment"]!="hybrid":self.assertTrue(set(c["selected_assignments"])<={c["assignment"]})
             self.assertFalse(report["published_archive"])
             self.assertEqual(validate_paged.validate(base)["record_sha256"],report["record_sha256"])
     def test_section_layout(self):

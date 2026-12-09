@@ -10,16 +10,22 @@ and accepts revision 4 and section-paged revision 6.
 
 For K in 1, 2, 4, 8 (not exceeding the number of blocks, except K=1
 for an empty chart), train K banks of five 256-symbol distributions.
-Compare three policies for K>1:
+Compare four policies for K>1:
 * Implicit: bank floor(block ordinal * K / block count), no selector.
 * Block: evaluate all K trained payloads, charge one selector byte.
 * Column: choose the smallest rANS stream per column across K banks,
   charge two bytes containing five 3-bit selectors. Existing raw/DEFLATE
   alternatives remain available per column.
+* Hybrid: choose the smallest complete payload among those three modes
+  independently for each block. The hypothetical distinct one-byte codec
+  tags identify the selected mode; no extra mode field is charged.
+  The result reports the count of blocks selected by each mode.
 
 The block selector is strictly less than K; the column selector has zero
 high bit and all five IDs must be less than K. Ties use lower bank ID.
-The candidate only replaces the original payload when strictly smaller
+Hybrid minimizes payload bytes, not necessarily total file bytes (the
+compressed directory can change). The complete archive cost is always
+measured separately for each policy. The candidate only replaces the original payload when strictly smaller
 including selector bytes. Both the reference trained decoder and the
 independent trained inverse must reproduce the exact raw record bytes.
 The ordered SHA-256 is checked against the independent source validator.

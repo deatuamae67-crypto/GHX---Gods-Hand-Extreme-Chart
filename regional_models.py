@@ -103,13 +103,13 @@ def evaluate(source,max_notes=ghx.DEFAULT_LIMIT,groups=(1,2,4,8),adaptive=False)
         with ExitStack() as stack:
             states={}
             for k in choices:
-                for mode in (("implicit","block","column") if adaptive and k>1 else ("implicit",)):
+                for mode in (("implicit","block","column","hybrid") if adaptive and k>1 else ("implicit",)):
                     sink=CountingSink();sink.write(ghx.HEADER.pack(b"GHX1",7 if reader.revision==6 else 5))
                     pages=stack.enter_context(tempfile.TemporaryFile())
                     entries=stack.enter_context(tempfile.TemporaryFile())
                     models=banks[k][0] if k==1 else banks[k]
                     spool=paged.PageSpool(pages,entries,reader.page_rows,reader.indexed,True,models)
-                    states[k,mode]=[sink,spool,0,0,0]
+                    states[k,mode]=[sink,spool,0,0,0,Counter()]
             ordered=hashlib.sha256()
             for i in range(blocks):
                 codec,n,size,digest,payload,raw=raw_block(i);ordered.update(raw)
@@ -117,7 +117,7 @@ def evaluate(source,max_notes=ghx.DEFAULT_LIMIT,groups=(1,2,4,8),adaptive=False)
                 except ValueError:columns=None
                 bounds=[str(x) for x in reader.temporal[i]] if reader.indexed else None
                 for k in choices:
-                    modes=("implicit","block","column") if adaptive and k>1 else ("implicit",)
+                    modes=("implicit","block","column","hybrid") if adaptive and k>1 else ("implicit",)
                     if columns is not None:
                         model=banks[k][region(i,blocks,k)]
                         if len(modes)>1:
@@ -128,28 +128,30 @@ def evaluate(source,max_notes=ghx.DEFAULT_LIMIT,groups=(1,2,4,8),adaptive=False)
                     for mode in modes:
                         state=states[k,mode];sink,spool=state[:2]
                         kind,stored=codec,payload
-                        alternative=proposals.get(mode)
+                        selected=min(proposals,key=lambda x:(len(proposals[x]),{"implicit":0,"block":1,"column":2}[x])) if mode=="hybrid" and proposals else mode
+                        alternative=proposals.get(selected)
                         if alternative is not None and len(alternative)<len(payload):
-                            if mode=="implicit":
+                            if selected=="implicit":
                                 a=trained.decode(alternative,size,model,ghx.decompress)
                                 b=validate_paged.trained(alternative,size,model)
                             else:
-                                a=decode_selected(alternative,size,banks[k],mode)
-                                b=decode_selected(alternative,size,banks[k],mode,True)
+                                a=decode_selected(alternative,size,banks[k],selected)
+                                b=decode_selected(alternative,size,banks[k],selected,True)
                             if a!=raw or b!=raw:raise ValueError("regional inverse mismatch")
                             # 28/29 are hypothetical one-byte tags, used ONLY
                             # in the counting sink; never emit a real archive.
-                            kind,stored={"implicit":27,"block":28,"column":29}[mode],alternative
+                            kind,stored={"implicit":27,"block":28,"column":29}[selected],alternative
                             state[2]+=1;state[3]+=len(payload)-len(stored)
-                            state[4]+={"implicit":0,"block":1,"column":2}[mode]
+                            state[4]+={"implicit":0,"block":1,"column":2}[selected]
+                            state[5][selected]+=1
                         spool.append(sink.tell(),bounds)
                         paged.write_block(sink,kind,n,size,digest,stored,True)
             if ordered.hexdigest()!=report["record_sha256"]:raise ValueError("record digest changed")
             results=[]
-            for (k,mode),(sink,spool,used,saved,selectors) in states.items():
+            for (k,mode),(sink,spool,used,saved,selectors,assignments) in states.items():
                 spool.finish(sink,reader.root_chart,reader.total,SectionCopy(reader.sections) if reader.revision==6 else None)
                 results.append({"banks":k,"assignment":mode,"candidate_bytes":sink.tell(),"trained_blocks":used,
-                    "payload_bytes_saved":saved,"selector_bytes":selectors,
+                    "payload_bytes_saved":saved,"selector_bytes":selectors,"selected_assignments":dict(assignments),
                     "wire_status":("revision7" if reader.revision==6 else "revision5") if k==1 else "hypothetical"})
         source_revision=reader.revision
     if train_models.fingerprint(source)!=initial:raise ValueError("source changed")
