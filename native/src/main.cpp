@@ -35,7 +35,7 @@ void record(const ghx::NoteRecord& note) {
     if(!std::cout) throw std::runtime_error("output failed");
 }
 void usage() {
-    std::cerr << "Usage: ghx-native pack chart.json chart.ghx [--profile fast|balanced|max|v11-absolute|v12-absolute|v13-absolute|v14-absolute|v20-absolute|v21-absolute|v22-absolute|v23-absolute|absolute] [--indexed] [--compressed-manifest] [--page-rows N | --optimize-layouts] [--adaptive-blocks | --optimize-segments] [--workers N] [--block-size N | --optimize-blocks N N ...] [--max-notes N]\n"
+    std::cerr << "Usage: ghx-native pack chart.json chart.ghx [--profile fast|balanced|max|v11-absolute|v12-absolute|v13-absolute|v14-absolute|v20-absolute|v21-absolute|v22-absolute|v23-absolute|absolute] [--indexed] [--compressed-manifest] [--page-rows N | --optimize-layouts] [--compact-blocks] [--adaptive-blocks | --optimize-segments] [--workers N] [--block-size N | --optimize-blocks N N ...] [--max-notes N]\n"
               << "       ghx-native validate|records|inspect chart.ghx [--max-notes N]\n"
               << "       ghx-native block chart.ghx INDEX [--max-notes N]\n"
               << "       ghx-native range|overlap chart.ghx BEGIN END [--trusted-index] [--max-notes N]\n"
@@ -54,6 +54,7 @@ int main(int argc,char** argv) {
             for(int i=4;i<argc;) {
                 std::string_view flag=argv[i++];
                 if(flag=="--indexed") options.indexed=true;
+                else if(flag=="--compact-blocks") options.compact_blocks=true;
                 else if(flag=="--compressed-manifest") options.compressed_manifest=true;
                 else if(flag=="--adaptive-blocks") {if(compare_segments)throw std::runtime_error("conflicting segmentation options");options.adaptive_blocks=true;}
                 else if(flag=="--optimize-segments") {if(options.adaptive_blocks)throw std::runtime_error("conflicting segmentation options");compare_segments=true;}
@@ -102,6 +103,7 @@ int main(int argc,char** argv) {
                     else throw std::runtime_error("unknown pack option");
                 }
             }
+            if(options.compact_blocks && (!options.page_rows || compare_layouts))throw std::runtime_error("compact blocks require explicit page rows");
             if(!targets.empty() || compare_layouts || compare_segments) {
                 if(targets.empty())targets.push_back(options.block_size);
                 auto layouts=compare_layouts?std::vector<std::size_t>{0,64,256,1024}:std::vector<std::size_t>{};

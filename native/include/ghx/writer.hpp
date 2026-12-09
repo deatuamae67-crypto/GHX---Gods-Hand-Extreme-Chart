@@ -14,6 +14,7 @@ struct WriterOptions {
     bool compressed_manifest=false;
     std::size_t page_rows=0; // zero: flat revision 1/2; 1..4096: revision 3
     bool adaptive_blocks=false;
+    bool compact_blocks=false; // revision 4, requires page_rows>0
 };
 // Writes to a fresh binary stream. Caller owns publication/rollback and must
 // discard output on failure. finish() takes a Psych JSON skeleton (empty

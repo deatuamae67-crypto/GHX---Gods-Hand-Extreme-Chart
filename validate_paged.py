@@ -50,11 +50,12 @@ def decode_page(data,first,count,indexed):
 def validate(path,max_notes=10_000_000):
     require(type(max_notes) is int and max_notes>=0,"invalid note budget")
     with open(path,"rb") as f:
-        require(read_exact(f,8)==b"GHX1\x03\0\0\0","unsupported paged header")
+        magic,revision=struct.unpack("<4sI",read_exact(f,8))
+        require(magic==b"GHX1" and revision in (3,4),"unsupported paged header")
         size=f.seek(0,os.SEEK_END);require(size>=60,"short archive")
         f.seek(size-52)
         tag,start,length,checksum=struct.unpack("<4sQQ32s",read_exact(f,52))
-        require(tag==b"GHP3" and 8<=start and 9<length<=manifest_budget()+9 and start+length+52==size,"bad root extent")
+        require(tag==(b"GHP4" if revision==4 else b"GHP3") and 8<=start and 9<length<=manifest_budget()+9 and start+length+52==size,"bad root extent")
         f.seek(start);stored=read_exact(f,length)
         require(hashlib.sha256(stored).digest()==checksum,"bad root hash")
         mode,n=struct.unpack_from("<BQ",stored)
@@ -71,7 +72,7 @@ def validate(path,max_notes=10_000_000):
         indexed=root["indexed"]
         require(type(indexed) is bool and expected<=max_notes and 1<=rows<=4096 and 8<=end<=directory<=start,"invalid root limits")
         pages=(blocks+rows-1)//rows
-        require(directory+56*pages==start and blocks<=(end-8)//53 and blocks<=expected,"invalid directory extent")
+        require(directory+56*pages==start and blocks<=(end-8)//(36 if revision==4 else 53) and blocks<=expected,"invalid directory extent")
         require(blocks or (end==8 and expected==0),"invalid empty file")
         h=hashlib.sha256();f.seek(directory);page_pos=end;previous=7
         for i in range(pages):
@@ -89,7 +90,10 @@ def validate(path,max_notes=10_000_000):
             require(hashlib.sha256(stored).digest()==checksum,"bad page hash")
             entries=decode_page(expand(stored,raw_len),first,min(rows,blocks-i*rows),indexed)
             require(type(entries) is list and len(entries)==min(rows,blocks-i*rows),"invalid page row count")
-            for entry in entries:
+            if i+1<pages:
+                f.seek(directory+56*(i+1));next_page=struct.unpack("<QQ",read_exact(f,16))[1]
+            else:next_page=end
+            for row_index,entry in enumerate(entries):
                 require(type(entry) is list and len(entry)==(2 if indexed else 1) and type(entry[0]) is int and entry[0]==physical,"invalid block offset")
                 bounds=None
                 if indexed:
@@ -97,13 +101,36 @@ def validate(path,max_notes=10_000_000):
                     require(type(b) is list and len(b)==3 and all(type(x) is str for x in b),"invalid temporal entry")
                     bounds=tuple(map(temporal_number,b))
                     require(bounds[0]<=bounds[1]<=bounds[2],"invalid temporal ordering")
-                require(physical+52<=end,"truncated block")
-                f.seek(physical);header=read_exact(f,52)
-                require(header[:4]==b"BLK1" and header[5:8]==b"\0\0\0","bad block header")
-                declared,raw_size,packed_size=struct.unpack_from("<III",header,8)
-                require(0<raw_size<=8*1024**2 and 0<packed_size<=8*1024**2 and 0<declared<=raw_size//8 and physical+52+packed_size<=end,"bad block size")
-                raw=decode(header[4],read_exact(f,packed_size),raw_size)
-                require(hashlib.sha256(raw).digest()==header[20:52],"block hash mismatch")
+                limit=next_page
+                if row_index+1<len(entries):
+                    nxt=entries[row_index+1]
+                    require(type(nxt) is list and len(nxt)==(2 if indexed else 1) and type(nxt[0]) is int,"invalid next offset")
+                    limit=nxt[0]
+                require(physical<limit<=end,"invalid block extent")
+                f.seek(physical)
+                if revision==4:
+                    require(limit-physical>=36,"short compact block")
+                    codec=read_exact(f,1)[0]
+                    def var():
+                        n=0
+                        for j in range(4):
+                            require(f.tell()<limit-32,"truncated compact integer")
+                            b=read_exact(f,1)[0];n+=(b%128)*128**j
+                            if b<128:
+                                require(not j or b,"noncanonical compact integer")
+                                return n
+                        raise ValueError("oversized compact integer")
+                    declared=var();raw_size=var();checksum=read_exact(f,32)
+                    packed_size=limit-f.tell()
+                else:
+                    require(limit-physical>=52,"truncated block")
+                    header=read_exact(f,52)
+                    require(header[:4]==b"BLK1" and header[5:8]==b"\0\0\0","bad block header")
+                    declared,raw_size,packed_size=struct.unpack_from("<III",header,8)
+                    codec=header[4];checksum=header[20:52]
+                require(0<raw_size<=8*1024**2 and 0<packed_size<=8*1024**2 and 0<declared<=raw_size//8 and f.tell()+packed_size==limit,"bad block size")
+                raw=decode(codec,read_exact(f,packed_size),raw_size)
+                require(hashlib.sha256(raw).digest()==checksum,"block hash mismatch")
                 record_digest.update(raw)
                 cursor=found=0;low=high=latest=None
                 while cursor<len(raw):
@@ -120,6 +147,6 @@ def validate(path,max_notes=10_000_000):
                     previous_section=section;found+=1;total+=1
                     require(total<=expected and total<=max_notes,"count exceeded")
                 require(found==declared and (not indexed or bounds==(low,high,latest)),"block count or bounds mismatch")
-                physical+=52+packed_size
+                physical=limit
         require(physical==end and total==expected,"final extent or count mismatch")
         return {"actual_notes":total,"blocks":blocks,"pages":pages,"record_sha256":record_digest.hexdigest(),"valid":True}

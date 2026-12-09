@@ -224,7 +224,7 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
         if(first || bytes<best.bytes) {
             if(!first) std::filesystem::remove(winner);
             std::filesystem::rename(candidate,winner);
-            best={count,n,bytes,width,width?3u:options.indexed?2u:1u,options.compressed_manifest,adaptive};first=false;
+            best={count,n,bytes,width,width?(options.compact_blocks?4u:3u):options.indexed?2u:1u,options.compressed_manifest,adaptive};first=false;
         } else std::filesystem::remove(candidate);
     }
     std::filesystem::create_hard_link(winner,destination);

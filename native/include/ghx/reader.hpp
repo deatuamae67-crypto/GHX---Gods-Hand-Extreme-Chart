@@ -27,8 +27,8 @@ public:
     unsigned revision() const noexcept { return revision_; }
     const std::vector<std::array<std::string,3>>& temporal_index() const noexcept { return temporal_; }
     std::uint64_t declared_notes() const noexcept { return total_; }
-    std::size_t blocks() const noexcept { return revision_==3?paged_blocks_:offsets_.size(); }
-    bool indexed() const noexcept { return revision_==2 || (revision_==3 && paged_indexed_); }
+    std::size_t blocks() const noexcept { return revision_>=3?paged_blocks_:offsets_.size(); }
+    bool indexed() const noexcept { return revision_==2 || (revision_>=3 && paged_indexed_); }
     // Returns a copy, independent of the page cache lifetime.
     std::array<std::string,3> block_bounds(std::size_t index);
     std::size_t directory_pages() const noexcept { return page_count_; }

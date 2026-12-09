@@ -708,18 +708,36 @@ class Reader:
         if (self.offsets[0] if self.offsets else start) != HEADER.size:
             fail("unexpected data before first block")
 
-    def block_records(self, i):
-        f = self.file
-        start = self.offsets[i]
-        end = self.offsets[i + 1] if i + 1 < len(self.offsets) else self.end
+    def block_payload(self,i):
+        """Read a bounded physical block; callers must verify its raw digest."""
+        f=self.file;start=self.offsets[i]
+        end=self.offsets[i+1] if i+1<len(self.offsets) else self.end
         f.seek(start)
-        magic, codec, reserved, count, size, stored, checksum = BLOCK.unpack(
-            exact_read(f, BLOCK.size))
-        if (magic != b"BLK1" or reserved != b"\0" * 3 or not 0 < size <= MAX_BLOCK
-                or not 0 < stored <= MAX_BLOCK or not 0 < count <= size // RECORD.size
-                or start + BLOCK.size + stored != end):
-            fail("invalid block header")
-        raw = decompress(codec, exact_read(f, stored), size)
+        if self.revision==4:
+            if end-start<36:fail("truncated compact block")
+            codec=exact_read(f,1)[0]
+            def var():
+                n=0
+                for j in range(4):
+                    if f.tell()>=end-32:fail("truncated compact block integer")
+                    b=exact_read(f,1)[0];n|=(b&127)<<(7*j)
+                    if b<128:
+                        if j and not b:fail("noncanonical compact block integer")
+                        return n
+                fail("oversized compact block integer")
+            count=var();size=var();checksum=exact_read(f,32)
+            stored=end-f.tell()
+        else:
+            magic,codec,reserved,count,size,stored,checksum=BLOCK.unpack(exact_read(f,BLOCK.size))
+            if magic!=b"BLK1" or reserved!=b"\0"*3 or start+BLOCK.size+stored!=end:
+                fail("invalid block header")
+        if not 0<size<=MAX_BLOCK or not 0<stored<=MAX_BLOCK or not 0<count<=size//RECORD.size:
+            fail("invalid block sizes")
+        return codec,count,size,checksum,exact_read(f,stored)
+
+    def block_records(self, i):
+        codec,count,size,checksum,payload=self.block_payload(i)
+        raw=decompress(codec,payload,size)
         if digest(raw) != checksum:
             fail("block hash mismatch")
         pos = 0

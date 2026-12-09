@@ -32,8 +32,13 @@ struct Result {
 Result encode(S raw,U rows,WriterOptions options) {
     auto encoded=encode_block(raw,options.profile);
     Result result;
-    result.bytes="BLK1";result.bytes.push_back(char(encoded.codec));result.bytes.append(3,'\0');
-    le(result.bytes,rows);le(result.bytes,raw.size());le(result.bytes,encoded.payload.size());
+    if(options.compact_blocks){
+        auto var=[&](U n){while(n>=128){result.bytes.push_back(char((n&127)|128));n>>=7;}result.bytes.push_back(char(n));};
+        result.bytes.push_back(char(encoded.codec));var(rows);var(raw.size());
+    }else{
+        result.bytes="BLK1";result.bytes.push_back(char(encoded.codec));result.bytes.append(3,'\0');
+        le(result.bytes,rows);le(result.bytes,raw.size());le(result.bytes,encoded.payload.size());
+    }
     result.bytes+=hash(raw);result.bytes+=encoded.payload;
     if(options.indexed) result.bounds=temporal_bounds(raw);
     return result;
@@ -204,9 +209,9 @@ struct Writer::Impl {
     Impl(std::ostream& o,WriterOptions opts):out(o),options(opts) {
         check(opts.block_size>0 && opts.block_size<=max_block,"invalid block target");
         check(opts.workers>=1 && opts.workers<=4,"workers must be 1..4");
-        check(opts.page_rows<=4096,"invalid page rows");
+        check(opts.page_rows<=4096 && (!opts.compact_blocks || opts.page_rows),"invalid page rows or compact layout");
         if(opts.page_rows)spool=std::make_unique<PageSpool>(opts.page_rows,opts.indexed);
-        S header="GHX1";le(header,spool?3:opts.indexed?2:1);write(header);
+        S header="GHX1";le(header,spool?(opts.compact_blocks?4:3):opts.indexed?2:1);write(header);
     }
     void write(V v) {
         check(v.size()<=std::numeric_limits<U>::max()-position,"archive offset overflow");
@@ -282,7 +287,7 @@ U Writer::finish(V skeleton) {
             auto compressed=compress_manifest(meta,0);
             if(!compressed.empty()){root[0]=1;root+=compressed;}else root+=meta;
             auto offset=p.position;p.write(root);
-            S footer="GHP3";le(footer,offset,8);le(footer,root.size(),8);footer+=hash(root);
+            S footer=p.options.compact_blocks?"GHP4":"GHP3";le(footer,offset,8);le(footer,root.size(),8);footer+=hash(root);
             p.write(footer);p.out.flush();check(bool(p.out),"archive flush failed");
             p.finished=true;return p.total;
         }
