@@ -1,6 +1,6 @@
 # GHX native runtime — v0.7
 
-Portable C++17 reader for the GHX1 container (codec IDs 0–18). It does not change the binary format. It is not yet a native compressor or a Gods Hand engine plug-in.
+Portable C++17 reader for the GHX1 container (codec IDs 0–19). It does not change the binary format. It is not yet a native compressor or a Gods Hand engine plug-in.
 
 ## Build
 
@@ -166,7 +166,7 @@ Profiles fast, balanced, max and absolute select among stored, DEFLATE, bzip2,
 XZ, Zstandard, rANS, contextual byte coding and adaptive binary arithmetic
 coding. Predictive columns, compact mixed columns and suffix dictionaries are
 available in the appropriate profiles. The native encoder supports forced
-encoding of IDs 0–18 through encode_block_as(). Arithmetic candidates in the
+encoding of IDs 0–19 through encode_block_as(). Arithmetic candidates in the
 adaptive search are capped at 65536 bytes. The native search is not identical to
 the Python search, and no ratio or speed superiority is guaranteed.
 
@@ -242,3 +242,8 @@ Codec 17 is supported by the native encoder and decoder. IEEE decimal rendering 
 ## v0.14 residual plane entropy
 
 Codec 18 supports six exact IEEE word predictors and independent bit-packed or byte-plane entropy streams, including contextual byte rANS. The native and Python candidate searches may differ. `v13-absolute` freezes the previous native search. No new dependencies are required. See [ENTROPY.md](../docs/ENTROPY.md).
+
+
+## v0.15 cross-field prediction
+
+Codec 19 is implemented by both native encoder and decoder. `v14-absolute` freezes the preceding search. Native readers also support the optional GHXZ compressed manifest with the same expanded 64 MiB limit. Native writers still emit plain manifests; use the Python metadata command to compress them. See [CROSS.md](../docs/CROSS.md).
