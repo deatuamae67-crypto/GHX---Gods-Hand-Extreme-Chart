@@ -1,0 +1,61 @@
+#include "ghx/temporal.hpp"
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+void check(bool value,const char* message) {
+    if(!value) throw std::runtime_error(message);
+}
+template<class F> void reject(F f) {
+    try { f(); } catch(const std::runtime_error&) { return; }
+    throw std::runtime_error("expected rejection");
+}
+int main(int argc,char** argv) {
+    try {
+        check(argc==2,"expected fixture");
+        ghx::StreamingOptions options;
+        options.cache_bytes=8192; options.index_bytes=8192; options.workers=2;
+        ghx::TemporalReader reader(argv[1],options);
+        check(reader.notes()==12 && reader.blocks()==4,"wrong index");
+        reader.prefetch("-100","1000",2);
+        auto before=reader.stats();
+        check(before.decoded_blocks==2 && before.cached_blocks==2 &&
+              before.cached_bytes<=options.cache_bytes,"wrong prefetch statistics");
+        std::vector<std::string> notes;
+        auto count=reader.query("1.234567890123456789","1.234567890123456790",
+            [&](const ghx::NoteRecord& note){notes.emplace_back(note.json);});
+        check(count==2 && notes[0]==notes[1],"exact duplicate or precision mismatch");
+        check(reader.stats().hits>0,"prefetched block was not reused");
+        check(reader.query("-100","1000")==12,"full query mismatch");
+        auto warm=reader.stats();
+        check(reader.query("-100","1000")==12,"warm query mismatch");
+        check(reader.stats().decoded_blocks==warm.decoded_blocks,"warm query decoded blocks");
+        check(reader.query("-0.00","0e100")==0,"zero width query mismatch");
+        check(reader.query("0","0.1")==2,"signed zero comparison mismatch");
+        check(reader.query("-1e-10","0")==1,"negative decimal mismatch");
+        reject([&]{reader.query("2","1");});
+        reject([&]{reader.query("01","2");});
+        reject([&]{reader.query("1e1000000001","2");});
+        reject([&]{reader.query("-100","1000",{},11);});
+        reader.clear_cache();
+        check(reader.stats().cached_bytes==0 && reader.stats().cached_blocks==0,"cache clear mismatch");
+        options.cache_bytes=0;
+        ghx::TemporalReader uncached(argv[1],options);
+        uncached.prefetch("-100","1000");
+        check(uncached.stats().decoded_blocks==0,"disabled cache prefetched");
+        check(uncached.query("-100","1000")==12 && uncached.stats().cached_blocks==0,"disabled cache mismatch");
+        options.cache_bytes=400;
+        ghx::TemporalReader small(argv[1],options);
+        check(small.query("-100","1000")==12 && small.stats().cached_bytes<=400,"small cache bound");
+        check(small.stats().evictions>0,"LRU eviction was not exercised");
+        options.index_bytes=1;
+        reject([&]{ghx::TemporalReader tiny(argv[1],options);});
+        options.index_bytes=8192; options.max_notes=11;
+        reject([&]{ghx::TemporalReader limited(argv[1],options);});
+        options.max_notes=12; options.workers=5;
+        reject([&]{ghx::TemporalReader invalid(argv[1],options);});
+        std::cout<<"temporal index, exact decimals, cache and parallel prefetch OK\n";
+        return 0;
+    } catch(const std::exception& e) {std::cerr<<e.what()<<'\n'; return 1;}
+}
