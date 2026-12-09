@@ -15,6 +15,7 @@ struct WriterOptions {
     std::size_t page_rows=0; // zero: flat revision 1/2; 1..4096: revision 3
     bool adaptive_blocks=false;
     bool compact_blocks=false; // revision 4, requires page_rows>0
+    std::size_t section_rows=0; // revision 6, requires compact_blocks and page_rows
 };
 // Writes to a fresh binary stream. Caller owns publication/rollback and must
 // discard output on failure. finish() takes a Psych JSON skeleton (empty
@@ -26,6 +27,8 @@ public:
     Writer(const Writer&)=delete;
     Writer& operator=(const Writer&)=delete;
     void append(std::uint32_t section, std::string_view note);
+    // Revision 6: one section skeleton in ordinal order, after its notes.
+    void append_section(std::uint32_t section,std::string_view skeleton);
     std::uint64_t finish(std::string_view skeleton);
 private:
     struct Impl;

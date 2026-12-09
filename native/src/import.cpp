@@ -27,6 +27,7 @@ class RecordDigest {
     std::unique_ptr<EVP_MD_CTX,decltype(&EVP_MD_CTX_free)> ctx{EVP_MD_CTX_new(),EVP_MD_CTX_free};
 public:
     RecordDigest(){check(ctx && EVP_DigestInit_ex(ctx.get(),EVP_sha256(),nullptr)==1,"record hash init failed");}
+    void bytes(V value){check(EVP_DigestUpdate(ctx.get(),value.data(),value.size())==1,"metadata hash update failed");}
     void add(std::uint32_t section,V note){
         std::array<unsigned char,8> header{};
         for(unsigned i=0;i<4;++i){header[i]=static_cast<unsigned char>(section>>(8*i));
@@ -43,6 +44,8 @@ class Parser {
     std::istream& in;
     Writer& writer;
     RecordDigest& digest;
+    RecordDigest& section_digest;
+    const std::size_t section_rows;
     const std::size_t meta_limit=limits::manifest_bytes();
     int peek() {while(ws(in.peek())) in.get();return in.peek();}
     void expect(char c) {check(peek()==c,"unexpected JSON token");in.get();}
@@ -109,16 +112,24 @@ class Parser {
         if(peek()==']') {in.get();return "[]";}
         while(true) {
             check(section<=0xffffffffu,"section index overflow");
-            append(out,object([&](const S& key){
-                return key=="sectionNotes"?notes(static_cast<std::uint32_t>(section)):value(meta_limit);
-            },meta_limit),meta_limit);
+            auto section_limit=section_rows?max_block:meta_limit;
+            auto skeleton=object([&](const S& key){
+                return key=="sectionNotes"?notes(static_cast<std::uint32_t>(section)):value(section_limit);
+            },section_limit);
+            if(section_rows){
+                section_digest.bytes(section%section_rows?",":"[");
+                section_digest.bytes(skeleton);
+                writer.append_section(static_cast<std::uint32_t>(section),skeleton);
+            }else append(out,skeleton,meta_limit);
             ++section;
-            if(peek()==']') {in.get();ch(out,']',meta_limit);return out;}
-            expect(',');ch(out,',',meta_limit);
+            bool last=peek()==']';
+            if(section_rows && (last || section%section_rows==0))section_digest.bytes("]");
+            if(last) {in.get();ch(out,']',meta_limit);return out;}
+            expect(',');if(!section_rows)ch(out,',',meta_limit);
         }
     }
 public:
-    Parser(std::istream& input,Writer& w,RecordDigest& d):in(input),writer(w),digest(d){}
+    Parser(std::istream& input,Writer& w,RecordDigest& d,RecordDigest& sections,std::size_t rows):in(input),writer(w),digest(d),section_digest(sections),section_rows(rows){}
     S parse() {
         bool song=false,found_notes=false;
         auto skeleton=object([&](const S& key) {
@@ -151,10 +162,10 @@ U pack_json(const std::filesystem::path& source,const std::filesystem::path& des
     check(!std::filesystem::exists(destination),"destination already exists");
     std::ifstream in(source,std::ios::binary);check(bool(in),"cannot open source JSON");
     Temp temp(destination);auto candidate=temp.dir/"chart.ghx";
-    U total;RecordDigest source_records;
+    U total;RecordDigest source_records,source_sections;
     {
         std::ofstream out(candidate,std::ios::binary);check(bool(out),"cannot create temporary GHX");
-        Writer writer(out,options);Parser parser(in,writer,source_records);
+        Writer writer(out,options);Parser parser(in,writer,source_records,source_sections,options.section_rows);
         auto skeleton=parser.parse();total=writer.finish(skeleton);
         out.close();check(bool(out),"could not close GHX");
     }
@@ -163,6 +174,11 @@ U pack_json(const std::filesystem::path& source,const std::filesystem::path& des
     {
         Reader reader(candidate);
         check(reader.visit_all([&](const NoteRecord& n){decoded.add(n.section,n.json);},options.max_notes)==total,"verification failed");
+        if(options.section_rows){
+            RecordDigest decoded_sections;
+            for(U i=0;i<reader.section_pages();++i)decoded_sections.bytes(reader.section_page_json(i));
+            check(decoded_sections.finish()==source_sections.finish(),"ordered source section digest mismatch");
+        }
     }
     check(decoded.finish()==source_records.finish(),"ordered source record digest mismatch");
     // Indexed flat files also verify embedded bounds; paged Reader already does.
@@ -207,6 +223,7 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
     page_targets.erase(std::unique(page_targets.begin(),page_targets.end()),page_targets.end());
     for(auto width:page_targets)check(width<=4096,"invalid page target");
     const bool compare_layouts=!page_targets.empty();
+    check(!options.section_rows || (!compare_layouts && !compare_headers && options.compact_blocks && options.page_rows),"section paging requires explicit compact layout");
     if(!compare_layouts)page_targets.push_back(options.page_rows);
     const auto fingerprint=source_digest(source);
     Temp temp(destination);
@@ -228,7 +245,7 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
         if(first || bytes<best.bytes) {
             if(!first) std::filesystem::remove(winner);
             std::filesystem::rename(candidate,winner);
-            best={count,n,bytes,width,width?(options.compact_blocks?4u:3u):options.indexed?2u:1u,options.compressed_manifest,adaptive};first=false;
+            best={count,n,bytes,width,options.section_rows?6u:width?(options.compact_blocks?4u:3u):options.indexed?2u:1u,options.compressed_manifest,adaptive};first=false;
         } else std::filesystem::remove(candidate);
     }
     std::filesystem::create_hard_link(winner,destination);

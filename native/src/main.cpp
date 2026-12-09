@@ -35,7 +35,7 @@ void record(const ghx::NoteRecord& note) {
     if(!std::cout) throw std::runtime_error("output failed");
 }
 void usage() {
-    std::cerr << "Usage: ghx-native pack chart.json chart.ghx [--profile fast|balanced|max|v11-absolute|v12-absolute|v13-absolute|v14-absolute|v20-absolute|v21-absolute|v22-absolute|v23-absolute|v25-absolute|v26-absolute|absolute] [--indexed] [--compressed-manifest] [--page-rows N | --optimize-layouts] [--compact-blocks | --optimize-headers] [--adaptive-blocks | --optimize-segments] [--workers N] [--block-size N | --optimize-blocks N N ...] [--max-notes N]\n"
+    std::cerr << "Usage: ghx-native pack chart.json chart.ghx [--profile fast|balanced|max|v11-absolute|v12-absolute|v13-absolute|v14-absolute|v20-absolute|v21-absolute|v22-absolute|v23-absolute|v25-absolute|v26-absolute|absolute] [--indexed] [--compressed-manifest] [--page-rows N | --optimize-layouts] [--compact-blocks | --optimize-headers] [--section-rows N] [--adaptive-blocks | --optimize-segments] [--workers N] [--block-size N | --optimize-blocks N N ...] [--max-notes N]\n"
               << "       ghx-native validate|records|inspect chart.ghx [--max-notes N]\n"
               << "       ghx-native block chart.ghx INDEX [--max-notes N]\n"
               << "       ghx-native section-page chart.ghx PAGE\n"
@@ -103,9 +103,18 @@ int main(int argc,char** argv) {
                         auto n=number(value);
                         if(compare_layouts || options.page_rows || n<1 || n>4096)throw std::runtime_error("invalid page rows or conflicting layouts");
                         options.page_rows=static_cast<std::size_t>(n);
+                    } else if(flag=="--section-rows") {
+                        auto n=number(value);
+                        if(options.section_rows || n<1 || n>4096)throw std::runtime_error("invalid section rows");
+                        options.section_rows=static_cast<std::size_t>(n);
                     } else if(flag=="--max-notes") options.max_notes=number(value);
                     else throw std::runtime_error("unknown pack option");
                 }
+            }
+            if(options.section_rows){
+                if(compare_layouts || compare_headers)throw std::runtime_error("section paging requires explicit compact layout");
+                options.compact_blocks=true;
+                if(!options.page_rows)options.page_rows=256;
             }
             if(compare_headers && (options.compact_blocks || (!options.page_rows && !compare_layouts)))throw std::runtime_error("header search requires paged layout candidates");
             if(options.compact_blocks && (!options.page_rows || compare_layouts))throw std::runtime_error("compact blocks require explicit page rows");
