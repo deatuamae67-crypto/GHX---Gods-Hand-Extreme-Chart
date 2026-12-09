@@ -5,6 +5,16 @@
 #include <stdexcept>
 int main(int argc,char** argv) {
     try {
+        if(argc==5 && std::string(argv[1])=="--decode") {
+            std::ifstream packed_file(argv[3],std::ios::binary), raw_file(argv[4],std::ios::binary);
+            if(!packed_file || !raw_file) throw std::runtime_error("cannot open decode fixture");
+            std::string packed((std::istreambuf_iterator<char>(packed_file)),{});
+            std::string raw((std::istreambuf_iterator<char>(raw_file)),{});
+            auto codec=static_cast<unsigned>(std::stoul(argv[2]));
+            if(ghx::decode_block(codec,packed,raw.size())!=raw)
+                throw std::runtime_error("forced decoder byte mismatch");
+            return 0;
+        }
         if(argc!=3) throw std::runtime_error("expected raw fixture and output directory");
         std::ifstream in(argv[1],std::ios::binary);
         if(!in) throw std::runtime_error("cannot open raw fixture");

@@ -1,4 +1,6 @@
 import json
+from contextlib import redirect_stdout
+from io import StringIO
 from decimal import Decimal
 from pathlib import Path
 import random
@@ -84,6 +86,20 @@ class IEEETests(unittest.TestCase):
         self.assertLess(len(new),len(old))
         self.assertEqual(ghx.decompress(new_id,new,len(raw)),raw)
         self.assertEqual(validator.decode(new_id,new,len(raw)),raw)
+
+    def test_existing_thr_benchmark(self):
+        from test_thr import fixture
+        from thr_benchmark import real_thr
+        with tempfile.TemporaryDirectory() as tmp:
+            src=Path(tmp)/"source.thr"
+            fixture(src)
+            stdout=StringIO()
+            with redirect_stdout(stdout):
+                real_thr(src,0,100)
+            reports=[json.loads(line) for line in stdout.getvalue().splitlines()]
+            self.assertFalse(reports[0]["comparable_to_selected_part"])
+            self.assertEqual(reports[0]["notes_selected_part"],3)
+            self.assertTrue(all(r["notes"]==3 and r["verified"] for r in reports[1:]))
 
     def test_pack_through_full_container(self):
         tokens=exact_tokens(500)

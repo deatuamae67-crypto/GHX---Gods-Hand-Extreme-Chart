@@ -11,7 +11,8 @@ import ghx
 import ghx_edit
 import validate_ghx
 from native_conformance import rows as fixture_rows
-from test_ieee import exact_tokens, make_rows
+from test_ieee import exact_tokens, make_rows, forced as force_ieee
+import ghx_ieee
 
 
 def main():
@@ -50,6 +51,21 @@ def main():
         assert ghx.decompress(17,packed,len(raw))==raw
         assert validate_ghx.decode(17,packed,len(raw))==raw
         print("native IEEE encoder mode 2 verified",flush=True)
+        # Direct codec test bypasses the chart parser's independent JSON limits.
+        # Cover subnormals, maximum finite values and both signed zeros.
+        words=[0,1,2,(1<<52)-1,1<<52,0x3fb999999999999a,
+               0x7fefffffffffffff,0x8000000000000000,0x8000000000000001,
+               0xbfb999999999999a,0xffefffffffffffff]
+        for style in (0,1):
+            tokens=[ghx_ieee.render(w,style) for w in words]
+            raw=make_rows(tokens)
+            fixture.write_bytes(raw)
+            for numeric in ghx_ieee.candidates(tokens):
+                forced_path=root/"ieee-forced.bin"
+                forced_path.write_bytes(force_ieee(raw,numeric))
+                subprocess.run([str(args.encoder_test.resolve()),"--decode","17",
+                                str(forced_path),str(fixture)],check=True,timeout=60)
+        print("native IEEE extreme-value render tests passed",flush=True)
         src=root/"source.json"
         rng=random.Random(921)
         rows=[[i*125,i%8,0,"Normal",{"tag":"a,b"}] for i in range(600)]
