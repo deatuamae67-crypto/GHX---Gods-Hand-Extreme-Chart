@@ -144,3 +144,12 @@ trained-bank integration remain outstanding. See [SECTION_PAGES.md](SECTION_PAGE
 Native pack now accepts --section-rows to write revision 6 incrementally.
 It verifies the exact section page sequence and ordered individual note
 records before publishing. See [SECTION_PAGES.md](SECTION_PAGES.md). Combining trained models with section paging remains outstanding; no new revision or codec is introduced.
+
+
+## v0.30 — combined section paging and trained models
+
+Experimental revision 7 combines the existing section pages and shared
+trained model bank. Python train_models.py accepts revision 6 sources
+and selects by complete file size. Native reading and Python global
+section/training search are supported. Native training remains pending.
+See [COMBINED.md](COMBINED.md). No new codec or change to earlier revisions.

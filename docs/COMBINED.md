@@ -1,0 +1,71 @@
+# Experimental revision 7 — combined section paging and trained models (v0.30)
+
+Revision 7 combines the independently specified revision 5 model bank
+and revision 6 section directory. No new note codec is introduced.
+The file header is GHX1 followed by little-endian u32 7; footer magic
+is GHP7. All physical ranges, section pages, block pages, digests and
+compact block framing are exactly revision 6. The root is exactly the
+revision 6 schema plus the revision 5 "models" key (five 256-entry
+positive integer frequency tables summing to 4096 each). Block codec
+27 is permitted, using the existing revision 5 grammar. No change to
+revisions 1–6. See TRAINED.md and SECTION_PAGES.md for the component
+grammars and bounds.
+
+## Conversion and exact section preservation
+
+    ghx-native pack chart.json base.ghx --profile absolute --section-rows 128 --indexed --workers 4
+    python train_models.py base.ghx optimized.ghx
+    ghx-native validate optimized.ghx
+
+train_models.py now accepts revision 4 or 6. For 6, it creates a
+revision 7 candidate and retains the original when the full candidate
+is not strictly smaller (unless --force). All compressed section page
+bytes and their individual SHA-256 values are copied unchanged.
+Only the absolute offsets and directory hash are recalculated.
+In particular, Python does not reserialize native-written JSON
+section pages. Training does not access the full chart property.
+It checks the independent note and section-page digests, the exact
+small root chart, and source fingerprint before publication. Source
+archives must remain immutable. Root model overhead is subject to
+the existing metadata budget; each page and note block retains its
+existing bounds.
+
+Python and C++ readers support revision 7, with independent block and
+section-page caches and existing temporal query semantics. Native
+training and direct native writing of revision 7 are not implemented.
+Python restore to flat revisions 1/2 materializes all section
+metadata and rewrites trained note blocks as stored or zlib. Reframe
+rejects revision 7 so it cannot accidentally drop models or sections.
+
+## Whole-file search (Python)
+
+    python ghx_paged.py optimize chart.json best.ghx --profile absolute --page-targets 0 256 --block-sizes 262144 1048576 --section-targets 64 256 --train-models
+
+The new --section-targets option adds revision 6 candidates for each
+positive block-page target. --train-models implies comparing compact
+revision 4 and its forced revision 5 candidate; it also adds revision
+7 for each tested revision 6. The prior flat and revision 3 candidates
+remain eligible. Every candidate is a complete validated file, and
+the smallest is selected by actual bytes (ties use the stable tuple
+size, block target, page width, adaptive flag, revision, section width).
+Errors abort rather than silently dropping a failed candidate. For
+large metadata beyond the flat budget, use direct section-paged pack
+and train rather than the global search, which includes flat metadata
+representations. Native global layout search has not been extended.
+The search adds substantial compression work; it is finite, not an
+absolute mathematical compression optimum.
+
+## Tests
+
+    python -m unittest discover -s tests -p test_combined.py -v
+    python combined_benchmark.py --notes 20000 --sections 1000
+
+The tests exercise forced codec 27 in revision 7, section byte
+relocation, metadata budget, full-chart-access prohibition, corrupted
+model and section directory, empty archive fallback, restore, and
+exact smallest candidate selection. Native conformance checks both
+indexed and unindexed archives, page/block/range access, and preserved
+native JSON page spelling. The benchmark includes all archive bytes
+and reports forced candidates even if larger. Synthetic results are
+not proof of general superiority over THR. No engine integration or
+external record-list review.

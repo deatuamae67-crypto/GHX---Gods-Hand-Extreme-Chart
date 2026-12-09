@@ -136,3 +136,12 @@ The harness compares complete native revision 4 and 6 outputs and
 checks canonical section metadata and ordered record digests. Native
 child peak RSS is measured with GNU time where available (Linux), not
 the Python harness. It is not a formal process-wide memory bound.
+
+
+## v0.30 — combined section paging and trained models
+
+Experimental revision 7 combines the existing section pages and shared
+trained model bank. Python train_models.py accepts revision 6 sources
+and selects by complete file size. Native reading and Python global
+section/training search are supported. Native training remains pending.
+See [COMBINED.md](COMBINED.md). No new codec or change to earlier revisions.

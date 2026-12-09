@@ -92,3 +92,12 @@ training, metadata scalability and release audit remain outstanding.
 See [REGIONAL_RESEARCH.md](REGIONAL_RESEARCH.md) for the validator correction,
 exact restoration verification, and the bounded multi-bank cost study.
 No new wire revision is introduced by this experiment.
+
+
+## v0.30 — combined section paging and trained models
+
+Experimental revision 7 combines the existing section pages and shared
+trained model bank. Python train_models.py accepts revision 6 sources
+and selects by complete file size. Native reading and Python global
+section/training search are supported. Native training remains pending.
+See [COMBINED.md](COMBINED.md). No new codec or change to earlier revisions.
