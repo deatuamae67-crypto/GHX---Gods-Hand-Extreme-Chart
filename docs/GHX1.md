@@ -23,7 +23,7 @@ Manifest object has keys chart (the JSON skeleton), blocks (array of physical bl
 
 ## Resource policy and access
 
-Reference implementation caps raw/stored blocks at 8 MiB each, individual note payloads at 1 MiB, metadata at 64 MiB and XZ decoder memory at 128 MiB. Default encoder block target is 1 MiB. Decoder must enforce limits before allocating or decoding. CLI validation/export uses an explicit maximum number of decoded notes (default 10 million). Output is streamed; no expanded temporary chart is required. Block offsets allow selective decoding but a timestamp index, C++ runtime, editor support, and arbitrary-precision on-disk indexing are future work. Physical offsets and per-block/section fields in v1 are deliberately finite.
+Reference implementation caps raw/stored blocks at 8 MiB each, individual note payloads at 1 MiB, metadata at a configurable byte budget (default 64 MiB since v0.17) and XZ decoder memory at 128 MiB. Default encoder block target is 1 MiB. Decoder must enforce limits before allocating or decoding. CLI validation/export uses an explicit maximum number of decoded notes (default 10 million). Output is streamed; no expanded temporary chart is required. Block offsets allow selective decoding but a timestamp index, C++ runtime, editor support, and arbitrary-precision on-disk indexing are future work. Physical offsets and per-block/section fields in v1 are deliberately finite.
 
 ## Validation
 
@@ -120,7 +120,7 @@ Verified temporal opening checks all blocks before serving queries. Trusted-inde
 
 For a nonempty half-open window [a,b), a start query selects a<=t<b; an overlap query selects t<b and (a<=t or t+max(d,0)>a). A sustain ending exactly at a does not overlap. Zero or negative sustains are treated as point events for querying only; their stored values are unchanged. Output preserves archive order and duplicates. Empty intervals return nothing.
 
-The reference encoder defaults to revision 1. Its --indexed flag emits revision 2, including in block-size optimization. The index command validates and upgrades an existing archive to a separate file by copying its compressed block region without recompression and rebuilding the manifest. The input must remain immutable during the operation. Old readers reject revision 2; v0.8 readers support both revisions. The manifest cap remains 64 MiB. The persistent index adds physical overhead proportional to block count and timestamp spelling length; no constant-time opening or petabyte-scale validation is claimed.
+The reference encoder defaults to revision 1. Its --indexed flag emits revision 2, including in block-size optimization. The index command validates and upgrades an existing archive to a separate file by copying its compressed block region without recompression and rebuilding the manifest. The input must remain immutable during the operation. Old readers reject revision 2; v0.8 readers support both revisions. The original 64 MiB manifest cap became a configurable resource budget in v0.17. The persistent index adds physical overhead proportional to block count and timestamp spelling length; no constant-time opening or petabyte-scale validation is claimed.
 
 
 ## Codec 16 (v0.12)
@@ -141,3 +141,8 @@ See [residual plane entropy models](ENTROPY.md). Both container revisions suppor
 ## Codec 19 and optional compressed manifest (v0.15)
 
 See [cross-field prediction and manifest envelope](CROSS.md). The optional GHXZ footer marker changes manifest storage only; container revisions 1 and 2, physical block offsets and note records are unchanged. Older readers require plain GHXE and compatible note codecs.
+
+
+## v0.17 manifest resource policy
+
+See [MANIFEST_BUDGET.md](MANIFEST_BUDGET.md). No wire format changes: GHXE length is u64; GHXZ expanded length is u32. Resource budgets are not intrinsic wire-format maxima.

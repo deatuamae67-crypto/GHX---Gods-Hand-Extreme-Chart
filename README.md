@@ -4,7 +4,7 @@ Experimental standalone lossless FNF chart container for [God's Hand of Principa
 
 **Every note exists. Every note counts once. Every note is preserved.**
 
-GHX1 v0.16 preserves one explicit serialized note record per original note, including identical duplicates and ordering. Generic compression exploits byte redundancy. The chart schema contains no note multipliers, count-as-N notes, or procedural generators. GHX is not yet a format approved by any record list.
+GHX1 v0.17 preserves one explicit serialized note record per original note, including identical duplicates and ordering. Generic compression exploits byte redundancy. The chart schema contains no note multipliers, count-as-N notes, or procedural generators. GHX is not yet a format approved by any record list.
 
 ## Quick start (Python 3.10+; optional Zstandard dependency)
 
@@ -38,7 +38,7 @@ Profiles:
 | `v14-absolute` | Adds residual plane entropy (18) |
 | `absolute` | Adds lane-conditioned prediction (19); no new codec in v0.16 |
 
-Per block the encoder retains the smallest complete payload, including filter framing. At identical block boundaries max cannot exceed legacy-max in payload size and absolute cannot exceed max. Use `--block-size` to choose a raw target up to 8388608 bytes. v0.15 Python readers open v0.1–v0.5 files; old readers cannot open new codec IDs. Use legacy-max for v0.1, v02-absolute for v0.2 v03-absolute for v0.3, or v04-absolute for v0.4 compatibility. Zstandard is optional for encoding; decoding IDs 7–8 or a mixed column selecting ID 7 requires it. No claim is made that GHX always beats THR or achieves a mathematical compression optimum.
+Per block the encoder retains the smallest complete payload, including filter framing. At identical block boundaries max cannot exceed legacy-max in payload size and absolute cannot exceed max. Use `--block-size` to choose a raw target up to 8388608 bytes. v0.17 Python readers open v0.1–v0.5 files; old readers cannot open new codec IDs. Use legacy-max for v0.1, v02-absolute for v0.2 v03-absolute for v0.3, or v04-absolute for v0.4 compatibility. Zstandard is optional for encoding; decoding IDs 7–8 or a mixed column selecting ID 7 requires it. No claim is made that GHX always beats THR or achieves a mathematical compression optimum.
 
 ## Implemented
 
@@ -90,7 +90,7 @@ python ghx.py pack song.json song.ghx --profile absolute --optimize-blocks 26214
 
 This performs multiple full source scans and keeps the smallest complete validated file. Keep the source unchanged. The search is finite and can be slow. The pure-Python arithmetic search currently tests streams up to 65536 bytes, to bound search cost. Brotli, PAQ/CMIX, more sophisticated adaptive models and native optimization remain future experiments; no claim of beating THR is made.
 
-## Native runtime v0.16
+## Native runtime v0.17
 
 Revision 1 is unchanged from v0.5. Optional container revision 2 adds persistent temporal bounds; the block codecs are unchanged. The native runtime reads GHX files block-by-block and exposes exact JSON note records without converting timestamp values to floating point. A separate native C++17 compressor supports all twenty codec IDs, bounded parallel block compression and incremental Psych JSON import. Exact start-time seeking, a bounded LRU cache and explicit parallel prefetch are implemented in the native API. Persistent indexing and sustain-overlap queries are implemented. A transactional Python block editor and native block-target optimizer are now available. Engine integration remains outstanding. Native counts use uint64 and the parser has explicit depth/node bounds; the Python reference is the authority for exceptional JSON inputs.
 
@@ -229,7 +229,7 @@ python thr_benchmark.py --notes 20000
 python thr_benchmark.py --source-thr chart.thr --part 0
 ```
 
-The second command compares the selected supported THR part with old/new GHX and re-exported THR. The original ZIP size is reported separately because it may contain other parts. It does not write expanded JSON. The metadata overhead and 64 MiB manifest cap remain unchanged.
+The second command compares the selected supported THR part with old/new GHX and re-exported THR. The original ZIP size is reported separately because it may contain other parts. It does not write expanded JSON. At v0.13 metadata overhead and the original manifest budget were unchanged.
 
 
 ## Residual plane entropy models (v0.14)
@@ -243,7 +243,7 @@ Metadata compression and cross-field conditional models are not implemented in t
 
 Codec 19 conditions timestamp and sustain prediction on the decoded lane. Four combinations of first/second-order time prediction and zero/first-order sustain prediction compete with earlier candidates. Sixteen bounded context states are selected by a deterministic hash of the exact lane token. Every original record is reconstructed in order; no lane sorting, note deduplication or rounding occurs. Use `--profile v14-absolute` for codec compatibility with v0.14 readers.
 
-The optional `GHXZ` footer identifies a zlib-compressed manifest, supported by Python and native readers. `python ghx.py metadata source.ghx compact.ghx` validates and copies the original blocks byte-for-byte, compressing only the manifest when smaller. Add `--plain` to restore the previous plain manifest. In v0.15 this was a separate Python repack operation. In v0.16 all standalone writers can opt in directly. Old readers reject GHXZ; plain repacking does not change note codecs. Both stored and expanded manifests retain the 64 MiB limit.
+The optional `GHXZ` footer identifies a zlib-compressed manifest, supported by Python and native readers. `python ghx.py metadata source.ghx compact.ghx` validates and copies the original blocks byte-for-byte, compressing only the manifest when smaller. Add `--plain` to restore the previous plain manifest. In v0.15 this was a separate Python repack operation. In v0.16 all standalone writers can opt in directly. Old readers reject GHXZ; plain repacking does not change note codecs. Since v0.17 the default 64 MiB stored/expanded manifest resource budget is configurable.
 
 ```sh
 python ghx.py pack chart.json chart.ghx --profile absolute --indexed
@@ -287,3 +287,39 @@ individual notes; this is not evidence of TB/PB scale.
 See [standalone release gates](docs/RELEASE_GATES.md). Integration in the
 Gods Hand engine is deliberately deferred until standalone requirements
 are met. No external record-list acceptance is implied.
+
+
+## v0.17 — configurable manifest resource budgets
+
+The former 64 MiB hard implementation cap is now a default resource
+budget, not a file-format limit. Set the same environment variable for
+the packer, reader, standalone independent validator, indexer, editor,
+THR converter and native runtime:
+
+```sh
+# Linux / macOS
+export GHX_MAX_MANIFEST_BYTES=268435456
+python ghx.py pack song.json song.ghx --profile absolute --indexed --compressed-manifest
+python validate_ghx.py song.ghx
+ghx-native validate song.ghx
+```
+
+```powershell
+# Windows PowerShell
+$env:GHX_MAX_MANIFEST_BYTES = "268435456"
+.\ghx-native.exe validate song.ghx
+```
+
+Choose the budget for available RAM: the number measures stored and
+expanded manifest bytes, not total process RSS. Native parsing also
+has a configurable node budget (GHX_MAX_MANIFEST_NODES); the default
+scales with the byte budget above 64 MiB. Fixed block/record limits
+remain. GHXE uses a 64-bit envelope length. GHXZ still has a 32-bit
+expanded length, so writers fall back to GHXE if it cannot be encoded.
+No wire version or codec has changed; older readers still enforce
+their own previous limits. Very large metadata is still materialized
+in memory, so paged metadata and hierarchical indexing remain future
+work. See [manifest budgets](docs/MANIFEST_BUDGET.md).
+
+External record-list evaluation is deferred until the standalone
+format is complete. Engine integration remains deferred.

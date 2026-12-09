@@ -41,7 +41,7 @@ auto count = reader.visit_all([](const ghx::NoteRecord& note) {
 
 The ghx_native CMake target provides the headers and implementation. Readers are not thread-safe. Each read decodes one bounded block and checks SHA-256, record framing, note structure and count. visit_all checks global count and section ordering; visit_block does not verify other blocks. Streaming callbacks are not transactional. The application must discard their effects on failure or validate before using them. JSON numbers are preserved as their original lexical bytes in emitted records, with no floating-point conversion. Metadata is available as the original manifest JSON.
 
-The native reader enforces uint64 total counts and offsets, the existing 8 MiB block and 64 MiB manifest bounds, a JSON depth limit of 128 and a 4-million-node limit per parse. RapidJSON may reject exceptional numeric or Unicode inputs that the Python reference accepts. No claim is made of arbitrary-precision native counts or identical acceptance of all exceptional Python JSON values. Memory usage includes a parsed manifest, one block, and decoder scratch space; it is not constant in manifest size.
+The native reader enforces uint64 total counts and offsets, the existing 8 MiB block bound, a configurable manifest byte budget (default 64 MiB), a JSON depth limit of 128 and a configurable manifest node budget (default 4 million at the default byte budget). RapidJSON may reject exceptional numeric or Unicode inputs that the Python reference accepts. No claim is made of arbitrary-precision native counts or identical acceptance of all exceptional Python JSON values. Memory usage includes a parsed manifest, one block, and decoder scratch space; it is not constant in manifest size.
 
 ## Conformance
 
@@ -246,7 +246,7 @@ Codec 18 supports six exact IEEE word predictors and independent bit-packed or b
 
 ## v0.15 cross-field prediction
 
-Codec 19 is implemented by both native encoder and decoder. `v14-absolute` freezes the preceding search. Native readers also support the optional GHXZ compressed manifest with the same expanded 64 MiB limit. Since v0.16 native pack supports --compressed-manifest directly; plain remains the default. See [CROSS.md](../docs/CROSS.md).
+Codec 19 is implemented by both native encoder and decoder. `v14-absolute` freezes the preceding search. Native readers also support the optional GHXZ compressed manifest with a configurable stored/expanded byte budget since v0.17. Since v0.16 native pack supports --compressed-manifest directly; plain remains the default. See [CROSS.md](../docs/CROSS.md).
 
 
 ## v0.16 writer parity
@@ -254,6 +254,16 @@ Codec 19 is implemented by both native encoder and decoder. `v14-absolute` freez
 Set `WriterOptions::compressed_manifest = true` or pass
 `--compressed-manifest` to native pack. The writer emits GHXZ only if the
 complete compressed payload (including the four-byte size field) is
-smaller than the plain JSON manifest. The same 64 MiB limit applies.
+smaller than the plain JSON manifest. Since v0.17 the same configurable manifest budget applies.
 The option also works with --optimize-blocks. Both revisions use the
 same metadata envelope as the v0.15 Python repack command.
+
+
+## v0.17 resource budgets
+
+Set GHX_MAX_MANIFEST_BYTES to a positive decimal byte count before invoking
+native code. The optional GHX_MAX_MANIFEST_NODES overrides the manifest JSON
+node budget. Do not modify environment variables concurrently with an operation.
+GHXZ uses a u32 expanded length; larger manifests use plain GHXE. Native
+compression and inflation use bounded chunks and do not rely on zlib's
+aggregate counters. See [MANIFEST_BUDGET.md](../docs/MANIFEST_BUDGET.md).

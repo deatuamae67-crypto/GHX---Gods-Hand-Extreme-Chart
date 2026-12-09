@@ -49,6 +49,8 @@ def main():
                 report=json.loads(run(sys.executable,"validate_ghx.py",dst))
                 assert report["actual_notes"]==2
                 assert json.loads(run(native,"validate",dst))["actual_notes"]==2
+                run(native,"validate",dst,environment=dict(env,GHX_MAX_MANIFEST_NODES="1"),ok=False)
+                assert json.loads(run(native,"validate",dst,environment=dict(env,GHX_MAX_MANIFEST_NODES="100")))["actual_notes"]==2
                 assert run(native,"records",dst)==expected
                 run(sys.executable,"ghx.py","verify",dst,"--against",src)
                 os.environ["GHX_MAX_MANIFEST_BYTES"]=limit

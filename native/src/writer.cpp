@@ -35,6 +35,34 @@ Result encode(S raw,U rows,WriterOptions options) {
     if(options.indexed) result.bounds=temporal_bounds(raw);
     return result;
 }
+// Keep only a smaller compressed envelope; avoid compressBound-sized
+// allocations and platform-dependent 32-bit zlib aggregate counters.
+S compress_manifest(V raw) {
+    if(raw.size()<=4 || raw.size()>0xffffffffULL)return {};
+    S result;le(result,raw.size());
+    z_stream z{};
+    check(deflateInit(&z,9)==Z_OK,"manifest compression init failed");
+    struct Cleanup {z_stream* z;~Cleanup(){deflateEnd(z);}} guard{&z};
+    std::array<unsigned char,65536> output{};
+    std::size_t pos=0;
+    for(;;) {
+        if(!z.avail_in && pos<raw.size()) {
+            auto k=std::min<std::size_t>(1u<<20,raw.size()-pos);
+            z.next_in=reinterpret_cast<Bytef*>(const_cast<char*>(raw.data()+pos));
+            z.avail_in=static_cast<uInt>(k);pos+=k;
+        }
+        z.next_out=output.data();z.avail_out=static_cast<uInt>(output.size());
+        auto r=deflate(&z,pos==raw.size()?Z_FINISH:Z_NO_FLUSH);
+        check(r==Z_OK || r==Z_STREAM_END,"manifest compression failed");
+        auto made=output.size()-z.avail_out;
+        if(made>=raw.size()-result.size())return {};
+        result.append(reinterpret_cast<const char*>(output.data()),made);
+        if(r==Z_STREAM_END) {
+            check(pos==raw.size() && !z.avail_in,"manifest compression incomplete");
+            return result;
+        }
+    }
+}
 void append_bounded(S& dst,V value) {
     auto max_meta=limits::manifest_bytes();
     check(dst.size()<=max_meta && value.size()<=max_meta-dst.size(),"manifest exceeds limit");dst.append(value);
@@ -116,16 +144,9 @@ U Writer::finish(V skeleton) {
         }
         append_bounded(meta,"}");
         S footer="GHXE";
-        if(p.options.compressed_manifest && meta.size()<=0xffffffffULL &&
-           meta.size()<=std::numeric_limits<uLong>::max()/2) {
-            S candidate;le(candidate,meta.size());
-            uLongf length=compressBound(static_cast<uLong>(meta.size()));
-            candidate.resize(4+length);
-            check(compress2(reinterpret_cast<Bytef*>(candidate.data()+4),&length,
-                            reinterpret_cast<const Bytef*>(meta.data()),
-                            static_cast<uLong>(meta.size()),9)==Z_OK,"manifest compression failed");
-            candidate.resize(4+length);
-            if(candidate.size()<meta.size()) {meta=std::move(candidate);footer="GHXZ";}
+        if(p.options.compressed_manifest) {
+            auto candidate=compress_manifest(meta);
+            if(!candidate.empty()) {meta=std::move(candidate);footer="GHXZ";}
         }
         auto offset=p.position;p.write(meta);
         le(footer,offset,8);le(footer,meta.size(),8);footer+=hash(meta);

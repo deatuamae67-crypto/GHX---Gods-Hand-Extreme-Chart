@@ -6,18 +6,18 @@ interoperability contract, not mathematically optimal compression on
 every possible chart. These gates must be evaluated using actual results,
 not merely the presence of a test or workflow.
 
-| Gate | State at v0.16 |
+| Gate | State at v0.17 |
 |---|---|
-| All 20 wire codecs independently decode exact individual records | Prior v0.15 CI passed; rerun for each release |
-| Python/native writer, compressed manifests and temporal index | Implemented; v0.16 regression CI required |
+| All 20 wire codecs independently decode exact individual records | v0.16 CI passed; rerun for each release |
+| Python/native writer, compressed manifests and temporal index | v0.16 CI passed; rerun for v0.17 |
 | Source integrity, rollback, count budgets and malformed archives | Existing coverage; further security audit and fuzzing required |
 | Native selective editor | Outstanding; Python editor exists |
 | THR compatibility | Numbered TBL v1 subset; extras.bin and legacy formats outstanding |
-| Bounded streaming scale | Existing 100k synthetic validation; new 250k end-to-end regression scheduled in CI |
+| Bounded streaming scale | 250k end-to-end synthetic regression passed in v0.16 |
 | Real chart corpus | Outstanding; compare selected parts with identical notes and metadata |
-| Large metadata / index scalability | Existing 64 MiB manifest cap; design and benchmark improvements before claiming huge-scale support |
+| Large metadata / index scalability | Configurable byte/node budgets; actual >64 MiB regression added; paging and hierarchical index still outstanding |
 | Reproducible standalone packages | Outstanding; include dependencies, build provenance, checksums and instructions |
-| Record-list eligibility | External approval required; no guarantee |
+| Record-list eligibility | Evaluation deferred until standalone format complete; external approval not guaranteed |
 
 ## Validation evidence
 

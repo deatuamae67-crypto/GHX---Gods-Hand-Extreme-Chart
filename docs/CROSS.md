@@ -40,7 +40,7 @@ payload starts with u32 little-endian expanded JSON byte length, followed
 by one zlib-wrapped DEFLATE stream. The footer offset/length locate the
 stored payload; its SHA-256 covers the entire stored payload, including
 the four-byte size. Check the hash before decompression. Stored and
-expanded sizes must be positive and <=64 MiB. Exact output length, one
+expanded sizes must be positive and within the configured manifest budget (default 64 MiB since v0.17). GHXZ expanded size is additionally limited by its u32 field. Exact output length, one
 complete stream and no trailing data are required. The decoded JSON uses
 the existing revision-specific schema; all offsets and temporal bounds
 retain their original semantics. No changes to block framing or record

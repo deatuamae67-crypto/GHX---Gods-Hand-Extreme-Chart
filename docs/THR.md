@@ -60,7 +60,7 @@ Unsupported Haxe extras.bin and legacy timed section layouts are rejected.
 Their note-order and metadata semantics require further specification work.
 The limits include 4,194,304 records per note table, 1,000,000 sections,
 100,000 note files, 4,194,304 exact-length entries, 2^53 notes as a THR
-numbering bound, GHX 64 MiB manifest cap and a configurable default
+numbering bound, GHX configurable manifest budget (default 64 MiB since v0.17) and a configurable default
 10,000,000 note processing budget. Actual feasible sizes are lower.
 
 ## Validation and publication
