@@ -1,4 +1,4 @@
-# GHX1 — draft binary specification (v0.2)
+# GHX1 — draft binary specification (v0.3)
 
 Status: experimental; format identifier GHX1, version 1. Not yet approved by any record list. All integers in the container are unsigned little-endian. Offsets refer to physical byte positions. No implicit note generators, note-count multipliers, nested archives, or cross-block aliases exist in this version.
 
@@ -17,7 +17,7 @@ Block header (52 bytes): ASCII BLK1, u8 codec, three zero reserved bytes, u32 re
 
 Uncompressed block: concatenated records. Each record is u32 section index (zero-based), u32 JSON payload byte count, and exactly that many UTF-8 bytes encoding one JSON note array. No padding. Every declared record must be consumed and no unparsed bytes may remain. Section indices must be nondecreasing across blocks. A note must belong to a section with an explicit sectionNotes array in the manifest. The first three fields are numeric time, integer lane value, and numeric sustain length. Additional fields are preserved unchanged as JSON values.
 
-Codec IDs: 0 stored; 1 zlib-wrapped DEFLATE; 2 bzip2 stream; 3 XZ (LZMA2). Exactly one stream per block; concatenated streams and trailing bytes are invalid. The compressor may pick any supported codec per block, always preserving the decoded bytes. Extended codec IDs 4, 5 and 6 encode the predictive column transform defined below with DEFLATE, bzip2 and XZ respectively. Older v0.1 readers reject these new IDs; v0.2 readers also support all v0.1 files. Reference profiles fast (original stored/DEFLATE), legacy-max (original 0–3), balanced (0–2 and 4–5), max (0–6), absolute (0–6 with additional compressor settings). Codec settings are encoder policy, not format semantics.
+Codec IDs: 0 stored; 1 zlib-wrapped DEFLATE; 2 bzip2 stream; 3 XZ (LZMA2). Exactly one stream per block; concatenated streams and trailing bytes are invalid. The compressor may pick any supported codec per block, always preserving the decoded bytes. Extended codec IDs 4, 5 and 6 encode the predictive column transform defined below with DEFLATE, bzip2 and XZ respectively. Older v0.1 readers reject these new IDs; v0.2 readers also support all v0.1 files. Reference profiles fast (original stored/DEFLATE), legacy-max (original 0–3), balanced (0–2 and 4–5), max (0–6), v02-absolute (0–6 with additional compressor settings), absolute (v02-absolute plus IDs 7–10). Codec settings are encoder policy, not format semantics.
 
 Manifest object has keys chart (the JSON skeleton), blocks (array of physical block offsets), notes (integer total). Offsets must be contiguous and in ascending order, starting at 8 and ending at manifest offset after the final block. The header counts and manifest total are not proof of actual note count: validate decoded records and hashes. SHA-256 detects corruption, not authenticity.
 
@@ -48,3 +48,20 @@ Each numeric column maintains independent last coefficient and last gap for each
 The extra-fields stream stores one unsigned LEB128 byte length and that many bytes per row (zero allowed). Nonempty tails start with a comma; the remaining bytes contain the exact JSON suffix after the first three fields, excluding the closing bracket. A raw note is reconstructed as ASCII '[' + timestamp + ',' + lane + ',' + sustain + tail + ']'. A u32 section and u32 byte length precede each reconstructed note. Both validators subsequently parse and validate the reconstructed note array.
 
 Default 1 MiB raw block target is unchanged; the CLI permits choosing a target up to 8 MiB. The compressor retains the smallest complete payload among tested candidates; v0.2 max includes all v0.1 max candidates at identical block boundaries, while absolute includes max plus extra zlib strategies, bzip2 levels and XZ settings. This is a finite search, not an absolute information-theoretic optimum.
+
+
+## Additional entropy codecs (v0.3)
+
+Codec 7: one standard Zstandard frame without an external dictionary, with an explicit content size equal to the raw block size and window size at most 8 MiB. No skippable frames, concatenated frames or trailing bytes. Codec 8: u32 filtered length plus a codec-7 frame, followed by inversion of the v0.2 column transform. Codec 9: bytewise static order-0 rANS, defined below. Codec 10: u32 filtered length plus codec-9 stream, followed by column inversion. Filtered lengths obey the same limits as IDs 4–6. Hashes continue to cover the original unfiltered records.
+
+### Static byte rANS
+
+Payload: u16 alphabet size (1–256); that many sorted entries of u8 symbol and u16 positive frequency; u32 initial decoder state; remaining renormalization bytes. Frequencies sum to M=4096. Let C[s] be the sum of frequencies of smaller symbols. State lower bound L=2^23. The initial state lies in [L,256L). For each output byte, take r=x mod M; select the symbol s whose interval [C[s],C[s]+f[s]) contains r. Emit that byte, then set x=f[s]*floor(x/M)+r-C[s]. While x<L, consume the next byte b and set x=256x+b. Decode exactly the known raw or transformed byte length. Require final state L and no unconsumed bytes. Reject malformed tables, invalid states, truncation, or mismatched sizes. The frequency model contains byte frequencies, not note counts. Every byte of the input is encoded and decoded; no new chart-level operation is added.
+
+The encoder uses normalized empirical byte frequencies and reverse traversal with byte renormalization. Normalization is encoder policy; readers accept any valid frequency table.
+
+### Search policy
+
+The v0.2 Absolute profile remains available as v02-absolute; v0.3 absolute adds rANS and, when the optional pinned Python Zstandard binding is installed, Zstandard levels 3, 9 and 19. The exact candidate set depends on installed codecs. Both conventional records and filtered columns are tested. Readers without Zstandard support can still decode other IDs, but must reject IDs 7–8 with a clear missing-dependency error.
+
+The --optimize-blocks option tries complete archives at explicitly selected raw block targets. It compares total physical file sizes, verifies the winning file against the original and the independent validator, then publishes atomically. This uses temporary compressed files and repeated source scans; the source must remain unchanged during the search. It is not a mathematical optimum. Older readers cannot decode new IDs; the v0.3 reader retains support for older IDs.
