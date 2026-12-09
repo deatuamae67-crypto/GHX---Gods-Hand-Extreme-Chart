@@ -47,7 +47,9 @@ def main():
                 chart=reader.chart
             print(json.dumps({"fixture":kind,"format":"GHX absolute","notes":args.notes,
                               "bytes":archive.stat().st_size,"seconds":elapsed,"verified":True}),flush=True)
-            for name,method in (("THR store",0),("THR deflate",8),("THR lzma",14)):
+            methods=[("THR store",0),("THR deflate",8),("THR lzma",14)]
+            if ghx.zstd is not None:methods.append(("THR zstd",93))
+            for name,method in methods:
                 dest=root/(kind+"-"+str(method)+".thr")
                 start=perf_counter()
                 assert thr.export_thr(archive,dest,method=method)==args.notes
