@@ -10,12 +10,13 @@ find_package(BZip2 REQUIRED)
 find_package(LibLZMA REQUIRED)
 find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 find_path(RAPIDJSON_INCLUDE_DIR rapidjson/reader.h REQUIRED)
+include(cmake/RapidJsonStack.cmake)
 find_path(ZSTD_INCLUDE_DIR zstd.h REQUIRED)
 find_library(ZSTD_LIBRARY NAMES zstd zstd_static libzstd libzstd_static REQUIRED)
 
 add_library(ghx_native src/codec.cpp src/reader.cpp src/temporal.cpp src/encoder.cpp src/writer.cpp src/import.cpp)
 target_include_directories(ghx_native PUBLIC include PRIVATE
-    "${RAPIDJSON_INCLUDE_DIR}" "${ZSTD_INCLUDE_DIR}")
+    "${GHX_RAPIDJSON_INCLUDE_DIR}" "${ZSTD_INCLUDE_DIR}")
 target_link_libraries(ghx_native PRIVATE Threads::Threads ZLIB::ZLIB BZip2::BZip2 LibLZMA::LibLZMA
     OpenSSL::Crypto "${ZSTD_LIBRARY}")
 if(MSVC)

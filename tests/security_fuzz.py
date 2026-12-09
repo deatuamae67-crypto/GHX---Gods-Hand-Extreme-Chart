@@ -129,10 +129,13 @@ def reseal(data,rev,key,value):
     else:stored=raw;tag=b"GHXE"
     return data[:start]+stored+ghx.FOOTER.pack(tag,start,len(stored),ghx.digest(stored))
 
-def archive_fuzz(root,binary,rounds):
+def archive_fuzz(root,binary,rounds,corpus):
+    corpus.mkdir(parents=True,exist_ok=True)
     rng=random.Random(SEED+1);tested=0
     for path,rev in archive_cases(root):
         data=path.read_bytes();validator=validate_paged.validate if rev>=3 else validate_ghx.validate
+        (corpus/(path.stem+'-ordinary')).write_bytes(b'\0'+data)
+        (corpus/(path.stem+'-reseal')).write_bytes(b'\3'+data)
         cls=paged.PagedReader if rev>=3 else ghx.Reader
         assert validator(path,120)["actual_notes"]==120
         run(binary,"validate",path,ok=True)
@@ -165,6 +168,8 @@ def archive_fuzz(root,binary,rounds):
             if side.exists():side.unlink()
             if embedded.exists():embedded.unlink()
             hierarchy.build(path,side,120);hierarchy.embed(path,embedded,120)
+            (corpus/(path.stem+'-sidecar')).write_bytes(b'\2'+struct.pack('<I',len(data))+data+side.read_bytes())
+            (corpus/(path.stem+'-embedded')).write_bytes(b'\1'+embedded.read_bytes())
             run(binary,"verify-hierarchy",path,side,ok=True);run(binary,"verify-embedded",embedded,ok=True)
             broken=root/"broken.ghxi";idx=side.read_bytes()
             # Flip authenticated root bytes and truncate fixed footer.
@@ -178,6 +183,42 @@ def archive_fuzz(root,binary,rounds):
             run(binary,"verify-embedded",bad,ok=False);tested+=1
     print(json.dumps({"archive_cases":tested,"revisions":list(range(1,9)),"verified":True}),flush=True)
 
+def bank_fuzz(corpus):
+    corpus.mkdir(parents=True,exist_ok=True)
+    raw=raw_fixture();rng=random.Random(SEED+2);tested=0
+    for i in range(12):
+        counts=[[rng.randrange(10000) for _ in range(256)] for _ in range(5)]
+        if i==0:counts=[[0]*256 for _ in range(5)]
+        if i==1:counts=[[10**20]+[0]*255 for _ in range(5)]
+        bank=[trained.normalize(f) for f in counts];payload=trained.encode(raw,bank)
+        assert trained.decode(payload,len(raw),bank,ghx.decompress)==raw
+        assert validate_paged.trained(payload,len(raw),bank)==raw
+        def emit(name,models):
+            wire=struct.pack("<I",len(raw))+b"".join(struct.pack("<256H",*f) for f in models)+payload
+            (corpus/name).write_bytes(wire)
+        emit(f"valid-{i}",bank)
+        for k,value in enumerate((0,4097,65535)):
+            bad=[f.copy() for f in bank];bad[i%5][i%256]=value
+            emit(f"invalid-{i}-{k}",bad)
+            assert not outcome(lambda:trained.decode(payload,len(raw),bad,ghx.decompress))[0]
+            assert not outcome(lambda:validate_paged.trained(payload,len(raw),bad))[0]
+            tested+=1
+        bad=[f.copy() for f in bank];bad[4][255]+=1
+        emit(f"bad-sum-{i}",bad)
+        assert not outcome(lambda:trained.decode(payload,len(raw),bad,ghx.decompress))[0]
+        assert not outcome(lambda:validate_paged.trained(payload,len(raw),bad))[0]
+        tested+=1
+    print(json.dumps({"valid_banks":12,"invalid_banks":tested}),flush=True)
+
+def resource_tests():
+    import bz2
+    raw=b"x"*(1<<20)
+    for codec,packed in ((1,zlib.compress(raw)),(2,bz2.compress(raw)),(3,lzma.compress(raw))):
+        for size in (1,1024,8*1024**2+1):
+            assert not outcome(lambda:decode(codec,packed,size))[0]
+            assert not outcome(lambda:decode(codec,packed,size,True))[0]
+    print(json.dumps({"resource_boundary_cases":9,"verified":True}),flush=True)
+
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument("--native",type=Path,required=True)
     p.add_argument("--encoder",type=Path,required=True);p.add_argument("--corpus",type=Path,required=True)
@@ -185,5 +226,7 @@ def main():
     if not 1<=a.rounds<=256:p.error("bounded deterministic rounds")
     with tempfile.TemporaryDirectory(prefix="ghx-security-") as tmp:
         root=Path(tmp);cases=seeds(a.encoder.resolve(),root,a.corpus.resolve())
-        codec_fuzz(cases,a.rounds);archive_fuzz(root,a.native.resolve(),a.rounds)
+        bank_fuzz(a.corpus.resolve().parent/'fuzz-bank-corpus')
+        codec_fuzz(cases,a.rounds);archive_fuzz(root,a.native.resolve(),a.rounds,a.corpus.resolve().parent/'fuzz-archive-corpus')
+        resource_tests()
 if __name__=="__main__":main()

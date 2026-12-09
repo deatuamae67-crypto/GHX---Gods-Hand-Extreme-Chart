@@ -3,7 +3,11 @@ on:
   push:
     paths:
       - 'tests/security_fuzz.py'
-      - 'native/tests/fuzz_codec.cpp'
+      - 'native/tests/fuzz_*.cpp'
+      - 'native/src/codec.cpp'
+      - 'native/src/reader.cpp'
+      - 'native/cmake/**'
+      - 'native/CMakeLists.txt'
       - '.github/workflows/security.yml'
   workflow_dispatch:
 permissions:
@@ -31,10 +35,22 @@ jobs:
         run: |
           mkdir -p fuzz-corpus fuzz-artifacts
           build/fuzz/ghx-fuzz-codec fuzz-corpus -seed=47485843 -runs=25000 -max_len=65536 -timeout=10 -rss_limit_mb=2048 -artifact_prefix=fuzz-artifacts/
+      - name: Arbitrary trained banks
+        if: always()
+        run: |
+          mkdir -p fuzz-bank-corpus fuzz-artifacts/bank
+          build/fuzz/ghx-fuzz-bank fuzz-bank-corpus -seed=47485844 -runs=10000 -max_len=65536 -timeout=10 -rss_limit_mb=2048 -artifact_prefix=fuzz-artifacts/bank/
+      - name: Native archive and hierarchy campaign
+        if: always()
+        run: |
+          mkdir -p fuzz-archive-corpus fuzz-artifacts/archive
+          build/fuzz/ghx-fuzz-archive fuzz-archive-corpus -seed=47485845 -runs=10000 -max_len=131072 -timeout=10 -rss_limit_mb=2048 -artifact_prefix=fuzz-artifacts/archive/
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: ghx-security-reproducers
           path: |
             fuzz-corpus
+            fuzz-bank-corpus
+            fuzz-archive-corpus
             fuzz-artifacts

@@ -287,3 +287,7 @@ selected subcodec. Added model-bank and full-container ASan/UBSan
 libFuzzer targets with deterministic resource rejection tests. The
 v0.42 15 sparse positioning cases and 16 MiB dense test passed; physical
 4/64 GiB scale remains untested. New campaigns require completed CI.
+
+## v0.44 — sanitizer dependency fix and expanded fuzzing
+
+Initial security run failed on RapidJSON lazy-stack null pointer arithmetic. Applied build-local guarded stack fix without suppressing UBSan; rerun required. Added trained bank and archive/hierarchy coverage-guided campaigns, deterministic seed banks and resource boundaries. The v0.42 sparse offset/uint64 suite and dense 16 MiB smoke passed; native v0.39 conformance passed both platforms. Dense >4/64 GiB and full security certification remain open.

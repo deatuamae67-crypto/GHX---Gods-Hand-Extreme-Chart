@@ -58,3 +58,9 @@ banks, and indexed hierarchy envelopes. Deterministic resource tests
 cover excessive expansion, root budget, malformed JSON and recursion.
 These are bounded tests, not proof of safe behavior for arbitrarily large
 adversarial inputs. The previous fuzz campaign is still pending.
+
+## v0.44 — first sanitizer finding and expanded coverage
+
+The initial campaign's deterministic decoder phase completed, but the first valid archive exposed UBSan in RapidJSON 1.1.0 `internal/stack.h`: pointer arithmetic on the null lazy stack. GHX now copies the system include tree into the build directory when the affected expression exists and changes the capacity test to guarded integer arithmetic; empty-stack size/capacity return zero. No sanitizer suppression is used. The rerun must confirm resolution.
+
+Native model-bank entry validation rejects invalid frequencies and sums even for unused columns. A separate bank fuzzer accepts explicit 1280 uint16 frequencies, with deterministic seeds for 12 valid and 48 invalid banks. The container fuzzer covers ordinary GHX, resealed root checksums, GHXI pairs and GHXH envelopes. The workflow adds 10,000 executions per new target, retaining 25,000 codec runs. Resource tests check bounded DEFLATE/BZIP2/XZ expansion. Archive cases are limited to 128 KiB and 4096 notes; this is not exhaustive resource-exhaustion certification.
