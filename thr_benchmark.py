@@ -29,10 +29,49 @@ def fixture(path,kind,n):
         f.write("]}]}}")
 
 
+def real_thr(source,part,max_notes):
+    """Compare selected-part archives without a full expanded chart in memory."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root=Path(tmp)
+        with thr.ThrReader(source,part,max_notes) as reader:
+            expected=reader.total
+        print(json.dumps({"fixture":"real-thr","format":"THR original container",
+                          "part":part,"notes_selected_part":expected,
+                          "bytes":source.stat().st_size,
+                          "comparable_to_selected_part":False,
+                          "note":"Original may contain multiple parts/extra ZIP metadata"}),flush=True)
+        for profile in ("v12-absolute","absolute"):
+            path=root/(profile+".ghx")
+            start=perf_counter()
+            count=thr.import_thr(source,path,part=part,profile=profile,max_notes=max_notes)
+            elapsed=perf_counter()-start
+            assert count==expected and validate_ghx.validate(path,max_notes)["actual_notes"]==expected
+            print(json.dumps({"fixture":"real-thr","format":"GHX "+profile,"notes":count,
+                              "bytes":path.stat().st_size,"seconds":elapsed,"verified":True}),flush=True)
+        archive=root/"absolute.ghx"
+        assert archive.stat().st_size<=(root/"v12-absolute.ghx").stat().st_size
+        methods=[("THR store",0),("THR deflate",8),("THR lzma",14)]
+        if ghx.zstd is not None:methods.append(("THR zstd",93))
+        for name,method in methods:
+            path=root/(str(method)+".thr")
+            start=perf_counter()
+            count=thr.export_thr(archive,path,max_notes=max_notes,method=method)
+            assert count==expected
+            print(json.dumps({"fixture":"real-thr","format":name,"notes":count,
+                              "bytes":path.stat().st_size,"seconds":perf_counter()-start,
+                              "verified":True}),flush=True)
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--notes",type=int,default=20000)
+    p.add_argument("--source-thr",type=Path,help="benchmark one supported real THR part")
+    p.add_argument("--part",type=int,default=0)
+    p.add_argument("--max-notes",type=int,default=ghx.DEFAULT_LIMIT)
     args=p.parse_args()
+    if args.source_thr is not None:
+        real_thr(args.source_thr,args.part,args.max_notes)
+        return
     if not 1<=args.notes<=100000:p.error("notes must be 1..100000")
     with tempfile.TemporaryDirectory() as tmp:
         root=Path(tmp)
