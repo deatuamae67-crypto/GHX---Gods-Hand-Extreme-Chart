@@ -74,6 +74,8 @@ class PagedReader(ghx.Reader):
         mode,n=ROOT.unpack_from(stored)
         if mode not in (0,1) or not 0<n<=ghx.manifest_budget():
             ghx.fail("invalid root envelope")
+        if (mode==0 and len(stored)-ROOT.size!=n) or (mode==1 and len(stored)-ROOT.size>=n):
+            ghx.fail("invalid root storage size")
         root=ghx.decode_json(expand(stored[ROOT.size:],n,mode))
         keys={"chart","notes","blocks","page_rows","block_end","directory","directory_sha256","indexed"}
         if type(root) is not dict or set(root)!=keys:ghx.fail("invalid paged root schema")
