@@ -406,7 +406,7 @@ def inverse_entropy(data,rows):
         if w==0:continue
         require(w<=8,"invalid plane width")
         codec=read(1)[0];stored=var();n=(rows*w+7)//8
-        require(codec in (0,1,7,9) and 0<stored<=n<=8*1024**2,"invalid plane framing")
+        require(codec in (0,1,7,9,12) and 0<stored<=n<=8*1024**2,"invalid plane framing")
         raw=decode(codec,read(stored),n)
         acc=used=j=0
         for i in range(rows):

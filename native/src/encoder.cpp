@@ -438,7 +438,7 @@ S entropy_plane(V plane) {
         S raw;
         if(w==8)raw=plane;
         else {BinaryBits bits{raw};for(unsigned char b:plane)bits.put(b,w);bits.finish();}
-        std::array<std::pair<unsigned,S>,4> candidates{{{0,raw},{1,deflate_bytes(raw,9)},{7,zstd(raw,9)},{9,rans(raw)}}};
+        std::array<std::pair<unsigned,S>,5> candidates{{{0,raw},{1,deflate_bytes(raw,9)},{7,zstd(raw,9)},{9,rans(raw)},{12,raw.size()>=512?context(raw):S{}}}};
         for(auto& item:candidates) {
             if(item.second.empty())continue;
             S entry;entry.push_back(char(w));entry.push_back(char(item.first));var(entry,item.second.size());entry+=item.second;

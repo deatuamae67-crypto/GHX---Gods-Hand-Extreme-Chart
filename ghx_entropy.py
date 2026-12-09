@@ -2,11 +2,12 @@
 import zlib
 import ghx_columns as c
 import ghx_rans
+import ghx_mixed
 import ghx_ieee as ieee
 from ghx_binary import bits, unbits
 
 MASK=(1<<64)-1
-SUB=(0,1,7,9)
+SUB=(0,1,7,9,12)
 
 def fold(x):
     return ((x<<1)&MASK) ^ (MASK if x>>63 else 0)
@@ -32,6 +33,8 @@ def encode_plane(data,zstd=None):
     for w in sorted({width,8}):
         raw=bits(data,w) if w<8 else data
         candidates=[(0,raw),(1,zlib.compress(raw,9)),(9,ghx_rans.encode(raw))]
+        if len(raw)>=512:
+            candidates.append((12,ghx_mixed.context_encode(raw)))
         if zstd is not None:
             packed=zstd.ZstdCompressor(level=9,write_content_size=True,write_checksum=True).compress(raw)
             if zstd.get_frame_parameters(packed).window_size<=c.LIMIT:candidates.append((7,packed))

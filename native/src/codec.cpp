@@ -372,7 +372,7 @@ S entropy_numeric(V data,U rows) {
         unsigned w=c.byte();if(!w)continue;
         check(w<=8,"invalid entropy plane width");
         unsigned codec=c.byte();U stored=c.var(),n=(rows*w+7)/8;
-        check((codec==0 || codec==1 || codec==7 || codec==9) && stored>0 && stored<=n && n<=max_block,
+        check((codec==0 || codec==1 || codec==7 || codec==9 || codec==12) && stored>0 && stored<=n && n<=max_block,
               "invalid entropy plane framing");
         auto raw=decode_block(codec,c.take(std::size_t(stored)),std::size_t(n));
         unsigned acc=0,used=0;std::size_t j=0;
