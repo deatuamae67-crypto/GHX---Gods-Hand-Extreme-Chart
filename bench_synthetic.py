@@ -29,6 +29,12 @@ def fixture(path, kind, n):
                     note = [i*3+rng.randrange(3), rng.randrange(8),
                             rng.choice([0,125,250]), rng.choice(["Custom alpha", "Custom beta", "Normal"]),
                             {"animation":rng.choice(["alt-left", "alt-right", "standard"])}]
+                elif kind == "contextual":
+                    # No note generator is stored in the archive: explicit input rows.
+                    pattern = (0, 3, 1, 2, 0, 7, 5, 6)
+                    lane = pattern[(i + (i//61)%4) % len(pattern)]
+                    note = [i*4 + rng.choice([0,0,0,1]), lane,
+                            rng.choice([0,0,125]), rng.choice(["Normal","Alt"])]
                 else:
                     note = [i*3 + rng.random()*2, rng.randrange(8),
                             rng.choice([0, 0, 0, 125, 250]), rng.choice(["", "Alt", "Custom"])]
@@ -45,10 +51,10 @@ def main():
         parser.error("synthetic fixture size must be 1..100000")
     with tempfile.TemporaryDirectory() as tmp:
         base = Path(tmp)
-        for kind in ("regular", "dense", "irregular", "typed"):
+        for kind in ("regular", "dense", "irregular", "typed", "contextual"):
             src = base / (kind+".json")
             fixture(src, kind, args.notes)
-            for profile in ("legacy-max", "v02-absolute", "v03-absolute", "absolute"):
+            for profile in ("legacy-max", "v02-absolute", "v03-absolute", "v04-absolute", "absolute"):
                 dest = base / (kind+"-"+profile+".ghx")
                 start = perf_counter()
                 count = ghx.pack(src, dest, profile)
