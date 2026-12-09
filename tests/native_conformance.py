@@ -1,0 +1,130 @@
+"""Cross-language native conformance tests; every codec is forced explicitly."""
+import argparse
+import bz2
+import hashlib
+import json
+import lzma
+from pathlib import Path
+import random
+import struct
+import subprocess
+import sys
+import tempfile
+import zlib
+
+import ghx
+import ghx_columns
+import ghx_rans
+import ghx_mixed
+import ghx_arithmetic
+
+
+def archive(blocks, total=None):
+    data = bytearray(struct.pack("<4sI", b"GHX1", 1))
+    offsets = []
+    count = 0
+    for codec, raw, packed, rows in blocks:
+        offsets.append(len(data))
+        count += rows
+        data.extend(struct.pack("<4sB3sIII32s", b"BLK1", codec, b"\0"*3,
+                                rows, len(raw), len(packed), hashlib.sha256(raw).digest()))
+        data.extend(packed)
+    meta = json.dumps({"chart":{"song":{"notes":[{"sectionNotes":[]},{"sectionNotes":[]}]}},
+                       "blocks":offsets,"notes":count if total is None else total},
+                      separators=(",",":")).encode()
+    off = len(data)
+    data.extend(meta)
+    data.extend(struct.pack("<4sQQ32s",b"GHXE",off,len(meta),hashlib.sha256(meta).digest()))
+    return bytes(data)
+
+
+def rows():
+    raw = bytearray()
+    for i in range(500):
+        note = ('['+str(i*125)+','+str(i%8)+',0,"Normal",{"tag":"a,b"}]').encode()
+        if i in (0, 1):
+            note = b'[0,3,0,"same"]'
+        if i == 2:
+            note = b'[-0.000,2,1E-20]'
+        if i == 3:
+            note = b'[1.234567890123456789,3,100000000000000000000000]'
+        raw.extend(struct.pack("<II", i//250, len(note))+note)
+    return bytes(raw)
+
+
+def codecs(raw):
+    f = ghx_columns.transform(raw)
+    prefix = struct.pack("<I",len(f))
+    zstd = ghx.zstd.ZstdCompressor(write_checksum=True).compress
+    mixed = ghx_mixed.encode(f, lambda d: min(
+        [(0,d),(1,zlib.compress(d)),(9,ghx_rans.encode(d)),(13,ghx_arithmetic.encode(d))],
+        key=lambda x:(len(x[1]),x[0])))
+    # Exercise dictionary path independently of whether it wins compression.
+    dictionary_mixed = ghx_mixed.encode(f, lambda d:(0,d))
+    return [(0,raw),(1,zlib.compress(raw)),(2,bz2.compress(raw)),(3,lzma.compress(raw)),
+            (4,prefix+zlib.compress(f)),(5,prefix+bz2.compress(f)),(6,prefix+lzma.compress(f)),
+            (7,zstd(raw)),(8,prefix+zstd(f)),(9,ghx_rans.encode(raw)),
+            (10,prefix+ghx_rans.encode(f)),(11,dictionary_mixed),
+            (12,ghx_mixed.context_encode(raw)),(13,ghx_arithmetic.encode(raw)),
+            (14,prefix+ghx_arithmetic.encode(f)),(15,ghx_mixed.compact(mixed))]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary",type=Path)
+    args=parser.parse_args()
+    binary=str(args.binary.resolve())
+    if ghx.zstd is None:
+        raise RuntimeError("install optional Zstandard for conformance")
+    raw=rows()
+    def run(*args,ok=True):
+        p=subprocess.run([binary,*map(str,args)],capture_output=True,timeout=60)
+        if (p.returncode==0)!=ok:
+            raise AssertionError((args,p.returncode,p.stderr.decode(errors="replace")))
+        return p.stdout
+    with tempfile.TemporaryDirectory() as tmp:
+        path=Path(tmp)/"forced.ghx"
+        cases=codecs(raw)
+        for codec,packed in cases:
+            path.write_bytes(archive([(codec,raw,packed,500)]))
+            assert json.loads(run("validate",path))["actual_notes"]==500
+            assert run("records",path)==raw
+            assert run("block",path,0)==raw
+            run("validate",path,"--max-notes",499,ok=False)
+            path.write_bytes(archive([(codec,raw,packed,500)],total=501))
+            run("validate",path,ok=False)
+            # Corrupt outer raw checksum; all codecs must reject.
+            broken=bytearray(archive([(codec,raw,packed,500)]))
+            broken[8+20]^=1
+            path.write_bytes(broken)
+            run("validate",path,ok=False)
+            print("native codec",codec,"OK",flush=True)
+        # Multiple blocks, global ordering, empty chart and truncation.
+        first=b"".join(struct.pack("<II",0,len(n))+n for n in (b"[0,0,0]",b"[1,0,0]"))
+        second=struct.pack("<II",1,7)+b"[2,1,0]"
+        path.write_bytes(archive([(0,first,first,2),(0,second,second,1)]))
+        assert run("records",path)==first+second
+        assert run("block",path,1)==second
+        run("block",path,2,ok=False)
+        path.write_bytes(archive([(0,second,second,1),(0,first,first,2)]))
+        run("validate",path,ok=False)
+        path.write_bytes(archive([]))
+        assert json.loads(run("validate",path))["actual_notes"]==0
+        path.write_bytes(path.read_bytes()[:-1])
+        run("validate",path,ok=False)
+        # Real encoder output, including identical duplicates and exact decimals.
+        src=Path(tmp)/"source.json"
+        src.write_text('{"song":{"notes":[{"sectionNotes":[[1.234567890123456789,0,0],[1.234567890123456789,0,0],[2,1,0,"x"]]}]}}',encoding="utf-8")
+        for profile in ("legacy-max","v02-absolute","v03-absolute","v04-absolute","absolute"):
+            ghx.pack(src,path,profile,32)
+            expected=bytearray()
+            with ghx.Reader(path) as reader:
+                for section,note in reader.records():
+                    encoded=ghx.encode_json(note).encode()
+                    expected.extend(struct.pack("<II",section,len(encoded))+encoded)
+            assert run("records",path)==expected
+        print("all native conformance tests passed",flush=True)
+
+
+if __name__=="__main__":
+    main()
