@@ -418,3 +418,13 @@ Codec 24 removes redundant mode/codec and length fields without changing
 any stored column streams. It competes with the prior six binary
 directory candidate families in Absolute. Use v23-absolute to retain
 the previous codec search. See [COMPACT_DIRECTORY.md](docs/COMPACT_DIRECTORY.md).
+
+
+## v0.25 — experimental compact physical blocks
+
+Revision 4 retains the paged directory and full SHA-256 but replaces the
+52-byte BLK1 header by a 35..40 byte header. The payload length follows
+from block offsets. Python and native pack support --compact-blocks;
+--optimize-headers compares complete paged layouts. Python reframe
+converts between revisions 3/4 without recompressing notes. Defaults
+remain unchanged. See [compact framing specification](docs/COMPACT_BLOCKS.md).

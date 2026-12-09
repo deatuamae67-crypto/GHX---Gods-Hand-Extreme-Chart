@@ -112,6 +112,19 @@ def main():
                 outputs.append(dst)
             assert outputs[0].read_bytes()==outputs[1].read_bytes()
         run("pack",src,root/"bad-compact.ghx","--compact-blocks",ok=False)
+        candidates=[]
+        for compact in (False,True):
+            dst=root/f"header-choice-{compact}.ghx"
+            flags=["--profile","fast","--indexed","--page-rows",3,"--block-size",256]
+            if compact:flags.append("--compact-blocks")
+            run("pack",src,dst,*flags)
+            candidates.append((dst.stat().st_size,compact,dst))
+        size,compact,winner=min(candidates)
+        selected=root/"header-selected.ghx"
+        report=json.loads(run("pack",src,selected,"--profile","fast","--indexed","--page-rows",3,
+                              "--block-size",256,"--optimize-headers"))
+        assert (report["bytes"],report["revision"])==(size,4 if compact else 3)
+        assert selected.read_bytes()==winner.read_bytes()
         print("native revision 4 compact blocks, Python parity and corruption OK",flush=True)
         # Direct native writes, independent Python validation, deterministic workers.
         for indexed in (False,True):

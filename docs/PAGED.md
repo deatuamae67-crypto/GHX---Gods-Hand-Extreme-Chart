@@ -187,3 +187,13 @@ than silently skipping configurations. Native flat indexed validation
 still has the older flat temporal index budget. For such huge inputs,
 use direct paged packing instead of the mixed-layout search. The root
 skeleton and section metadata are not paged yet.
+
+
+## v0.25 — experimental compact physical blocks
+
+Revision 4 retains the paged directory and full SHA-256 but replaces the
+52-byte BLK1 header by a 35..40 byte header. The payload length follows
+from block offsets. Python and native pack support --compact-blocks;
+--optimize-headers compares complete paged layouts. Python reframe
+converts between revisions 3/4 without recompressing notes. Defaults
+remain unchanged. See [compact framing specification](COMPACT_BLOCKS.md).

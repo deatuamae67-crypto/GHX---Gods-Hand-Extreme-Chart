@@ -89,3 +89,13 @@ v0.24 adds compact binary directories (codec 24) with no change to
 individual note semantics. Cross-language conformance of all 25 codec
 IDs and the outstanding real-chart and extreme-scale release gates are
 still required. The new framing does not remove outer integrity checks.
+
+
+## v0.25 — experimental compact physical blocks
+
+Revision 4 retains the paged directory and full SHA-256 but replaces the
+52-byte BLK1 header by a 35..40 byte header. The payload length follows
+from block offsets. Python and native pack support --compact-blocks;
+--optimize-headers compares complete paged layouts. Python reframe
+converts between revisions 3/4 without recompressing notes. Defaults
+remain unchanged. See [compact framing specification](COMPACT_BLOCKS.md).

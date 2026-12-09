@@ -342,3 +342,13 @@ Numbers are validated as JSON tokens and never converted to binary64;
 UTF-8/string validation, duplicate keys, depth and node limits remain
 checked. Temporal arithmetic and integer schema fields retain their own
 resource and representability checks.
+
+
+## v0.25 — experimental compact physical blocks
+
+Revision 4 retains the paged directory and full SHA-256 but replaces the
+52-byte BLK1 header by a 35..40 byte header. The payload length follows
+from block offsets. Python and native pack support --compact-blocks;
+--optimize-headers compares complete paged layouts. Python reframe
+converts between revisions 3/4 without recompressing notes. Defaults
+remain unchanged. See [compact framing specification](../docs/COMPACT_BLOCKS.md).

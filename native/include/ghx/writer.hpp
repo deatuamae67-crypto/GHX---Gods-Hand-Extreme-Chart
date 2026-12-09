@@ -46,5 +46,5 @@ struct OptimizationResult {
 // Compare full validated archives at a finite set of block targets.
 OptimizationResult optimize_json(const std::filesystem::path&, const std::filesystem::path&,
                                  WriterOptions, std::vector<std::size_t> block_sizes,
-                                 std::vector<std::size_t> page_targets={},bool compare_segments=false);
+                                 std::vector<std::size_t> page_targets={},bool compare_segments=false,bool compare_headers=false);
 }

@@ -196,7 +196,7 @@ std::array<unsigned char,32> source_digest(const std::filesystem::path& path) {
 }
 }
 OptimizationResult optimize_json(const std::filesystem::path& source,const std::filesystem::path& destination,
-                                 WriterOptions options,std::vector<std::size_t> sizes,std::vector<std::size_t> page_targets,bool compare_segments) {
+                                 WriterOptions options,std::vector<std::size_t> sizes,std::vector<std::size_t> page_targets,bool compare_segments,bool compare_headers) {
     check(!std::filesystem::exists(destination),"destination already exists");
     check(!sizes.empty() && sizes.size()<=16,"supply 1..16 block targets");
     std::sort(sizes.begin(),sizes.end());
@@ -213,7 +213,11 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
     auto candidate=temp.dir/"candidate.ghx",winner=temp.dir/"winner.ghx";
     OptimizationResult best{};bool first=true;
     const auto strategies=compare_segments?std::vector<bool>{false,true}:std::vector<bool>{options.adaptive_blocks};
-    for(auto n:sizes) for(auto width:page_targets) for(bool adaptive:strategies) {
+    check(!options.compact_blocks || (!compare_headers && std::all_of(page_targets.begin(),page_targets.end(),[](auto n){return n>0;})),"conflicting compact layout search");
+    const bool direct_compact=options.compact_blocks;
+    for(auto n:sizes) for(auto width:page_targets) for(bool adaptive:strategies)
+      for(bool compact:(compare_headers && width?std::vector<bool>{false,true}:std::vector<bool>{direct_compact})) {
+        options.compact_blocks=compact;
         options.adaptive_blocks=adaptive;
         options.block_size=n;options.page_rows=width;
         if(compare_layouts)options.compressed_manifest=true; // flat compression already falls back to plain
