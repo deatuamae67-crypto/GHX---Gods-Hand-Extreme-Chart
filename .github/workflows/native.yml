@@ -27,6 +27,7 @@ on:
       - 'tests/native_grouped_conformance.py'
       - 'tests/native_window_cache.py'
       - 'tests/native_decoded_cache.py'
+      - 'tests/native_parallel_validation.py'
       - 'tests/test_decoded_cache.py'
       - 'tests/test_window_cache.py'
       - 'tests/test_grouped.py'
@@ -80,6 +81,7 @@ jobs:
       - run: PYTHONPATH=. python tests/native_grouped_conformance.py build/native/ghx-native
       - run: PYTHONPATH=. python tests/native_window_cache.py build/native/ghx-native
       - run: PYTHONPATH=. python tests/native_decoded_cache.py build/native/ghx-native
+      - run: PYTHONPATH=. python tests/native_parallel_validation.py build/native/ghx-native
       - name: Adaptive segmentation benchmark
         run: python segment_benchmark.py --notes 20000 --native build/native/ghx-native
       - name: Mixed numeric segmentation benchmark
@@ -161,3 +163,4 @@ jobs:
           python tests/native_grouped_conformance.py build/native/ghx-native.exe
           python tests/native_window_cache.py build/native/ghx-native.exe
           python tests/native_decoded_cache.py build/native/ghx-native.exe
+          python tests/native_parallel_validation.py build/native/ghx-native.exe

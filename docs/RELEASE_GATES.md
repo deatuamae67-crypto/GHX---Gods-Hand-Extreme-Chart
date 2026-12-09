@@ -337,3 +337,7 @@ v0.51 promotion gate and reference tests passed; all ten comparisons retained na
 ## v0.53 — decoded-window reuse
 
 v0.52 reference and 16 other workflows passed; native cache conformance failed on a missing flat-validator digest field, not a demonstrated archive mismatch. Added ordered SHA-256 to flat validation, exact compressed-byte cache in both readers and independent validators, and repeated-block corruption regression. Every physical hash and individual record is still checked. Native/Python reruns pending. No new revision or codec.
+
+## v0.54 — bounded parallel validation
+
+v0.53 exact-cache regression and sanitizer/fuzzing passed; native conformance and full reference reruns were still running when inspected. New opt-in native validate/records parallel path uses a single archive reader, 1..4 workers, explicit 16..256 MiB compressed/decoded queue buffer budget, every physical hash and note verified, and ordered caller-thread callbacks. Independent digest and corruption conformance for revisions 1–8 added. See [PARALLEL_VALIDATION.md](PARALLEL_VALIDATION.md). New CI pending; no wire change.

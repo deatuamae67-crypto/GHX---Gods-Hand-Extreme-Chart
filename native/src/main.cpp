@@ -44,7 +44,8 @@ void usage() {
               << "       ghx-native build-hierarchy|verify-hierarchy chart.ghx chart.ghxi [--max-notes N]\n"
               << "       ghx-native hierarchy-range|hierarchy-overlap chart.ghx chart.ghxi BEGIN END --trusted-index [--stats] [--max-notes N]\n"
               << "       ghx-native train source.ghx target.ghx [--force] [--max-notes N]\n"
-              << "       ghx-native validate|records|inspect chart.ghx [--max-notes N]\n"
+              << "       ghx-native validate|records chart.ghx [--max-notes N] [--workers N] [--validation-buffer-mib N]\n"
+              << "       ghx-native inspect chart.ghx [--max-notes N]\n"
               << "       ghx-native block chart.ghx INDEX [--max-notes N]\n"
               << "       ghx-native section-page chart.ghx PAGE\n"
               << "       ghx-native range|overlap chart.ghx BEGIN END [--trusted-index] [--max-notes N]\n"
@@ -328,12 +329,19 @@ int main(int argc,char** argv) {
             if(argc<next+2) throw std::runtime_error("missing interval bounds");
             begin=argv[next++]; end=argv[next++];
         }
-        bool trusted=false;
+        bool trusted=false;unsigned validation_workers=1;bool parallel_validation=false;
+        std::size_t validation_buffer=64u<<20;
         while(next<argc) {
             std::string_view option=argv[next++];
             if(option=="--trusted-index" && (command=="range" || command=="overlap")) trusted=true;
             else if(option=="--max-notes" && next<argc) limit=number(argv[next++]);
-            else throw std::runtime_error("invalid arguments");
+            else if(option=="--workers" && next<argc && (command=="validate" || command=="records")){
+                auto n=number(argv[next++]);if(n<1 || n>4)throw std::runtime_error("validation workers must be 1..4");
+                validation_workers=static_cast<unsigned>(n);parallel_validation=true;
+            }else if(option=="--validation-buffer-mib" && next<argc && (command=="validate" || command=="records")){
+                auto n=number(argv[next++]);if(n<16 || n>256)throw std::runtime_error("validation buffer must be 16..256 MiB");
+                validation_buffer=static_cast<std::size_t>(n)<<20;parallel_validation=true;
+            }else throw std::runtime_error("invalid arguments");
         }
         if(command=="range" || command=="overlap") {
             ghx::StreamingOptions options; options.max_notes=limit; options.trust_embedded_index=trusted;
@@ -357,11 +365,15 @@ int main(int argc,char** argv) {
             std::cout.write(data.data(),static_cast<std::streamsize>(data.size()));
             std::cout.flush();if(!std::cout)throw std::runtime_error("output failed");
         } else if(command=="validate") {
-            auto n=reader.revision()==2?ghx::TemporalReader(argv[2],ghx::StreamingOptions{limit}).notes():reader.visit_all({},limit);
+            auto n=parallel_validation?reader.visit_all_parallel({},limit,validation_workers,validation_buffer):
+                reader.revision()==2?ghx::TemporalReader(argv[2],ghx::StreamingOptions{limit}).notes():reader.visit_all({},limit);
             std::cout << "{\"actual_notes\":" << n << ",\"valid\":true}\n";
         } else {
             binary_stdout();
-            if(command=="records") reader.visit_all(record,limit);
+            if(command=="records"){
+                if(parallel_validation)reader.visit_all_parallel(record,limit,validation_workers,validation_buffer);
+                else reader.visit_all(record,limit);
+            }
             else {
                 if(index>std::numeric_limits<std::size_t>::max())
                     throw std::runtime_error("block index exceeds native range");

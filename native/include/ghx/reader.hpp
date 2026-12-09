@@ -78,7 +78,19 @@ public:
     // not transactional: a later error can invalidate the whole operation.
     std::uint64_t visit_all(const NoteVisitor& visitor = {},
                             std::uint64_t budget = default_note_budget);
+    // Bounded parallel decoding/shape validation; ordered callbacks on caller thread.
+    // byte_budget charges compressed and expanded buffers, not codec scratch memory.
+    std::uint64_t visit_all_parallel(const NoteVisitor& visitor = {},
+        std::uint64_t budget = default_note_budget,unsigned workers=4,
+        std::size_t byte_budget=64u<<20);
 private:
+    struct Frame {
+        unsigned codec;
+        std::uint64_t count;
+        std::size_t raw_size;
+        std::string checksum,packed;
+    };
+    Frame read_frame(std::size_t index,std::uint64_t budget);
     std::ifstream file_;
     unsigned revision_ = 1,wire_revision_=1;
     std::vector<std::array<std::string,3>> temporal_;
