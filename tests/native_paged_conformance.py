@@ -272,6 +272,37 @@ def main():
         assert json.loads(run("pack",section_src,target,"--section-rows",1))["actual_notes"]==0
         assert validate_paged.validate(target)["section_count"]==0
         print("native revision 6 writer, metadata budget, rollback, exact records and deterministic workers OK",flush=True)
+        from test_combined import stored_source
+        for indexed in (False,True):
+            base=root/f"combined-base-{indexed}.ghx";target=root/f"combined-{indexed}.ghx"
+            stored_source(section_src,base,indexed,500)
+            result=train_models.train(base,target,500,force=True)
+            assert result["revision"]==7 and result["trained_blocks"]>0
+            assert validate_paged.validate(base)==validate_paged.validate(target)
+            assert run("records",target)==run("records",base)
+            assert json.loads(run("validate",target))["actual_notes"]==500
+            assert json.loads(run("inspect",target))["revision"]==7
+            with paged.PagedReader(target) as reader:
+                for i in (0,reader.sections.pages-1):
+                    assert run("section-page",target,i)==run("section-page",base,i)
+                for i in (0,reader.block_count-1):assert run("block",target,i)==run("block",base,i)
+            for mode in ("range","overlap"):
+                assert run(mode,target,0,500)==run(mode,base,0,500)
+                if indexed:assert run(mode,target,0,500,"--trusted-index")==run(mode,base,0,500)
+            original=target.read_bytes()
+            rewrite_root(target,lambda r:r.update(models=[[16]*256]*5))
+            run("validate",target,ok=False)
+            target.write_bytes(original)
+            rewrite_root(target,lambda r:r.update(section_directory_sha256="0"*64))
+            run("validate",target,ok=False)
+        # A native-written revision 6 source has a potentially different
+        # JSON spelling. Training must preserve its section page bytes.
+        source=root/"section-native-True-1.ghx";target=root/"combined-native-source.ghx"
+        train_models.train(source,target,1000,force=True)
+        assert validate_paged.validate(source)==validate_paged.validate(target)
+        with paged.PagedReader(target) as r:
+            for i in range(r.sections.pages):assert run("section-page",target,i)==run("section-page",source,i)
+        print("native revision 7 trained blocks and exact section relocation OK",flush=True)
         # Direct native writes, independent Python validation, deterministic workers.
         for indexed in (False,True):
             for width in (1,3,256):

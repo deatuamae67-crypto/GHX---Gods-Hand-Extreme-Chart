@@ -481,7 +481,7 @@ def restore(source,destination,max_notes=ghx.DEFAULT_LIMIT,compressed_manifest=T
 
 def optimize(source,destination,profile="absolute",block_sizes=(262144,1048576,4194304,8388608),
              page_targets=(0,64,256,1024),indexed=True,max_notes=ghx.DEFAULT_LIMIT,
-             adaptive=False,compare_segments=False,compare_headers=False):
+             adaptive=False,compare_segments=False,compare_headers=False,section_targets=(),train=False):
     """Compare complete validated archives with identical note and metadata semantics.
     0 selects a flat manifest (compressed only when smaller). Other targets
     select paged revision 3. An error aborts rather than silently dropping a candidate.
@@ -493,6 +493,10 @@ def optimize(source,destination,profile="absolute",block_sizes=(262144,1048576,4
         ghx.fail("invalid block targets")
     if not 1<=len(widths)<=8 or any(type(n) is not int or not 0<=n<=PAGE_ROWS_MAX for n in widths):
         ghx.fail("invalid layout targets")
+    section_targets=tuple(section_targets)
+    if len(section_targets)>8 or any(type(n) is not int or not 1<=n<=4096 for n in section_targets):ghx.fail("invalid section targets")
+    section_targets=sorted(set(section_targets))
+    if (section_targets or train) and not any(widths):ghx.fail("section/training search requires paged targets")
     sizes=sorted(set(sizes));widths=sorted(set(widths))
     ghx.distinct(source,destination);dest=Path(destination)
     if dest.exists() or dest.is_symlink():ghx.fail("destination exists")
@@ -521,14 +525,29 @@ def optimize(source,destination,profile="absolute",block_sizes=(262144,1048576,4
                 total=count;tested+=1
                 # Compare compact framing of the same encoded streams without
                 # re-running the expensive note compressor.
-                alternatives=[(candidate,False)]
-                if width and compare_headers:
+                alternatives=[(candidate,3 if width else 2 if indexed else 1,0)]
+                if width and (compare_headers or train):
                     compact=Path(tmp)/"compact.ghx"
                     if reframe(candidate,compact,True,max_notes=max_notes)!=count:
                         ghx.fail("compact candidate count mismatch")
-                    alternatives.append((compact,True));tested+=1
-                for path,header in alternatives:
-                    key=(path.stat().st_size,size,width,use_adaptive,header)
+                    alternatives.append((compact,4,0));tested+=1
+                if width:
+                    for section_width in section_targets:
+                        section_path=Path(tmp)/f"section-{section_width}.ghx"
+                        if pack(source,section_path,profile,size,width,indexed,max_notes,use_adaptive,True,section_width)!=count:
+                            ghx.fail("section candidate count mismatch")
+                        alternatives.append((section_path,6,section_width));tested+=1
+                if train:
+                    import train_models
+                    for path,rev,section_width in list(alternatives):
+                        if rev not in (4,6):continue
+                        trained_path=Path(tmp)/f"trained-{rev}-{section_width}.ghx"
+                        report=train_models.train(path,trained_path,max_notes,force=True)
+                        if report["actual_notes"]!=count:ghx.fail("trained candidate count mismatch")
+                        alternatives.append((trained_path,5 if rev==4 else 7,section_width));tested+=1
+                if fingerprint()!=initial:ghx.fail("source changed during layout search")
+                for path,revision,section_width in alternatives:
+                    key=(path.stat().st_size,size,width,use_adaptive,revision,section_width)
                     if best is None or key<best:
                         os.replace(path,winner);best=key
                     else:path.unlink()
@@ -537,7 +556,7 @@ def optimize(source,destination,profile="absolute",block_sizes=(262144,1048576,4
         if count!=total or fingerprint()!=initial:ghx.fail("final verification failed")
         os.link(winner,dest)
     return {"actual_notes":total,"bytes":best[0],"block_size":best[1],"page_rows":best[2],
-            "revision":(4 if best[4] else 3) if best[2] else 2 if indexed else 1,"adaptive":best[3],"candidates":tested,"valid":True}
+            "revision":best[4],"section_rows":best[5],"adaptive":best[3],"candidates":tested,"valid":True}
 
 
 def main():
@@ -564,13 +583,15 @@ def main():
         if name=="optimize":
             q.add_argument("--optimize-segments",action="store_true")
             q.add_argument("--optimize-headers",action="store_true")
+            q.add_argument("--section-targets",nargs="+",type=int,default=[])
+            q.add_argument("--train-models",action="store_true")
         if name!="inspect":q.add_argument("--max-notes",type=int,default=ghx.DEFAULT_LIMIT)
     a=p.parse_args()
     try:
         if a.command=="optimize" and a.adaptive_blocks and a.optimize_segments:ghx.fail("conflicting segmentation options")
         if a.command=="pack":print(json.dumps({"actual_notes":pack(a.source,a.destination,a.profile,a.block_size,a.page_rows,not a.no_index,a.max_notes,a.adaptive_blocks,a.compact_blocks,a.section_rows)}))
         elif a.command=="optimize":
-            print(json.dumps(optimize(a.source,a.destination,a.profile,a.block_sizes,a.page_targets,not a.no_index,a.max_notes,a.adaptive_blocks,a.optimize_segments,a.optimize_headers)))
+            print(json.dumps(optimize(a.source,a.destination,a.profile,a.block_sizes,a.page_targets,not a.no_index,a.max_notes,a.adaptive_blocks,a.optimize_segments,a.optimize_headers,a.section_targets,a.train_models)))
         elif a.command=="convert":print(json.dumps({"actual_notes":convert(a.source,a.destination,a.page_rows,a.max_notes)}))
         elif a.command=="reframe":print(json.dumps({"actual_notes":reframe(a.source,a.destination,not a.legacy_blocks,a.page_rows,a.max_notes)}))
         elif a.command=="restore":print(json.dumps({"actual_notes":restore(a.source,a.destination,a.max_notes)}))
