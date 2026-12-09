@@ -15,6 +15,7 @@ from contextlib import contextmanager
 import ghx_columns
 import ghx_rans
 import ghx_mixed
+import ghx_arithmetic
 
 try:
     import zstandard as zstd
@@ -207,7 +208,7 @@ def sections_of(chart):
     return sections
 
 
-PROFILES = ("fast", "balanced", "legacy-max", "max", "v02-absolute", "v03-absolute", "absolute")
+PROFILES = ("fast", "balanced", "legacy-max", "max", "v02-absolute", "v03-absolute", "v04-absolute", "absolute")
 
 
 def compress(raw, profile):
@@ -247,7 +248,11 @@ def compress(raw, profile):
                     offer(8 if filtered else 7, prefix + encoded)
         offer(10 if filtered else 9, prefix + ghx_rans.encode(data))
 
+    column_cache = {}
+
     def choose_column(data):
+        if data in column_cache:
+            return column_cache[data]
         candidates = [(0, data), (1, zlib.compress(data, 9)),
                       (2, bz2.compress(data, compresslevel=9)),
                       (3, lzma.compress(data, format=lzma.FORMAT_XZ, preset=6)),
@@ -258,25 +263,60 @@ def compress(raw, profile):
                                               write_checksum=True).compress(data)
                 if zstd.get_frame_parameters(encoded).window_size <= MAX_BLOCK:
                     candidates.append((7, encoded))
-        return min(candidates, key=lambda x: (len(x[1]), x[0]))
+        result = min(candidates, key=lambda x: (len(x[1]), x[0]))
+        column_cache[data] = result
+        return result
+
+    # The pure-Python arithmetic search is intentionally capped per candidate.
+    def arithmetic_candidate(data):
+        return ghx_arithmetic.encode(data) if len(data) <= 65536 else None
+
+    def choose_advanced(data):
+        best_column = choose_column(data)
+        packed = arithmetic_candidate(data)
+        if packed is not None and len(packed) < len(best_column[1]):
+            return 13, packed
+        return best_column
 
     try_codecs(raw)
     try_new(raw)
-    if profile == "absolute":
+    if profile in ("v04-absolute", "absolute"):
         offer(12, ghx_mixed.context_encode(raw))
+    if profile == "absolute":
+        packed = arithmetic_candidate(raw)
+        if packed is not None:
+            offer(13, packed)
     if profile in ("balanced", "max", "v02-absolute", "v03-absolute", "absolute"):
         filtered = ghx_columns.transform(raw)
         if len(filtered) <= MAX_BLOCK:
             try_codecs(filtered, shift=3, prefix=struct.pack("<I", len(filtered)))
             try_new(filtered, filtered=True)
-            if profile == "absolute":
-                offer(11, ghx_mixed.encode(filtered, choose_column))
+            if profile in ("v04-absolute", "absolute"):
+                mixed = ghx_mixed.encode(filtered, choose_column)
+                offer(11, mixed)
+                if profile == "absolute":
+                    offer(15, ghx_mixed.compact(mixed))
+                    offer(15, ghx_mixed.compact(ghx_mixed.encode(filtered, choose_advanced)))
+                    packed = arithmetic_candidate(filtered)
+                    if packed is not None:
+                        offer(14, struct.pack("<I", len(filtered))+packed)
     return best
 
 
 def decompress(codec, packed, size):
     if not 0 < size <= MAX_BLOCK:
         fail("invalid decoded size")
+    if codec == 13:
+        return ghx_arithmetic.decode(packed, size)
+    if codec == 14:
+        if len(packed) <= 4:
+            fail("truncated arithmetic columns")
+        length = struct.unpack_from("<I", packed)[0]
+        if not ghx_columns.HEAD.size <= length <= MAX_BLOCK:
+            fail("invalid filtered size")
+        return ghx_columns.restore(ghx_arithmetic.decode(packed[4:], length), size)
+    if codec == 15:
+        return ghx_mixed.decode_compact(packed, size, decompress)
     if codec == 11:
         return ghx_mixed.decode(packed, size, decompress)
     if codec == 12:
