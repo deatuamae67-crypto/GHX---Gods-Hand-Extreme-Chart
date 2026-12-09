@@ -31,8 +31,8 @@ the existing metadata budget; each page and note block retains its
 existing bounds.
 
 Python and C++ readers support revision 7, with independent block and
-section-page caches and existing temporal query semantics. Native
-training and direct native writing of revision 7 are not implemented.
+section-page caches and existing temporal query semantics. Native direct training and writing from JSON are supported as of v0.31;
+archive-to-archive training remains the Python tool.
 Python restore to flat revisions 1/2 materializes all section
 metadata and rewrites trained note blocks as stored or zlib. Reframe
 rejects revision 7 so it cannot accidentally drop models or sections.
@@ -69,3 +69,21 @@ native JSON page spelling. The benchmark includes all archive bytes
 and reports forced candidates even if larger. Synthetic results are
 not proof of general superiority over THR. No engine integration or
 external record-list review.
+
+## Native direct training (v0.31)
+
+    ghx-native pack chart.json best.ghx --profile absolute --section-rows 128 --train-models --workers 4
+    ghx-native pack chart.json forced.ghx --profile fast --force-trained
+
+The native packer first writes a validated revision 4 or 6 baseline,
+trains five histograms on its bounded decoded blocks, then rereads the
+immutable JSON to write a revision 5 or 7 candidate. It checks the source
+SHA-256 before and after each pack and validates ordered records and section
+pages. The smaller complete file wins; ties retain the baseline.
+`--force-trained` retains the candidate for conformance even if larger.
+A default block-page width of 256 is used when unspecified. Explicit
+adaptive segmentation is supported; candidate boundaries can differ from
+the baseline, and training uses the baseline boundaries. Global layout
+search flags cannot be combined with training yet. Both temporary files
+must fit on disk. Native archive-to-archive lossless block/page relocation
+is not provided by this command. No new wire grammar is introduced.

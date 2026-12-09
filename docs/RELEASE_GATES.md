@@ -163,3 +163,13 @@ The reference source digest, exact chart skeleton and optional native
 raw-record verification remain required for every candidate. This is
 additional audit tooling, not a new wire revision or proof of real-chart
 superiority; actual real-chart results remain outstanding.
+
+## v0.31 — native JSON training and direct revision 5/7 writing
+
+C++ now implements codec 27 encoding, bounded block histogram training,
+overflow-safe integer normalization, immutable worker model banks, and
+full-file selection. Native JSON training produces validated revision 4/6
+and 5/7 files from the same fingerprinted source. Python/C++ conformance
+and release gates require actual successful CI results. Native training of
+an existing archive, global layout training search, real-chart evaluation
+and remaining security/scale gates are not closed by this change.

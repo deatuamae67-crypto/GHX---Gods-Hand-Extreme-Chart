@@ -401,3 +401,9 @@ trained model bank. Python train_models.py accepts revision 6 sources
 and selects by complete file size. Native reading and Python global
 section/training search are supported. Native training remains pending.
 See [COMBINED.md](../docs/COMBINED.md). No new codec or change to earlier revisions.
+
+## Direct trained layouts (v0.31)
+
+`ghx-native pack chart.json best.ghx --train-models --section-rows 128 --profile absolute --workers 4`
+compares validated revision 6 and 7 files. Omit section rows to compare 4/5.
+`--force-trained` forces the trained candidate. See [combined layout](../docs/COMBINED.md).
