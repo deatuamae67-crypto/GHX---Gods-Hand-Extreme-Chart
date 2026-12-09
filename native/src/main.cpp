@@ -1,4 +1,5 @@
 #include "ghx/reader.hpp"
+#include "ghx/temporal.hpp"
 #include <charconv>
 #include <iostream>
 #include <limits>
@@ -35,14 +36,15 @@ void record(const ghx::NoteRecord& note) {
 void usage() {
     std::cerr << "Usage: ghx-native validate|records|inspect chart.ghx [--max-notes N]\n"
               << "       ghx-native block chart.ghx INDEX [--max-notes N]\n"
-              << "records/block write binary records to stdout; discard output on any error.\n";
+              << "       ghx-native range chart.ghx BEGIN END [--max-notes N]\n"
+              << "records/block/range write binary records to stdout; discard output on any error.\n";
 }
 }
 int main(int argc,char** argv) {
     try {
         if(argc<3) { usage(); return 2; }
         std::string_view command=argv[1];
-        if(command!="validate" && command!="records" && command!="inspect" && command!="block") {
+        if(command!="validate" && command!="records" && command!="inspect" && command!="block" && command!="range") {
             usage(); return 2;
         }
         int next=3; std::uint64_t index=0,limit=ghx::default_note_budget;
@@ -50,10 +52,23 @@ int main(int argc,char** argv) {
             if(argc<=next) throw std::runtime_error("missing block index");
             index=number(argv[next++]);
         }
+        std::string_view begin,end;
+        if(command=="range") {
+            if(argc<next+2) throw std::runtime_error("missing interval bounds");
+            begin=argv[next++]; end=argv[next++];
+        }
         if(argc!=next) {
             if(argc!=next+2 || std::string_view(argv[next])!="--max-notes")
                 throw std::runtime_error("invalid arguments");
             limit=number(argv[next+1]);
+        }
+        if(command=="range") {
+            ghx::StreamingOptions options; options.max_notes=limit;
+            ghx::TemporalReader reader(argv[2],options);
+            binary_stdout(); reader.query(begin,end,record,limit);
+            std::cout.flush();
+            if(!std::cout) throw std::runtime_error("output failed");
+            return 0;
         }
         ghx::Reader reader(argv[2]);
         if(command=="inspect") {
