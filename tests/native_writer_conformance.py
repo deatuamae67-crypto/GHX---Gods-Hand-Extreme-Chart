@@ -37,7 +37,7 @@ def main():
         fixture=root/"raw.bin"
         fixture.write_bytes(raw)
         subprocess.run([str(args.encoder_test.resolve()),str(fixture),str(root)],check=True,timeout=120)
-        for codec in range(23):
+        for codec in range(24):
             packed=(root/f"{codec}.bin").read_bytes()
             assert ghx.decompress(codec,packed,len(raw))==raw,codec
             assert validate_ghx.decode(codec,packed,len(raw))==raw,codec
@@ -56,6 +56,17 @@ def main():
         subprocess.run([str(args.encoder_test.resolve()),"--decode","22",
                         str(lzma_path),str(fixture)],check=True,timeout=60)
         print("native raw LZMA2 residual plane verified",flush=True)
+        from test_patched import fixtures as patch_fixtures
+        for raw,packed in patch_fixtures():
+            fixture.write_bytes(raw)
+            path=root/"patch-forced.bin";path.write_bytes(packed)
+            subprocess.run([str(args.encoder_test.resolve()),"--decode","23",
+                            str(path),str(fixture)],check=True,timeout=60)
+            for codec in (22,):
+                result=subprocess.run([str(args.encoder_test.resolve()),"--decode",str(codec),
+                              str(path),str(fixture)],capture_output=True,timeout=60)
+                assert result.returncode!=0
+        print("native patched fixed-point and IEEE residuals verified",flush=True)
         # A second native-encoded fixture must exercise IEEE mode, not just legacy columns.
         import ghx_columns
         raw=make_rows(exact_tokens(500))

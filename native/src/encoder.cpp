@@ -348,21 +348,27 @@ struct BinaryBits {
 };
 unsigned bit_width(U x){unsigned n=0;while(x){++n;x>>=1;}return n;}
 S patched_chunk(const std::vector<U>& values,std::size_t start,std::size_t count) {
-    unsigned width=bit_width(*std::max_element(values.begin()+start,values.begin()+start+count));
-    S best;
-    for(unsigned w=0;w<=width;++w) {
-        S extra;U exceptions=0;std::size_t previous=0;
-        for(std::size_t j=0;j<count;++j) {
-            U high=w==64?0:values[start+j]>>w;
-            if(high){var(extra,j+1-previous);var(extra,high);previous=j+1;++exceptions;}
-        }
-        auto size=1+(count*w+7)/8+1+(exceptions>=128)+extra.size();
-        if(!best.empty() && size>=best.size())continue;
-        S out(1,char(w));BinaryBits bits{out};
-        for(std::size_t j=0;j<count;++j)bits.put(values[start+j],w);
-        bits.finish();var(out,exceptions);out+=extra;best=std::move(out);
+    check(count && count<=128,"invalid residual chunk");
+    std::array<unsigned,65> hist{},tail{};
+    for(std::size_t j=0;j<count;++j)++hist[bit_width(values[start+j])];
+    for(int w=63;w>=0;--w)tail[w]=tail[w+1]+hist[w+1];
+    unsigned width=0;std::size_t best_cost=std::numeric_limits<std::size_t>::max();
+    for(unsigned w=0;w<=64;++w) {
+        auto n=tail[w];
+        std::size_t cost=1+(count*w+7)/8+1+(n>=128)+n+
+            (n==1 && count==128 && bit_width(values[start+count-1])>w);
+        for(unsigned k=w;k<64;k+=7)cost+=tail[k];
+        if(cost<best_cost){best_cost=cost;width=w;}
     }
-    return best;
+    S out(1,char(width));BinaryBits bits{out};
+    for(std::size_t j=0;j<count;++j)bits.put(values[start+j],width);
+    bits.finish();var(out,tail[width]);std::size_t previous=0;
+    for(std::size_t j=0;j<count;++j) {
+        U high=width==64?0:values[start+j]>>width;
+        if(high){var(out,j+1-previous);var(out,high);previous=j+1;}
+    }
+    check(out.size()==best_cost,"patch cost mismatch");
+    return out;
 }
 std::vector<S> binary_candidates(const std::vector<V>& tokens,bool patched=false) {
     constexpr I limit=1000000000000000000LL;

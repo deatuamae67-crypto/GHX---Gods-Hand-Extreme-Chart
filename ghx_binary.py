@@ -36,22 +36,26 @@ def unbits(cursor,count,width):
 
 def patched_chunk(values):
     """One low-bit symbol per row, positive high parts at explicit positions."""
-    width=max(values).bit_length()
-    best=None
-    for w in range(width+1):
-        extra=bytearray();previous=-1;count=0
-        for i,v in enumerate(values):
-            high=v>>w
-            if high:
-                c.put(extra,i-previous);c.put(extra,high)
-                previous=i;count+=1
-        size=1+(len(values)*w+7)//8+1+int(count>=128)+len(extra)
-        if best is None or size<best[0]:best=(size,w,count,extra)
-    _,w,count,extra=best
+    if not 1<=len(values)<=128 or any(not 0<=v<=MASK for v in values):
+        raise ValueError("invalid residual chunk")
+    # tail[w] counts values that need more than w bits. Sum at
+    # seven-bit intervals to obtain exact LEB128 high-part byte cost.
+    hist=[0]*65
+    for v in values:hist[v.bit_length()]+=1
+    tail=[0]*65
+    for w in range(63,-1,-1):tail[w]=tail[w+1]+hist[w+1]
+    def cost(w):
+        count=tail[w]
+        gaps=count+int(count==1 and len(values)==128 and values[-1].bit_length()>w)
+        return 1+(len(values)*w+7)//8+1+int(count>=128)+gaps+sum(tail[w:64:7])
+    w=min(range(65),key=cost)
     out=bytearray((w,));out+=bits((v&((1<<w)-1) for v in values),w)
-    c.put(out,count);out+=extra
+    c.put(out,tail[w]);previous=-1
+    for i,v in enumerate(values):
+        high=v>>w
+        if high:
+            c.put(out,i-previous);c.put(out,high);previous=i
     return bytes(out)
-
 
 def unpatch(cur,count,width):
     if width>64:raise ValueError("invalid patched width")
