@@ -79,7 +79,7 @@ def native_check(binary,path,limit,expected,count):
 def audit_archive(path,signature,limit,native=None):
     count,digest,chart=signature;start=perf_counter()
     with path.open("rb") as f:magic,rev=ghx.HEADER.unpack(ghx.exact_read(f,8))
-    require(magic==b"GHX1" and rev in (1,2,3,4,5),"invalid archive revision")
+    require(magic==b"GHX1" and rev in (1,2,3,4,5,6,7),"invalid archive revision")
     if rev>=3:
         report=validate_paged.validate(path,limit)
         actual=report["record_sha256"]

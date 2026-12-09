@@ -34,15 +34,15 @@ public:
     std::array<std::string,3> block_bounds(std::size_t index);
     std::size_t directory_pages() const noexcept { return page_count_; }
     std::size_t directory_page_rows() const noexcept { return page_rows_; }
-    std::uint64_t sections() const noexcept { return revision_==6?section_count_:section_notes_.size(); }
+    std::uint64_t sections() const noexcept { return revision_>=6?section_count_:section_notes_.size(); }
     std::uint64_t section_pages() const noexcept { return section_pages_; }
     std::size_t section_page_rows() const noexcept { return section_rows_; }
     bool section_has_notes(std::uint64_t index);
-    // Exact decoded JSON array of section skeletons; revision 6 only.
+    // Exact decoded JSON array of section skeletons; revision 6/7 only.
     // Returns a copy independent of the cache lifetime.
     std::string section_page_json(std::uint64_t page);
     void validate_sections();
-    // For revision 6 this is the root manifest, not the full chart.
+    // For revision 6/7 this is the root manifest, not the full chart.
     const std::string& manifest_json() const noexcept { return manifest_; }
     // Visit one block, checking its hash, framing and records. Does not
     // establish integrity of other blocks or the declared global count.

@@ -97,3 +97,25 @@ class Sections(Sequence):
         if i<0:i+=self.count
         if not 0<=i<self.count:raise IndexError(i)
         p,j=divmod(i,self.rows);return self.page(p)[j]
+
+
+class SectionCopy:
+    """Relocate already validated section pages without re-encoding JSON.
+    The input must remain immutable. The new archive is fully revalidated.
+    """
+    def __init__(self,sections):
+        self.sections=sections
+
+    def finish(self,out):
+        r=self.sections;start=out.tell();f=r.file
+        f.seek(r.start);left=r.directory-r.start
+        while left:
+            data=ghx.exact_read(f,min(left,1<<20));out.write(data);left-=len(data)
+        directory=out.tell();h=hashlib.sha256()
+        for i in range(r.pages):
+            f.seek(r.directory+i*ENTRY.size)
+            offset,stored,raw,checksum=ENTRY.unpack(ghx.exact_read(f,ENTRY.size))
+            entry=ENTRY.pack(start+(offset-r.start),stored,raw,checksum)
+            h.update(entry);out.write(entry)
+        return {"section_count":r.count,"section_rows":r.rows,"section_start":start,
+                "section_directory":directory,"section_directory_sha256":h.hexdigest()}

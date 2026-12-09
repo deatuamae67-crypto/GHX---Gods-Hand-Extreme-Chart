@@ -131,11 +131,11 @@ def validate(path,max_notes=10_000_000):
     require(type(max_notes) is int and max_notes>=0,"invalid note budget")
     with open(path,"rb") as f:
         magic,revision=struct.unpack("<4sI",read_exact(f,8))
-        require(magic==b"GHX1" and revision in (3,4,5,6),"unsupported paged header")
+        require(magic==b"GHX1" and revision in (3,4,5,6,7),"unsupported paged header")
         size=f.seek(0,os.SEEK_END);require(size>=60,"short archive")
         f.seek(size-52)
         tag,start,length,checksum=struct.unpack("<4sQQ32s",read_exact(f,52))
-        require(tag==(b"GHP6" if revision==6 else b"GHP5" if revision==5 else b"GHP4" if revision==4 else b"GHP3") and 8<=start and 9<length<=manifest_budget()+9 and start+length+52==size,"bad root extent")
+        require(tag==(b"GHP7" if revision==7 else b"GHP6" if revision in (6,7) else b"GHP5" if revision in (5,7) else b"GHP4" if revision==4 else b"GHP3") and 8<=start and 9<length<=manifest_budget()+9 and start+length+52==size,"bad root extent")
         f.seek(start);stored=read_exact(f,length)
         require(hashlib.sha256(stored).digest()==checksum,"bad root hash")
         mode,n=struct.unpack_from("<BQ",stored)
@@ -143,11 +143,11 @@ def validate(path,max_notes=10_000_000):
         require((len(stored)-9==n) if mode==0 else (len(stored)-9<n),"invalid root storage")
         root=load_json(expand(stored[9:],n))
         keys={"chart","notes","blocks","page_rows","block_end","directory","directory_sha256","indexed"}
-        if revision==5:keys.add("models")
-        if revision==6:keys.update(("section_count","section_rows","section_start","section_directory","section_directory_sha256"))
+        if revision in (5,7):keys.add("models")
+        if revision in (6,7):keys.update(("section_count","section_rows","section_start","section_directory","section_directory_sha256"))
         require(type(root) is dict and set(root)==keys,"invalid root")
         models=root.get("models")
-        if revision==5:
+        if revision in (5,7):
             require(type(models) is list and len(models)==5,"invalid model bank")
             for frequencies in models:
                 require(type(frequencies) is list and len(frequencies)==256 and
@@ -162,7 +162,7 @@ def validate(path,max_notes=10_000_000):
         indexed=root["indexed"]
         require(type(indexed) is bool and expected<=max_notes and 1<=rows<=4096 and 8<=end<=directory<=start,"invalid root limits")
         pages=(blocks+rows-1)//rows
-        directory_end=root["section_start"] if revision==6 else start
+        directory_end=root["section_start"] if revision in (6,7) else start
         require(type(directory_end) is int and directory+56*pages==directory_end<=start and blocks<=(end-8)//(36 if revision>=4 else 53) and blocks<=expected,"invalid directory extent")
         require(blocks or (end==8 and expected==0),"invalid empty file")
         h=hashlib.sha256();f.seek(directory);page_pos=end;previous=7
@@ -172,7 +172,7 @@ def validate(path,max_notes=10_000_000):
             require(pos==page_pos and 0<stored_len<=raw_len<=8*1024**2 and previous<first<end and (i!=0 or first==8),"invalid directory entry")
             page_pos+=stored_len;previous=first
         require(page_pos==directory and h.hexdigest()==root["directory_sha256"],"directory hash or length mismatch")
-        if revision==6:
+        if revision in (6,7):
             require(not sections,"section-paged root notes must be empty")
             sections=SectionPages(f,root,start,directory_end)
         physical=8;previous_section=-1;total=0;record_digest=hashlib.sha256()
@@ -225,7 +225,7 @@ def validate(path,max_notes=10_000_000):
                 require(0<raw_size<=8*1024**2 and 0<packed_size<=8*1024**2 and 0<declared<=raw_size//8 and f.tell()+packed_size==limit,"bad block size")
                 payload=read_exact(f,packed_size)
                 if codec==27:
-                    require(revision==5,"trained codec outside revision 5")
+                    require(revision in (5,7),"trained codec outside revision 5/7")
                     raw=trained(payload,raw_size,models)
                 else:raw=decode(codec,payload,raw_size)
                 require(hashlib.sha256(raw).digest()==checksum,"block hash mismatch")
@@ -248,5 +248,5 @@ def validate(path,max_notes=10_000_000):
                 physical=limit
         require(physical==end and total==expected,"final extent or count mismatch")
         result={"actual_notes":total,"blocks":blocks,"pages":pages,"record_sha256":record_digest.hexdigest(),"valid":True}
-        if revision==6:result.update(section_count=len(sections),section_page_sha256=sections.digest)
+        if revision in (6,7):result.update(section_count=len(sections),section_page_sha256=sections.digest)
         return result

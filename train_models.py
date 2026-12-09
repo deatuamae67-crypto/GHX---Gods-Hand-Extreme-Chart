@@ -11,6 +11,7 @@ import zlib
 import ghx
 import ghx_paged as paged
 import ghx_trained as trained
+from ghx_sections import SectionCopy
 import validate_paged
 
 def fingerprint(path):
@@ -25,7 +26,8 @@ def train(source,destination,max_notes=ghx.DEFAULT_LIMIT,force=False):
     original=fingerprint(source);report=validate_paged.validate(source,max_notes)
     counts=[[0]*256 for _ in range(5)]
     with paged.PagedReader(source) as r:
-        if r.revision!=4:ghx.fail("training requires revision 4 input")
+        if r.revision not in (4,6):ghx.fail("training requires revision 4 or 6 input")
+        target_revision=7 if r.revision==6 else 5
         for i in range(r.block_count):
             codec,n,size,digest,payload=r.block_payload(i)
             raw=r.decode_payload(codec,payload,size)
@@ -39,7 +41,7 @@ def train(source,destination,max_notes=ghx.DEFAULT_LIMIT,force=False):
             candidate=Path(tmp)/"candidate.ghx";used=0
             with candidate.open("wb") as out,tempfile.TemporaryFile(dir=tmp) as pages,tempfile.TemporaryFile(dir=tmp) as entries:
                 spool=paged.PageSpool(pages,entries,r.page_rows,r.indexed,True,models)
-                out.write(ghx.HEADER.pack(b"GHX1",5))
+                out.write(ghx.HEADER.pack(b"GHX1",target_revision))
                 for i in range(r.block_count):
                     codec,n,size,digest,payload=r.block_payload(i)
                     raw=r.decode_payload(codec,payload,size)
@@ -51,10 +53,10 @@ def train(source,destination,max_notes=ghx.DEFAULT_LIMIT,force=False):
                     except ValueError:pass
                     spool.append(out.tell(),[str(x) for x in r.temporal[i]] if r.indexed else None)
                     paged.write_block(out,codec,n,size,digest,payload,True)
-                spool.finish(out,r.chart,r.total);out.flush();os.fsync(out.fileno())
+                spool.finish(out,r.root_chart,r.total,SectionCopy(r.sections) if r.revision==6 else None);out.flush();os.fsync(out.fileno())
             if validate_paged.validate(candidate,max_notes)!=report:ghx.fail("trained archive verification failed")
             with paged.PagedReader(candidate) as check:
-                if check.chart!=r.chart:ghx.fail("trained chart metadata mismatch")
+                if ghx.encode_json(check.root_chart)!=ghx.encode_json(r.root_chart):ghx.fail("trained chart metadata mismatch")
             if fingerprint(source)!=original:ghx.fail("source changed")
             before=source.stat().st_size;after=candidate.stat().st_size
             selected=force or after<before
@@ -64,7 +66,7 @@ def train(source,destination,max_notes=ghx.DEFAULT_LIMIT,force=False):
                 with candidate.open("rb+") as f:os.fsync(f.fileno())
             os.link(candidate,dest)
     return {"actual_notes":report["actual_notes"],"source_bytes":before,"candidate_bytes":after,
-            "bytes":after if selected else before,"trained_blocks":used,"revision":5 if selected else 4,"valid":True}
+            "bytes":after if selected else before,"trained_blocks":used,"revision":target_revision if selected else r.revision,"valid":True}
 
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument("source");p.add_argument("destination")
