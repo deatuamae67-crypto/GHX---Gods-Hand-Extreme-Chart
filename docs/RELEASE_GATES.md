@@ -252,3 +252,7 @@ Absolute integration, v38-absolute compatibility, and forced mode
 conformance are implemented. IDs 28/29 remain research-only. The seven
 container revisions are unchanged. See [PREDICTOR_CODEC.md](PREDICTOR_CODEC.md).
 Actual CI and real corpus evaluation remain release requirements.
+
+## v0.40 — revision 8 grouped directories
+
+Python/C++ conversion, independent validation, selective access, base-layout restoration and opt-in global candidate comparison are implemented. All existing SHA-256 boundaries retained. See [GROUPED_DIRECTORY.md](GROUPED_DIRECTORY.md). Conformance tests and actual corpus/scale evidence remain release requirements; native direct editing/training of grouped archives requires conversion to base layout.

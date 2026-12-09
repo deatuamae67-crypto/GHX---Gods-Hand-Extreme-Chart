@@ -519,3 +519,7 @@ See [NATIVE_EDIT.md](docs/NATIVE_EDIT.md).
 Codec 30 adds exact higher-order and adaptive numerical prediction to
 Absolute. Use `v38-absolute` to retain the previous candidate set.
 See [PREDICTOR_CODEC.md](docs/PREDICTOR_CODEC.md).
+
+### Grouped directories (v0.40)
+
+Revision 8 preserves compact base layouts 4–7 while grouping authenticated page directories. Use `ghx-native reframe-groups` or `python ghx_grouped.py`; opt in to global search with `--group-targets 16 64 256`. See [GROUPED_DIRECTORY.md](docs/GROUPED_DIRECTORY.md).

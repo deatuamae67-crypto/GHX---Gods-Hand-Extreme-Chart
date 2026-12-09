@@ -435,3 +435,7 @@ is unmodified. See [HIERARCHY.md](../docs/HIERARCHY.md) for Python parity.
 `ghx-native edit source.ghx target.ghx plan.json --profile absolute`
 selectively recompresses affected blocks across all seven revisions.
 See [NATIVE_EDIT.md](../docs/NATIVE_EDIT.md) for plan and validation semantics.
+
+### Revision 8
+
+`ghx-native reframe-groups source.ghx target.ghx --widths 16 64 256` compares complete validated archives without recompressing notes. `--widths 0 --force` converts back to the base layout. See [GROUPED_DIRECTORY.md](../docs/GROUPED_DIRECTORY.md).
