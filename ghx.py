@@ -233,8 +233,11 @@ def compress(raw, profile):
 
     def offer_compact(data):
         if profile!="absolute":return
-        compact=ghx_binary.compact_directory(data)
-        if len(compact)<len(best[1]) and decompress(24,compact,len(raw))==raw:offer(24,compact)
+        try:
+            compact=ghx_binary.compact_directory(data)
+            if len(compact)<len(best[1]) and decompress(24,compact,len(raw))==raw:offer(24,compact)
+        except ValueError:
+            pass  # do not discard an earlier valid candidate
 
     def try_codecs(data, shift=0, prefix=b""):
         offer(1+shift, prefix + zlib.compress(data, 1 if profile == "fast" else 9))

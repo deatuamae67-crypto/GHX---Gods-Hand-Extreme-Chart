@@ -37,7 +37,7 @@ def main():
         fixture=root/"raw.bin"
         fixture.write_bytes(raw)
         subprocess.run([str(args.encoder_test.resolve()),str(fixture),str(root)],check=True,timeout=120)
-        for codec in range(24):
+        for codec in range(25):
             packed=(root/f"{codec}.bin").read_bytes()
             assert ghx.decompress(codec,packed,len(raw))==raw,codec
             assert validate_ghx.decode(codec,packed,len(raw))==raw,codec
@@ -67,6 +67,14 @@ def main():
                               str(path),str(fixture)],capture_output=True,timeout=60)
                 assert result.returncode!=0
         print("native patched fixed-point and IEEE residuals verified",flush=True)
+        from test_compact_directory import samples
+        from ghx_binary import compact_directory
+        for raw,old in samples():
+            fixture.write_bytes(raw)
+            path=root/"compact-forced.bin";path.write_bytes(compact_directory(old))
+            subprocess.run([str(args.encoder_test.resolve()),"--decode","24",
+                            str(path),str(fixture)],check=True,timeout=60)
+        print("native compact binary directory and earlier transforms verified",flush=True)
         # A second native-encoded fixture must exercise IEEE mode, not just legacy columns.
         import ghx_columns
         raw=make_rows(exact_tokens(500))
