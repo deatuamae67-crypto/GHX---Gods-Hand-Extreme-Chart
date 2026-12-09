@@ -13,6 +13,14 @@ import validate_paged
 
 
 def rss():
+    # On Linux ru_maxrss may include the pre-exec parent's historical
+    # peak. VmHWM describes the current process address space instead.
+    if sys.platform.startswith("linux"):
+        try:
+            for line in Path("/proc/self/status").read_text().splitlines():
+                if line.startswith("VmHWM:"):return int(line.split()[1])*1024
+        except (OSError,ValueError,IndexError):return None
+        return None
     try:
         import resource
         value=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
@@ -50,7 +58,7 @@ def worker(mode,source,dest,rows):
                 raw=ghx.encode_json(s).encode();h.update(len(raw).to_bytes(8,"little"));h.update(raw)
             report={"revision":r.revision,"sections":len(r.sections),"open_seconds":opened,
                     "open_peak_rss_bytes":open_peak,"section_sha256":h.hexdigest()}
-    report.update(seconds=perf_counter()-start,peak_rss_bytes=rss(),scope="isolated Python worker",operation=mode)
+    report.update(seconds=perf_counter()-start,peak_rss_bytes=rss(),scope="Linux VmHWM after exec; other Unix ru_maxrss; Windows unavailable",operation=mode)
     print(json.dumps(report),flush=True)
 
 def main():

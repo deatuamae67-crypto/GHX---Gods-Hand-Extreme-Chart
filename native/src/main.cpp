@@ -38,6 +38,7 @@ void usage() {
     std::cerr << "Usage: ghx-native pack chart.json chart.ghx [--profile fast|balanced|max|v11-absolute|v12-absolute|v13-absolute|v14-absolute|v20-absolute|v21-absolute|v22-absolute|v23-absolute|v25-absolute|v26-absolute|absolute] [--indexed] [--compressed-manifest] [--page-rows N | --optimize-layouts] [--compact-blocks | --optimize-headers] [--adaptive-blocks | --optimize-segments] [--workers N] [--block-size N | --optimize-blocks N N ...] [--max-notes N]\n"
               << "       ghx-native validate|records|inspect chart.ghx [--max-notes N]\n"
               << "       ghx-native block chart.ghx INDEX [--max-notes N]\n"
+              << "       ghx-native section-page chart.ghx PAGE\n"
               << "       ghx-native range|overlap chart.ghx BEGIN END [--trusted-index] [--max-notes N]\n"
               << "records/block/range write binary records to stdout; discard output on any error.\n";
 }
@@ -122,11 +123,11 @@ int main(int argc,char** argv) {
             std::cout << "{\"actual_notes\":" << n << ",\"valid\":true}\n";
             return 0;
         }
-        if(command!="validate" && command!="records" && command!="inspect" && command!="block" && command!="range" && command!="overlap") {
+        if(command!="validate" && command!="records" && command!="inspect" && command!="block" && command!="section-page" && command!="range" && command!="overlap") {
             usage(); return 2;
         }
         int next=3; std::uint64_t index=0,limit=ghx::default_note_budget;
-        if(command=="block") {
+        if(command=="block" || command=="section-page") {
             if(argc<=next) throw std::runtime_error("missing block index");
             index=number(argv[next++]);
         }
@@ -155,7 +156,13 @@ int main(int argc,char** argv) {
             std::cout << "{\"declared_notes\":" << reader.declared_notes()
                       << ",\"blocks\":" << reader.blocks() << ",\"revision\":" << reader.revision()
                       << ",\"pages\":" << reader.directory_pages()
+                      << ",\"sections\":" << reader.sections() << ",\"section_pages\":" << reader.section_pages()
+                      << ",\"section_rows\":" << reader.section_page_rows()
                       << ",\"records_verified\":false}\n";
+        } else if(command=="section-page") {
+            binary_stdout();auto data=reader.section_page_json(index);
+            std::cout.write(data.data(),static_cast<std::streamsize>(data.size()));
+            std::cout.flush();if(!std::cout)throw std::runtime_error("output failed");
         } else if(command=="validate") {
             auto n=reader.revision()==2?ghx::TemporalReader(argv[2],ghx::StreamingOptions{limit}).notes():reader.visit_all({},limit);
             std::cout << "{\"actual_notes\":" << n << ",\"valid\":true}\n";
