@@ -103,3 +103,27 @@ SHA-256, page bytes, root chart and layout are checked before publication.
 The input fingerprint is checked and fallback is an independent byte copy,
 not a hard link to the source. No JSON chart export or external interpreter
 is required. Source files must remain immutable. Existing outputs are refused.
+
+## Native global layout search (v0.32)
+
+    ghx-native pack chart.json best.ghx --profile absolute --indexed --workers 4 --optimize-blocks 262144 1048576 --optimize-layouts --optimize-headers --optimize-segments --section-targets 64 256 --train-models
+
+The native optimizer compares complete validated archives: flat revision
+1/2, paged revision 3, compact revision 4, forced archive-trained revision 5,
+section-paged revision 6 for each section target, and forced archive-trained
+revision 7. Training implicitly includes compact candidates. `--optimize-layouts`
+uses page targets 0, 64, 256, 1024. `--section-targets` defaults to no extra
+section layouts, and defaults the block-page width to 256 if no page layout
+is specified. `--section-rows` instead fixes a section-paged layout, and can
+be combined with block/segment search and training, but not a flat-layout
+search. Use this fixed layout if a flat chart skeleton exceeds metadata budget.
+
+Each trained candidate is derived from its baseline with native `train`,
+keeping the baseline block boundaries (no resegmentation after training).
+The single-layout `--train-models` path retains its existing direct JSON
+training policy. These are finite policies, not exhaustive mathematical
+compression optima. Candidates are evaluated one at a time; the best file
+and the current baseline/trained pair occupy temporary disk space. Ties use
+(size, block target, page width, adaptive flag, revision, section width).
+The result reports `section_rows` and `candidates`, including forced trained
+candidates that lose. Errors abort the search; no candidate is silently dropped.

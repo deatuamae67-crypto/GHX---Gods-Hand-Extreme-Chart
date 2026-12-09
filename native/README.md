@@ -410,3 +410,9 @@ compares validated revision 6 and 7 files. Omit section rows to compare 4/5.
 
 `ghx-native train base.ghx optimized.ghx [--force] [--max-notes N]`
 trains existing revision 4/6 files directly without JSON reconstruction.
+
+## Global trained search (v0.32)
+
+Combine `--optimize-blocks`, `--optimize-layouts`, `--optimize-headers`,
+`--optimize-segments`, `--section-targets 64 256`, and `--train-models`
+for complete archive comparison. See [the combined layout documentation](../docs/COMBINED.md).

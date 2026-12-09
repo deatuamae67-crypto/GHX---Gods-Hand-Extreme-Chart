@@ -182,3 +182,12 @@ pages. Complete-file selection and independent fallback copies are
 implemented. Native global layout search with training, external corpus
 evidence and outstanding release gates remain open. Conformance depends
 on actual successful CI results.
+
+## v0.32 — native global trained layout search
+
+Native optimization compares complete revisions 1–7 across specified
+block targets, section widths, page layouts, and fixed/adaptive segmentation.
+The trained variants preserve their baseline segmentation. Candidate count
+and selected layout are reported. This does not close real-corpus, extreme
+scale, independent security audit or distribution gates; actual CI results
+remain required.

@@ -485,3 +485,12 @@ trained model bank. Python train_models.py accepts revision 6 sources
 and selects by complete file size. Native reading and Python global
 section/training search are supported. Native training remains pending.
 See [COMBINED.md](docs/COMBINED.md). No new codec or change to earlier revisions.
+
+### Native global trained layout search (v0.32)
+
+```sh
+ghx-native pack chart.json best.ghx --profile absolute --indexed --optimize-blocks 262144 1048576 --optimize-layouts --optimize-headers --optimize-segments --section-targets 64 256 --train-models
+```
+
+This opt-in finite search compares complete validated layouts, not theoretical
+compression optima. See [COMBINED.md](docs/COMBINED.md) for costs and limits.

@@ -89,7 +89,7 @@ def main():
         dest=root/"refused.ghx"
         run("pack",source,dest,"--train-models","--max-notes",3999,ok=False)
         assert not dest.exists()
-        run("pack",source,dest,"--train-models","--optimize-layouts",ok=False)
+        run("pack",source,dest,"--force-trained","--optimize-layouts",ok=False)
         assert not dest.exists()
         source.write_text('{"song":{"notes":[]}}')
         out=root/"empty.ghx"
@@ -160,6 +160,69 @@ def main():
         # Copying the fallback must not alias the original source inode.
         fallback.write_bytes(b"changed")
         assert run("validate",empty)
-    print("Native trained codec, normalization, direct and archive revisions 5/7 and full-file selection OK",flush=True)
+        # Independently enumerate the global search space, including losing
+        # trained candidates and ties, without using optimize_json.
+        source.write_text(ghx.encode_json({"song":{"notes":[
+            {"sectionNotes":[[i*4,i%4,i%8,"type-"+str(i%3)] for i in range(120)]},
+            {"marker":"empty"}, {"sectionNotes":[[10,0,1],[10,0,1]]}]}}),encoding="utf-8")
+        original=source.read_bytes()
+        from itertools import product
+        def enumerate_candidates(sizes,widths,strategies,sections):
+            choices=[]
+            for size,width,adaptive in product(sizes,widths,strategies):
+                layouts=[(2 if not width else 3,0)]
+                if width:layouts += [(4,0)]+[(6,w) for w in sections]
+                for rev,sw in layouts:
+                    path=root/f"candidate-{size}-{width}-{adaptive}-{rev}-{sw}.ghx"
+                    flags=["--profile","fast","--indexed","--block-size",size]
+                    if adaptive:flags+=["--adaptive-blocks"]
+                    if width:flags+=["--page-rows",width]
+                    else:flags+=["--compressed-manifest"]
+                    if rev>=4:flags+=["--compact-blocks"]
+                    if sw:flags+=["--section-rows",sw]
+                    run("pack",source,path,*flags)
+                    choices.append(((path.stat().st_size,size,width,adaptive,rev,sw),path))
+                    if rev in (4,6):
+                        trained=root/f"candidate-{size}-{width}-{adaptive}-{rev+1}-{sw}.ghx"
+                        run("train",path,trained,"--force")
+                        choices.append(((trained.stat().st_size,size,width,adaptive,rev+1,sw),trained))
+            return choices
+        # Test all dimensions in one search: 2 sizes, 4 layouts,
+        # 2 segmentation strategies, and 2 section widths.
+        sizes=(2048,4096);widths=(0,64,256,1024);strategies=(False,True);sections=(1,3)
+        choices=enumerate_candidates(sizes,widths,strategies,sections)
+        assert len(choices)==88
+        key,winner=min(choices,key=lambda item:item[0])
+        target=root/"global-search.ghx"
+        report=json.loads(run("pack",source,target,"--profile","fast","--indexed",
+            "--optimize-blocks",4096,2048,"--optimize-layouts","--optimize-headers",
+            "--optimize-segments","--section-targets",3,1,"--train-models"))
+        assert (report["bytes"],report["block_size"],report["page_rows"],report["adaptive"],
+                report["revision"],report["section_rows"])==key
+        assert report["candidates"]==len(choices) and report["actual_notes"]==122
+        assert target.read_bytes()==winner.read_bytes()
+        assert source.read_bytes()==original
+        expected_records=run("records",winner)
+        assert all(run("records",path)==expected_records for _,path in choices)
+        # Repeated, unordered parameters must be deterministic.
+        repeat=root/"global-repeat.ghx"
+        r=json.loads(run("pack",source,repeat,"--profile","fast","--indexed",
+            "--optimize-blocks",2048,4096,2048,"--optimize-layouts","--optimize-headers",
+            "--optimize-segments","--section-targets",1,3,1,"--train-models"))
+        assert r==report and repeat.read_bytes()==target.read_bytes()
+        # Explicit section paging only: bypass flat layouts for large metadata.
+        fixed=root/"fixed-section-search.ghx"
+        r=json.loads(run("pack",source,fixed,"--profile","fast","--section-rows",3,
+                         "--optimize-blocks",2048,4096,"--train-models"))
+        assert r["candidates"]==4 and r["revision"] in (6,7)
+        assert run("records",fixed)==expected_records
+        refused=root/"global-refused.ghx"
+        for flags in (("--section-targets",0),("--section-targets",4097),
+                      ("--section-targets",1,"--section-rows",2),
+                      ("--force-trained","--optimize-layouts"),
+                      ("--section-targets",1,"--max-notes",121)):
+            run("pack",source,refused,"--profile","fast",*flags,ok=False)
+            assert not refused.exists()
+    print("Native trained codec, direct/archive training and global layout selection OK",flush=True)
 
 if __name__=="__main__":main()
