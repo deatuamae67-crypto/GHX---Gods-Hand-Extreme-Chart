@@ -1,0 +1,2 @@
+# Optional Zstandard support; GHX codecs 7 and 8.
+zstandard==0.25.0
