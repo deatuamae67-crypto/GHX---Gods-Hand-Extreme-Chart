@@ -1,6 +1,6 @@
 # GHX native runtime — v0.7
 
-Portable C++17 reader for the GHX1 container (codec IDs 0–15). It does not change the binary format. It is not yet a native compressor or a Gods Hand engine plug-in.
+Portable C++17 reader for the GHX1 container (codec IDs 0–16). It does not change the binary format. It is not yet a native compressor or a Gods Hand engine plug-in.
 
 ## Build
 
@@ -166,7 +166,7 @@ Profiles fast, balanced, max and absolute select among stored, DEFLATE, bzip2,
 XZ, Zstandard, rANS, contextual byte coding and adaptive binary arithmetic
 coding. Predictive columns, compact mixed columns and suffix dictionaries are
 available in the appropriate profiles. The native encoder supports forced
-encoding of IDs 0–15 through encode_block_as(). Arithmetic candidates in the
+encoding of IDs 0–16 through encode_block_as(). Arithmetic candidates in the
 adaptive search are capped at 65536 bytes. The native search is not identical to
 the Python search, and no ratio or speed superiority is guaranteed.
 
@@ -227,3 +227,8 @@ The Python ghx_edit.py editor can read and modify archives created by the native
 writer. The C++ reader reads its output without format changes. Native editing
 API, direct THR conversion, crash-resumable transactions and engine integration
 are future work.
+
+
+## v0.12 binary predictive columns
+
+The native encoder and decoder implement codec 16 as described in [BINARY.md](../docs/BINARY.md). Native `--profile v11-absolute` preserves the old search; `--profile absolute` additionally considers the reversible fixed-point transform. Candidate choices can differ from Python. Older readers require v11-absolute. No new dependencies are needed.
