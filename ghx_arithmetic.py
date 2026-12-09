@@ -21,7 +21,7 @@ class Model:
         h = self.history
         indexes = (prefix, ((h & 255) << 8) | prefix,
                    (((h & 65535)*257) ^ (prefix*251)) & 65535,
-                   ((h*40503) ^ (prefix*257)) & 65535)
+                   (((h & 65535)*40503) ^ ((h >> 16)*509) ^ (prefix*257)) & 65535)
         # Confidence-weighted mixture: unseen contexts have low weight;
         # repeatedly observed contexts gradually acquire more influence.
         weighted = weight = 0
