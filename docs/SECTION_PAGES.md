@@ -3,7 +3,7 @@
 This revision is for metadata scalability, not the rejected multi-bank
 regional compression proposal. It uses compact revision 4 note blocks
 and exactly the existing codecs 0..26. Codec 27 and trained banks are
-not supported in revision 6. The revision is opt-in. Native reading is supported; writing remains Python-only. No earlier wire grammar changes.
+not supported in revision 6. The revision is opt-in. Native reading and writing are supported. No earlier wire grammar changes.
 
 ## Physical order
 
@@ -101,5 +101,29 @@ while open and Reader instances are not thread-safe.
 
 Linux section_scale.py now reads VmHWM from /proc/self/status, avoiding
 ru_maxrss values inherited from the launching process before exec.
-Native writing and combined trained-bank/section paging remain separate
-work. No change to the revision 6 wire grammar.
+Combined trained-bank/section paging remains separate work. No change to the revision 6 wire grammar.
+
+## Native writer (v0.29.2)
+
+    ghx-native pack chart.json chart.ghx --profile absolute --section-rows 128 --indexed --workers 4
+    ghx-native pack chart.json best.ghx --section-rows 128 --optimize-blocks 262144 1048576 8388608
+
+The section-rows option selects revision 6 and implies compact blocks;
+block page rows default to 256 if not provided. Block-size and segmentation
+search remain available for this explicit layout. Automatic layout/header
+search is rejected with section-rows because those searches include flat or
+noncompact candidates. The library WriterOptions requires explicit positive
+page_rows and compact_blocks=true when section_rows is nonzero.
+
+The importer writes each section skeleton after its individual notes,
+maintaining only the current section and current metadata page. Native
+Writer::append_section accepts ordered section ordinals starting at zero.
+Section pages and their fixed directory are spooled to temporary disk files;
+root framing is unchanged from the Python implementation. The importer
+hashes the exact serialized section page sequence independently of the
+writer and compares it with the decoded output, along with the ordered raw
+note digest, before atomic no-overwrite publication. All section pages are
+validated, including unused sections. The exact native section JSON lexical
+representation may differ from Python serialization while preserving JSON
+values. The direct Writer API, as before, requires caller-managed validation
+and rollback. No trained models are added to revision 6 in this change.

@@ -208,3 +208,10 @@ Revision 6 pages the section skeletons using a separate hashed directory.
 Python direct pack and selective reading avoid materializing all sections;
 full chart access and restore still materialize them. Native parity and
 trained-bank integration remain outstanding. See [SECTION_PAGES.md](SECTION_PAGES.md).
+
+
+## v0.29.2 — native section metadata writing
+
+Native pack now accepts --section-rows to write revision 6 incrementally.
+It verifies the exact section page sequence and ordered individual note
+records before publishing. See [SECTION_PAGES.md](SECTION_PAGES.md). Combining trained models with section paging remains outstanding; no new revision or codec is introduced.

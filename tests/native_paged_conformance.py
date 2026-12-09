@@ -209,6 +209,69 @@ def main():
             assert json.loads(run("inspect",target))["sections"]==count
             assert run("records",target)==b""
         print("native revision 6 section paging, selective access, temporal queries and corruption OK",flush=True)
+        # Native revision 6 streaming writer: compare independently decoded
+        # records and all section metadata with the original JSON.
+        from unittest.mock import patch as env_patch
+        import os
+        chart=section_fixture(section_src,137)
+        for indexed in (False,True):
+            source_archive=root/f"section-reference-{indexed}.ghx"
+            paged.pack(section_src,source_archive,"fast",256,3,indexed,1000,section_rows=7)
+            expected_report=validate_paged.validate(source_archive)
+            expected_bytes=run("records",source_archive)
+            outputs=[]
+            for workers in (1,3):
+                target=root/f"section-native-{indexed}-{workers}.ghx"
+                flags=["--profile","fast","--block-size",256,"--page-rows",3,"--section-rows",7,"--workers",workers]
+                if indexed:flags.append("--indexed")
+                assert json.loads(run("pack",section_src,target,*flags))["actual_notes"]==expected_report["actual_notes"]
+                report=validate_paged.validate(target)
+                assert report["record_sha256"]==expected_report["record_sha256"]
+                assert report["section_count"]==137
+                assert run("records",target)==expected_bytes
+                with paged.PagedReader(target) as reader:
+                    assert reader.revision==6
+                    assert reader.root_chart["extra"]==chart["extra"]
+                    for i,section in enumerate(chart["song"]["notes"]):
+                        expected=dict(section)
+                        if "sectionNotes" in expected:expected["sectionNotes"]=[]
+                        assert reader.sections[i]==expected
+                outputs.append(target)
+            assert outputs[0].read_bytes()==outputs[1].read_bytes()
+        # Explicit section paging can be combined with block/segment search.
+        choices=[]
+        for size in (256,1024):
+            path=root/f"section-search-{size}.ghx"
+            run("pack",section_src,path,"--profile","fast","--indexed","--section-rows",7,"--block-size",size)
+            choices.append((path.stat().st_size,size,path))
+        size,target,winner=min(choices)
+        selected=root/"section-selected.ghx"
+        report=json.loads(run("pack",section_src,selected,"--profile","fast","--indexed","--section-rows",7,
+                              "--optimize-blocks",1024,256))
+        assert (report["revision"],report["bytes"],report["block_size"])==(6,size,target)
+        assert selected.read_bytes()==winner.read_bytes()
+        section_fixture(section_src,1000)
+        refused=root/"flat-budget-refused.ghx";small=root/"section-budget.ghx"
+        with env_patch.dict(os.environ,{"GHX_MAX_MANIFEST_BYTES":"4096"}):
+            run("pack",section_src,refused,"--profile","fast","--compact-blocks","--page-rows",256,ok=False)
+            assert not refused.exists()
+            run("pack",section_src,small,"--profile","fast","--section-rows",16)
+            assert validate_paged.validate(small)["section_count"]==1000
+            assert json.loads(run("inspect",small))["sections"]==1000
+        for flags in (("--section-rows",0),("--section-rows",4097),
+                      ("--section-rows",7,"--optimize-layouts"),("--section-rows",7,"--optimize-headers")):
+            target=root/"section-invalid.ghx";run("pack",section_src,target,*flags,ok=False)
+            assert not target.exists()
+        # Invalid metadata on an unused section must cause rollback.
+        section_src.write_text('{"song":{"notes":[{"marker":tru}]}}',encoding="utf-8")
+        target=root/"section-invalid-meta.ghx"
+        run("pack",section_src,target,"--section-rows",1,ok=False)
+        assert not target.exists()
+        section_src.write_text('{"song":{"notes":[]}}',encoding="utf-8")
+        target=root/"section-native-empty.ghx"
+        assert json.loads(run("pack",section_src,target,"--section-rows",1))["actual_notes"]==0
+        assert validate_paged.validate(target)["section_count"]==0
+        print("native revision 6 writer, metadata budget, rollback, exact records and deterministic workers OK",flush=True)
         # Direct native writes, independent Python validation, deterministic workers.
         for indexed in (False,True):
             for width in (1,3,256):
