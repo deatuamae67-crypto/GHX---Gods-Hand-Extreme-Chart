@@ -143,6 +143,26 @@ def main():
             path.write_bytes(archive([(19,raw,packed,500)]))
             assert run("records",path)==raw
             print("native cross-field mode",mode,"OK",flush=True)
+        from test_patched import fixtures as patch_fixtures
+        for record_bytes,payload in patch_fixtures():
+            count=ghx_columns.Cursor(payload).var()
+            path.write_bytes(archive([(23,record_bytes,payload,count)]))
+            assert json.loads(run("validate",path))["actual_notes"]==count
+            assert run("records",path)==record_bytes
+            assert run("block",path,0)==record_bytes
+            for bad in (payload[:-1],payload+b"\0"):
+                path.write_bytes(archive([(23,record_bytes,bad,count)]))
+                run("validate",path,ok=False)
+        # Malformed patches with consistent outer framing and original hash.
+        one=make_rows([b"0"])
+        for chunk in (b"\x41",b"\x01\x80\x00",b"\0\x02",b"\0\x01\x00\x01",
+                      b"\0\x01\x02\x01",b"\0\x01\x01\x00",
+                      b"\x3f"+bytes(8)+b"\x01\x01\x02",
+                      b"\x40"+bytes(8)+b"\x01",b"\0\x80\x00",b"\0\x01\x01\x80"):
+            payload=forced(one,b"\0\0\0\3\1"+chunk)
+            path.write_bytes(archive([(23,one,payload,1)]))
+            run("validate",path,ok=False)
+        print("native codec 23 forced archive and malformed patches OK",flush=True)
         # Multiple blocks, global ordering, empty chart and truncation.
         first=b"".join(struct.pack("<II",0,len(n))+n for n in (b"[0,0,0]",b"[1,0,0]"))
         second=struct.pack("<II",1,7)+b"[2,1,0]"
