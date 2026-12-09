@@ -17,7 +17,7 @@ Block header (52 bytes): ASCII BLK1, u8 codec, three zero reserved bytes, u32 re
 
 Uncompressed block: concatenated records. Each record is u32 section index (zero-based), u32 JSON payload byte count, and exactly that many UTF-8 bytes encoding one JSON note array. No padding. Every declared record must be consumed and no unparsed bytes may remain. Section indices must be nondecreasing across blocks. A note must belong to a section with an explicit sectionNotes array in the manifest. The first three fields are numeric time, integer lane value, and numeric sustain length. Additional fields are preserved unchanged as JSON values.
 
-Codec IDs: 0 stored; 1 zlib-wrapped DEFLATE; 2 bzip2 stream; 3 XZ (LZMA2). Exactly one stream per block; concatenated streams and trailing bytes are invalid. The compressor may pick any supported codec per block, always preserving the decoded bytes. Extended codec IDs 4, 5 and 6 encode the predictive column transform defined below with DEFLATE, bzip2 and XZ respectively. Older v0.1 readers reject these new IDs; v0.2 readers also support all v0.1 files. Reference profiles fast (original stored/DEFLATE), legacy-max (original 0–3), balanced (0–2 and 4–5), max (0–6), v02-absolute (0–6 with additional compressor settings), v03-absolute (v02-absolute plus IDs 7–10), v04-absolute (v03-absolute plus IDs 11–12), v11-absolute (v04-absolute plus IDs 13–15), absolute (v11-absolute plus ID 16). Codec settings are encoder policy, not format semantics.
+Codec IDs: 0 stored; 1 zlib-wrapped DEFLATE; 2 bzip2 stream; 3 XZ (LZMA2). Exactly one stream per block; concatenated streams and trailing bytes are invalid. The compressor may pick any supported codec per block, always preserving the decoded bytes. Extended codec IDs 4, 5 and 6 encode the predictive column transform defined below with DEFLATE, bzip2 and XZ respectively. Older v0.1 readers reject these new IDs; v0.2 readers also support all v0.1 files. Reference profiles fast (original stored/DEFLATE), legacy-max (original 0–3), balanced (0–2 and 4–5), max (0–6), v02-absolute (0–6 with additional compressor settings), v03-absolute (v02-absolute plus IDs 7–10), v04-absolute (v03-absolute plus IDs 11–12), v11-absolute (v04-absolute plus IDs 13–15), v12-absolute (v11-absolute plus ID 16), absolute (v12-absolute plus ID 17). Codec settings are encoder policy, not format semantics.
 
 Manifest object has keys chart (the JSON skeleton), blocks (array of physical block offsets), notes (integer total). Offsets must be contiguous and in ascending order, starting at 8 and ending at manifest offset after the final block. The header counts and manifest total are not proof of actual note count: validate decoded records and hashes. SHA-256 detects corruption, not authenticity.
 
@@ -110,7 +110,7 @@ The new absolute profile retains all v04-absolute candidates and compares compac
 
 ## Container revision 2: embedded temporal index (v0.8)
 
-Revision 1 is unchanged. Revision 2 uses the same GHX1 magic, u32 revision=2, block framing, codecs 0–16, footer and SHA-256 rules. Its manifest has exactly four keys: chart, blocks, notes, temporal. Temporal is an array containing exactly one three-element array per block, in physical block order. Each entry contains three JSON strings in finite JSON-number syntax: the minimum start timestamp, maximum start timestamp and maximum endpoint. Values are decimal-exact. The endpoint of a note with start t and sustain d is t+max(d,0). The index does not store individual notes, replace any record, or contribute to the verified note count.
+Revision 1 is unchanged. Revision 2 uses the same GHX1 magic, u32 revision=2, block framing, codecs 0–17, footer and SHA-256 rules. Its manifest has exactly four keys: chart, blocks, notes, temporal. Temporal is an array containing exactly one three-element array per block, in physical block order. Each entry contains three JSON strings in finite JSON-number syntax: the minimum start timestamp, maximum start timestamp and maximum endpoint. Values are decimal-exact. The endpoint of a note with start t and sustain d is t+max(d,0). The index does not store individual notes, replace any record, or contribute to the verified note count.
 
 Full validation independently decodes every record, checks integrity, ordering and counts and recomputes all three bounds for each block. Values compare numerically rather than by their string spelling. A valid manifest hash is not proof of correct bounds: the index is untrusted until checked. Revision 2 with zero blocks has an empty temporal array.
 
@@ -126,3 +126,8 @@ The reference encoder defaults to revision 1. Its --indexed flag emits revision 
 ## Codec 16 (v0.12)
 
 See [binary predictive columns](BINARY.md) for the complete wire-format specification. Both GHX container revisions support codec 16 with a v0.12 reader. Older readers require v11-absolute or an earlier profile.
+
+
+## Codec 17 (v0.13)
+
+See [IEEE binary64 lexical columns](IEEE.md). Both container revisions support ID 17 with v0.13 readers. Older v0.12 readers require v12-absolute or an earlier profile.
