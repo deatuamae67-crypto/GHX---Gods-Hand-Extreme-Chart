@@ -28,3 +28,7 @@ Every candidate is reconstructed and independently checked against the
 ordered explicit-note digest. First/middle/last block queries are compared
 with the ordinary reader; decoded chunk bytes include directory opening.
 No direct native reader or production format adoption yet.
+
+## Measured v0.47 result
+
+CI 48389704142 passed Windows and Linux with identical size results. At 100,000 notes, the best focused GHX sizes with 8 MiB block targets were 634/769/770/220,525 bytes for identical/stacks/periodic/irregular. GXR0 best sizes 557/849/853/220,626; GXS0 605/897/901/220,674. Only the identical case established an outer-envelope gain relative to focused GHX. These are not comparisons against full Absolute at this scale. Neither envelope is promoted.
