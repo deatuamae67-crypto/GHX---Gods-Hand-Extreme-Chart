@@ -12,6 +12,8 @@ import tempfile
 import zlib
 from contextlib import contextmanager
 
+import ghx_columns
+
 HEADER = struct.Struct("<4sI")
 BLOCK = struct.Struct("<4sB3sIII32s")
 FOOTER = struct.Struct("<4sQQ32s")
@@ -198,16 +200,49 @@ def sections_of(chart):
     return sections
 
 
+PROFILES = ("fast", "balanced", "legacy-max", "max", "absolute")
+
+
 def compress(raw, profile):
-    options = [(0, raw), (1, zlib.compress(raw, 1 if profile == "fast" else 9))]
-    if profile in ("balanced", "max"):
-        options.append((2, bz2.compress(raw, compresslevel=9)))
-    if profile == "max":
-        options.append((3, lzma.compress(raw, format=lzma.FORMAT_XZ, preset=6)))
-    return min(options, key=lambda x: (len(x[1]), x[0]))
+    """Select the smallest complete payload, including filter framing."""
+    best = (0, raw)
+
+    def offer(codec, data):
+        nonlocal best
+        if (len(data), codec) < (len(best[1]), best[0]):
+            best = (codec, data)
+
+    def try_codecs(data, shift=0, prefix=b""):
+        offer(1+shift, prefix + zlib.compress(data, 1 if profile == "fast" else 9))
+        if profile != "fast":
+            offer(2+shift, prefix + bz2.compress(data, compresslevel=9))
+        if profile in ("legacy-max", "max", "absolute"):
+            offer(3+shift, prefix + lzma.compress(data, format=lzma.FORMAT_XZ, preset=6))
+        if profile == "absolute":
+            for strategy in (zlib.Z_FILTERED, zlib.Z_RLE, zlib.Z_HUFFMAN_ONLY):
+                obj = zlib.compressobj(9, zlib.DEFLATED, 15, 9, strategy)
+                offer(1+shift, prefix + obj.compress(data) + obj.flush())
+            for level in (1, 5):
+                offer(2+shift, prefix + bz2.compress(data, compresslevel=level))
+            for preset in (3, 6 | lzma.PRESET_EXTREME):
+                offer(3+shift, prefix + lzma.compress(data, format=lzma.FORMAT_XZ, preset=preset))
+
+    try_codecs(raw)
+    if profile in ("balanced", "max", "absolute"):
+        filtered = ghx_columns.transform(raw)
+        if len(filtered) <= MAX_BLOCK:
+            try_codecs(filtered, shift=3, prefix=struct.pack("<I", len(filtered)))
+    return best
 
 
 def decompress(codec, packed, size):
+    if codec in (4, 5, 6):
+        if len(packed) <= 4:
+            fail("truncated filtered payload")
+        filtered_size = struct.unpack_from("<I", packed)[0]
+        if not ghx_columns.HEAD.size <= filtered_size <= MAX_BLOCK:
+            fail("invalid filtered size")
+        return ghx_columns.restore(decompress(codec - 3, packed[4:], filtered_size), size)
     if codec == 0:
         raw = packed
     elif codec == 1:
@@ -251,7 +286,7 @@ def distinct(source, destination):
 
 
 def pack(source, destination, profile="balanced", block_size=1 << 20):
-    if profile not in ("fast", "balanced", "max") or not 1 <= block_size <= MAX_BLOCK:
+    if profile not in PROFILES or not 1 <= block_size <= MAX_BLOCK:
         fail("invalid compression settings")
     distinct(source, destination)
     offsets, raw = [], bytearray()
@@ -470,7 +505,8 @@ def main():
     p = sub.add_parser("pack")
     p.add_argument("source")
     p.add_argument("destination")
-    p.add_argument("--profile", choices=["fast", "balanced", "max"], default="balanced")
+    p.add_argument("--profile", choices=PROFILES, default="balanced")
+    p.add_argument("--block-size", type=int, default=1 << 20, help="target uncompressed bytes per block")
     for command in ("unpack", "verify"):
         p = sub.add_parser(command)
         p.add_argument("source")
@@ -484,7 +520,7 @@ def main():
     args = parser.parse_args()
     try:
         if args.command == "pack":
-            n = pack(args.source, args.destination, args.profile)
+            n = pack(args.source, args.destination, args.profile, args.block_size)
         elif args.command == "unpack":
             n = unpack(args.source, args.destination, args.max_notes)
         elif args.command == "verify":
