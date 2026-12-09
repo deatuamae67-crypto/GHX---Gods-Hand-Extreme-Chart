@@ -19,6 +19,8 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: python -m unittest discover -s tests -v
+      - run: python -m pip install -r requirements-codecs.txt
+      - run: python -m unittest discover -s tests -v
       - run: python ghx.py --help
       - name: Synthetic compression benchmark
         if: matrix.os == 'ubuntu-latest' && matrix.python == '3.12'
