@@ -126,7 +126,9 @@ Reader::Reader(const std::filesystem::path& path):file_(path,std::ios::binary) {
     auto end=file_.tellg(); check(end>=std::streampos(60),"truncated GHX");
     U size=static_cast<U>(static_cast<std::streamoff>(end));
     seek(file_,0); auto header=read(file_,8);
-    check(V(header).substr(0,4)=="GHX1" && le(header,4,4)==1,"unsupported GHX header");
+    auto revision=le(header,4,4);
+    check(V(header).substr(0,4)=="GHX1" && (revision==1 || revision==2),"unsupported GHX header");
+    revision_=static_cast<unsigned>(revision);
     seek(file_,size-52); auto footer=read(file_,52);
     check(V(footer).substr(0,4)=="GHXE","invalid GHX footer");
     manifest_offset_=le(footer,4,8); U length=le(footer,12,8);
@@ -135,7 +137,7 @@ Reader::Reader(const std::filesystem::path& path):file_(path,std::ios::binary) {
     seek(file_,manifest_offset_); manifest_=read(file_,static_cast<std::size_t>(length));
     hash(manifest_,V(footer).substr(20,32));
     auto root=parse(manifest_);
-    check(root.type==Node::Object && root.object.size()==3,"invalid manifest schema");
+    check(root.type==Node::Object && root.object.size()==(revision_==2?4u:3u),"invalid manifest schema");
     total_=unsigned_number(root.at("notes"));
     const auto& blocks=root.at("blocks");
     check(blocks.type==Node::Array,"invalid block directory");
@@ -146,6 +148,21 @@ Reader::Reader(const std::filesystem::path& path):file_(path,std::ios::binary) {
         offsets_.push_back(offset); previous=offset;
     }
     check((offsets_.empty()?manifest_offset_:offsets_.front())==8,"invalid first block offset");
+    if(revision_==2) {
+        const auto& index=root.at("temporal");
+        check(index.type==Node::Array && index.array.size()==offsets_.size(),"invalid temporal index length");
+        temporal_.reserve(index.array.size());
+        for(const auto& item:index.array) {
+            check(item.type==Node::Array && item.array.size()==3,"invalid temporal entry");
+            std::array<std::string,3> row;
+            for(unsigned i=0;i<3;++i) {
+                check(item.array[i].type==Node::String && !item.array[i].text.empty() &&
+                      item.array[i].text.size()<=max_note,"invalid temporal number");
+                row[i]=item.array[i].text;
+            }
+            temporal_.push_back(std::move(row));
+        }
+    }
     const auto& sections=root.at("chart").at("song").at("notes");
     check(sections.type==Node::Array,"invalid chart sections");
     for(const auto& section:sections.array) {
