@@ -395,6 +395,16 @@ def inverse_binary(data, expected):
             b=stream[offset:offset+n];offset+=n;return b
         scale,style,order,method=read(4)
         require(scale<=12 and style<=2 and order<=3 and method<=2,"invalid numeric format")
+        factor=0
+        for i in range(10):
+            b=read(1)[0]
+            require(i<9 or b<=1,"oversized factor")
+            factor+=(b%128)*128**i
+            if b<128:
+                require(not i or b!=0,"noncanonical factor")
+                break
+        else:raise ValueError("unterminated factor")
+        require(1<=factor<=10**18,"invalid common factor")
         scales=None
         if style==1:scales=[read(1)[0]]*rows
         elif style==2:
@@ -440,6 +450,8 @@ def inverse_binary(data, expected):
                     v=(0,last,last+gap)[order]+(r//2 if r%2==0 else -r//2)
                 require(abs(v)<=10**18,"binary coefficient out of bounds")
                 gap=v-last;last=v
+                v*=factor
+                require(abs(v)<=10**18,"scaled coefficient exceeds limit")
                 s=scale if scales is None else scales[base+j]
                 require(s<=scale,"invalid scale")
                 if scales is None:
