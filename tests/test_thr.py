@@ -55,6 +55,19 @@ class ThrTests(unittest.TestCase):
                 self.assertEqual(list(reader.records()),records)
                 self.assertEqual(reader.chart,chart)
 
+    @unittest.skipIf(ghx.zstd is None,"optional Zstandard not installed")
+    def test_zstd_zip64(self):
+        src,a,b,c=[self.root/x for x in ("zstd-input.thr","a.ghx","zstd-output.thr","b.ghx")]
+        fixture(src)
+        thr.import_thr(src,a,profile="fast")
+        self.assertEqual(thr.export_thr(a,b,per_file=2,method=93),3)
+        with zipfile.ZipFile(b) as z:
+            self.assertTrue(all(i.compress_type==93 for i in z.infolist()))
+        self.assertEqual(thr.import_thr(b,c,profile="fast",indexed=True),3)
+        with ghx.Reader(a) as old, ghx.Reader(c) as new:
+            self.assertEqual(list(old.records()),list(new.records()))
+            self.assertEqual(old.chart,new.chart)
+
     def test_filter_boundary(self):
         # Independently verify the first delta and the reset at row 65536.
         raw=b"".join(struct.pack("<QII",i*3,0x11223344,i) for i in range(65537))
