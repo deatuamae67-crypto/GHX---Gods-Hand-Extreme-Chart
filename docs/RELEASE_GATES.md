@@ -225,3 +225,12 @@ The cost experiment adds explicit per-block and per-column bank selection,
 charges selector bytes and complete container metadata, and supports
 section-paged revision 6 baselines. Both inverse paths check exact records.
 No experimental codec or revision is published. See [REGIONAL_ADAPTIVE.md](REGIONAL_ADAPTIVE.md).
+
+## v0.37 — higher-order predictor research
+
+Finite-difference orders 3/4, per-scale and lane-conditioned states, and
+128-row adaptive order selection are measured in complete hypothetical
+archives. No new production codec is introduced. See [PREDICTOR_RESEARCH.md](PREDICTOR_RESEARCH.md).
+Regional v0.36 CI passed on Windows/Linux: one synthetic section-paged
+regime-shift fixture saved 224 bytes relative to the single-bank candidate;
+other fixtures did not establish gains. Production integration remains gated.

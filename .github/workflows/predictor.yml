@@ -1,0 +1,27 @@
+name: GHX higher-order predictor research
+on:
+  push:
+    paths:
+      - 'predictor_research.py'
+      - 'predictor_benchmark.py'
+      - 'tests/test_predictor_research.py'
+      - '.github/workflows/predictor.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  focused:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements-codecs.txt
+      - run: python -m unittest discover -s tests -p test_predictor_research.py -v
+      - run: python predictor_benchmark.py --notes 3000 --profile balanced
+      - run: python predictor_benchmark.py --notes 500 --profile absolute --block-target 4096 --maximum
