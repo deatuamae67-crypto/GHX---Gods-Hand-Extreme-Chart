@@ -212,6 +212,44 @@ std::array<unsigned char,32> source_digest(const std::filesystem::path& path) {
     return result;
 }
 }
+GroupResult reframe_groups(const std::filesystem::path& source,const std::filesystem::path& destination,
+                          std::vector<std::size_t> widths,U limit,bool force){
+    check(!widths.empty() && !std::filesystem::exists(destination),"invalid widths or destination exists");
+    for(auto w:widths)check(w==0 || w==16 || w==64 || w==256,"invalid group width");
+    std::sort(widths.begin(),widths.end());widths.erase(std::unique(widths.begin(),widths.end()),widths.end());
+    const auto fingerprint=source_digest(source);Temp temp(destination);
+    auto winner=temp.dir/"best.ghx",candidate=temp.dir/"candidate.ghx";
+    GroupResult result{};result.source_bytes=std::filesystem::file_size(source);result.bytes=result.source_bytes;result.width=-1;
+    {
+        Reader old(source);check(old.base_revision()>=4 && old.base_revision()<=7,"requires compact paged archive");
+        RecordDigest expected;result.notes=old.visit_all([&](const NoteRecord& n){expected.add(n.section,n.json);},limit);
+        auto digest=expected.finish();
+        for(auto width:widths){
+            {std::ofstream out(candidate,std::ios::binary);check(bool(out),"cannot create grouped candidate");
+            write_grouped_archive(old,source,out,width);out.close();check(bool(out),"cannot close candidate");}
+            {
+                Reader next(candidate);RecordDigest actual;
+                check(next.base_revision()==old.base_revision() && next.revision()==(width?8:old.base_revision()) &&
+                      next.directory_group_width()==width && next.chart_json()==old.chart_json() &&
+                      next.model_bank()==old.model_bank() && next.sections()==old.sections() &&
+                      next.section_pages()==old.section_pages() && next.directory_pages()==old.directory_pages(),"grouped metadata mismatch");
+                check(next.visit_all([&](const NoteRecord& n){actual.add(n.section,n.json);},limit)==result.notes &&
+                      actual.finish()==digest,"grouped record digest mismatch");
+                for(std::size_t i=0;i<old.directory_pages();++i)check(old.directory_entry(i)==next.directory_entry(i),"directory entry changed");
+                for(U i=0;i<old.section_pages();++i){auto a=old.stored_section_page(i),b=next.stored_section_page(i);check(a.bytes==b.bytes && a.raw_size==b.raw_size,"section bytes changed");}
+            }
+            auto size=std::filesystem::file_size(candidate);result.candidates.emplace_back(width,size);
+            if((force && result.width<0) || size<result.bytes){
+                if(result.width>=0)std::filesystem::remove(winner);
+                std::filesystem::rename(candidate,winner);result.bytes=size;result.width=static_cast<int>(width);
+            }else std::filesystem::remove(candidate);
+        }
+    }
+    check(source_digest(source)==fingerprint,"source changed");
+    if(result.width<0){check(std::filesystem::copy_file(source,winner),"cannot copy source");check(source_digest(winner)==fingerprint,"source copy changed");}
+    std::filesystem::create_hard_link(winner,destination);return result;
+}
+
 EditResult edit_archive(const std::filesystem::path& source,const std::filesystem::path& destination,
                         const std::filesystem::path& plan_path,WriterOptions options){
     check(!std::filesystem::exists(destination),"destination already exists");

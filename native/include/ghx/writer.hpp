@@ -60,6 +60,9 @@ TrainingResult pack_trained_json(const std::filesystem::path&,const std::filesys
 std::uint64_t write_trained_archive(Reader&,std::ostream&,std::uint64_t max_notes);
 TrainingResult train_archive(const std::filesystem::path&,const std::filesystem::path&,
                              std::uint64_t max_notes=default_note_budget,bool force=false);
+struct GroupResult {std::uint64_t notes;std::uintmax_t source_bytes,bytes;int width;std::vector<std::pair<std::size_t,std::uintmax_t>> candidates;};
+void write_grouped_archive(Reader&,const std::filesystem::path&,std::ostream&,std::size_t width);
+GroupResult reframe_groups(const std::filesystem::path&,const std::filesystem::path&,std::vector<std::size_t> widths={16,64,256},std::uint64_t max_notes=default_note_budget,bool force=false);
 struct OptimizationResult {
     std::uint64_t notes;
     std::size_t block_size;

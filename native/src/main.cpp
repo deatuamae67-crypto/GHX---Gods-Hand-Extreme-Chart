@@ -36,6 +36,7 @@ void record(const ghx::NoteRecord& note) {
 }
 void usage() {
     std::cerr << "Usage: ghx-native pack chart.json chart.ghx [--profile fast|balanced|max|v11-absolute|v12-absolute|v13-absolute|v14-absolute|v20-absolute|v21-absolute|v22-absolute|v23-absolute|v25-absolute|v26-absolute|v38-absolute|absolute] [--indexed] [--compressed-manifest] [--page-rows N | --optimize-layouts] [--compact-blocks | --optimize-headers] [--section-rows N | --section-targets N N ...] [--train-models | --force-trained] [--adaptive-blocks | --optimize-segments] [--workers N] [--block-size N | --optimize-blocks N N ...] [--max-notes N]\n"
+              << "       ghx-native reframe-groups source.ghx target.ghx [--widths N N ...] [--force] [--max-notes N]\n"
               << "       ghx-native edit source.ghx target.ghx plan.json [--profile fast|balanced|max|absolute] [--block-size N] [--max-notes N] [--compressed-manifest]\n"
               << "       ghx-native embed-hierarchy|extract-hierarchy chart.ghx output.ghx [--max-notes N]\n"
               << "       ghx-native verify-embedded chart.ghx [--max-notes N]\n"
@@ -54,6 +55,27 @@ int main(int argc,char** argv) {
     try {
         if(argc<3) { usage(); return 2; }
         std::string_view command=argv[1];
+        if(command=="reframe-groups"){
+            if(argc<4)throw std::runtime_error("missing output file");
+            std::vector<std::size_t> widths{16,64,256};bool force=false;std::uint64_t limit=ghx::default_note_budget;
+            for(int i=4;i<argc;){
+                std::string_view flag=argv[i++];
+                if(flag=="--force")force=true;
+                else if(flag=="--max-notes" && i<argc)limit=number(argv[i++]);
+                else if(flag=="--widths"){
+                    widths.clear();while(i<argc && std::string_view(argv[i]).substr(0,2)!="--"){
+                        auto n=number(argv[i++]);if(n!=0 && n!=16 && n!=64 && n!=256)throw std::runtime_error("invalid group width");
+                        widths.push_back(static_cast<std::size_t>(n));
+                    }
+                }else throw std::runtime_error("invalid group option");
+            }
+            auto r=ghx::reframe_groups(argv[2],argv[3],widths,limit,force);
+            std::cout << "{\"actual_notes\":" << r.notes << ",\"source_bytes\":" << r.source_bytes << ",\"bytes\":" << r.bytes
+                      << ",\"group_width\":" << r.width << ",\"candidates\":[";
+            bool first=true;for(auto item:r.candidates){if(!first)std::cout << ',';first=false;
+                std::cout << "{\"group_width\":" << item.first << ",\"bytes\":" << item.second << '}';}
+            std::cout << "],\"valid\":true}\n";return 0;
+        }
         if(command=="edit"){
             if(argc<5)throw std::runtime_error("missing edit output or plan");
             ghx::WriterOptions options;options.profile=ghx::CompressionProfile::absolute;
