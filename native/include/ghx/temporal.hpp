@@ -15,6 +15,16 @@ struct StreamingOptions {
     unsigned workers = 2; // bounded to 1..4
 };
 enum class QueryMode { starts, overlaps };
+struct HierarchyStats { std::uint64_t nodes=0,pages=0,blocks=0,notes=0; };
+// Optional authenticated-by-hash auxiliary index; GHX wire revisions unchanged.
+void build_hierarchy(const std::filesystem::path& archive,const std::filesystem::path& index,
+                     std::uint64_t budget=default_note_budget);
+void verify_hierarchy(const std::filesystem::path& archive,const std::filesystem::path& index,
+                      std::uint64_t budget=default_note_budget);
+// Fast path requires a previously verified immutable archive/index pair.
+HierarchyStats query_hierarchy(const std::filesystem::path& archive,const std::filesystem::path& index,
+                               std::string_view begin,std::string_view end,const NoteVisitor& visitor,
+                               std::uint64_t budget=default_note_budget,QueryMode mode=QueryMode::starts);
 struct StreamingStats {
     std::uint64_t hits=0, misses=0, decoded_blocks=0, evictions=0;
     std::size_t cached_bytes=0, cached_blocks=0;

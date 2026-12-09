@@ -22,7 +22,8 @@ using NoteVisitor = std::function<void(const NoteRecord&)>;
 inline constexpr std::uint64_t default_note_budget = 10000000;
 class Reader {
 public:
-    explicit Reader(const std::filesystem::path& path);
+    // trust_directory skips global directory hashing; only for immutable, previously verified archives.
+    explicit Reader(const std::filesystem::path& path,bool trust_directory=false);
     Reader(const Reader&) = delete;
     Reader& operator=(const Reader&) = delete;
     unsigned revision() const noexcept { return revision_; }
@@ -71,7 +72,7 @@ private:
     std::vector<PageRow> page_cache_;
     std::size_t paged_blocks_=0,page_rows_=0,page_count_=0,cached_page_=static_cast<std::size_t>(-1);
     std::uint64_t directory_=0;
-    bool paged_indexed_=false;
+    bool paged_indexed_=false,trusted_directory_=false;
     ModelBank models_{};
     std::uint64_t section_count_=0,section_pages_=0,section_start_=0,section_directory_=0;
     std::size_t section_rows_=0;

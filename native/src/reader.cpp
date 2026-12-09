@@ -207,7 +207,7 @@ void note_shape(V data) {
 }
 }
 void validate_note_json(V data) { note_shape(data); }
-Reader::Reader(const std::filesystem::path& path):file_(path,std::ios::binary) {
+Reader::Reader(const std::filesystem::path& path,bool trust_directory):file_(path,std::ios::binary),trusted_directory_(trust_directory) {
     check(bool(file_),"cannot open GHX");
     file_.seekg(0,std::ios::end);
     auto end=file_.tellg(); check(end>=std::streampos(60),"truncated GHX");
@@ -298,7 +298,10 @@ Reader::Reader(const std::filesystem::path& path):file_(path,std::ios::binary) {
         check(digest.type==Node::String && digest.text.size()==64,"invalid directory hash");
         std::unique_ptr<EVP_MD_CTX,decltype(&EVP_MD_CTX_free)> ctx(EVP_MD_CTX_new(),EVP_MD_CTX_free);
         check(ctx && EVP_DigestInit_ex(ctx.get(),EVP_sha256(),nullptr)==1,"directory hash init failed");
-        seek(file_,directory_);U next=manifest_offset_,previous=7;
+        U next=manifest_offset_,previous=7;std::array<unsigned char,32> bytes{};unsigned len=0;
+        std::string hex;constexpr char alphabet[]="0123456789abcdef";
+        if(!trusted_directory_){
+        seek(file_,directory_);
         for(std::size_t i=0;i<page_count_;++i) {
             auto entry=read(file_,56);
             check(EVP_DigestUpdate(ctx.get(),entry.data(),entry.size())==1,"directory hash failed");
@@ -308,11 +311,10 @@ Reader::Reader(const std::filesystem::path& path):file_(path,std::ios::binary) {
                   (i || first==8),"invalid page directory entry");
             next+=stored;previous=first;
         }
-        std::array<unsigned char,32> bytes{};unsigned len=0;
         check(EVP_DigestFinal_ex(ctx.get(),bytes.data(),&len)==1 && len==32,"directory hash failed");
-        std::string hex;constexpr char alphabet[]="0123456789abcdef";
         for(auto b:bytes){hex+=alphabet[b>>4];hex+=alphabet[b&15];}
         check(next==directory_ && hex==digest.text,"directory hash or extent mismatch");
+        }
         if(revision_>=6){
             section_count_=unsigned_number(root.at("section_count"));
             auto section_rows=unsigned_number(root.at("section_rows"));
@@ -326,6 +328,7 @@ Reader::Reader(const std::filesystem::path& path):file_(path,std::ios::binary) {
                   (root_pos-section_directory_)/48==section_pages_,"invalid section directory extent");
             const auto& expected=root.at("section_directory_sha256");
             check(expected.type==Node::String && expected.text.size()==64,"invalid section directory hash");
+            if(!trusted_directory_){
             check(EVP_DigestInit_ex(ctx.get(),EVP_sha256(),nullptr)==1,"section directory hash init failed");
             seek(file_,section_directory_);next=section_start_;
             for(U i=0;i<section_pages_;++i){
@@ -339,6 +342,7 @@ Reader::Reader(const std::filesystem::path& path):file_(path,std::ios::binary) {
             check(EVP_DigestFinal_ex(ctx.get(),bytes.data(),&len)==1 && len==32,"section directory hash failed");
             hex.clear();for(auto b:bytes){hex+=alphabet[b>>4];hex+=alphabet[b&15];}
             check(next==section_directory_ && hex==expected.text,"section directory hash or extent mismatch");
+            }
         }
     } else {
     const auto& blocks=root.at("blocks");
@@ -442,7 +446,9 @@ void Reader::load_page(std::size_t page) {
     U ceiling=manifest_offset_;
     if(page+1<page_count_) {
         auto next=read(file_,56);ceiling=le(next,8,8);
+        check(ceiling>first && ceiling<manifest_offset_,"invalid next page offset");
     }
+    check(page || first==8,"invalid first page block offset");
     seek(file_,pos);auto payload=read(file_,static_cast<std::size_t>(stored));
     hash(payload,V(entry).substr(24,32));
     auto data=stored==raw?std::move(payload):decode_block(1,payload,static_cast<std::size_t>(raw));
@@ -554,6 +560,7 @@ U Reader::visit_block(std::size_t index,const NoteVisitor& visitor,U budget) {
     return found;
 }
 U Reader::visit_all(const NoteVisitor& visitor,U budget) {
+    check(!trusted_directory_,"full validation requires authenticated directories");
     check(total_<=budget,"declared note count exceeds budget");
     validate_sections();
     U count=0,previous=0; bool first=true;

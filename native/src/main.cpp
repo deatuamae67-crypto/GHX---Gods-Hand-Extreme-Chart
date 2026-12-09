@@ -36,6 +36,8 @@ void record(const ghx::NoteRecord& note) {
 }
 void usage() {
     std::cerr << "Usage: ghx-native pack chart.json chart.ghx [--profile fast|balanced|max|v11-absolute|v12-absolute|v13-absolute|v14-absolute|v20-absolute|v21-absolute|v22-absolute|v23-absolute|v25-absolute|v26-absolute|absolute] [--indexed] [--compressed-manifest] [--page-rows N | --optimize-layouts] [--compact-blocks | --optimize-headers] [--section-rows N | --section-targets N N ...] [--train-models | --force-trained] [--adaptive-blocks | --optimize-segments] [--workers N] [--block-size N | --optimize-blocks N N ...] [--max-notes N]\n"
+              << "       ghx-native build-hierarchy|verify-hierarchy chart.ghx chart.ghxi [--max-notes N]\n"
+              << "       ghx-native hierarchy-range|hierarchy-overlap chart.ghx chart.ghxi BEGIN END --trusted-index [--stats] [--max-notes N]\n"
               << "       ghx-native train source.ghx target.ghx [--force] [--max-notes N]\n"
               << "       ghx-native validate|records|inspect chart.ghx [--max-notes N]\n"
               << "       ghx-native block chart.ghx INDEX [--max-notes N]\n"
@@ -48,6 +50,37 @@ int main(int argc,char** argv) {
     try {
         if(argc<3) { usage(); return 2; }
         std::string_view command=argv[1];
+        if(command=="build-hierarchy" || command=="verify-hierarchy"){
+            if(argc<4)throw std::runtime_error("missing hierarchy file");
+            std::uint64_t limit=ghx::default_note_budget;
+            for(int i=4;i<argc;){
+                std::string_view flag=argv[i++];
+                if(flag=="--max-notes" && i<argc)limit=number(argv[i++]);
+                else throw std::runtime_error("invalid hierarchy option");
+            }
+            if(command=="build-hierarchy")ghx::build_hierarchy(argv[2],argv[3],limit);
+            else ghx::verify_hierarchy(argv[2],argv[3],limit);
+            std::cout << "{\"valid\":true}\n";return 0;
+        }
+        if(command=="hierarchy-range" || command=="hierarchy-overlap"){
+            if(argc<6)throw std::runtime_error("missing hierarchy query arguments");
+            bool trusted=false,stats=false;std::uint64_t limit=ghx::default_note_budget;
+            for(int i=6;i<argc;){
+                std::string_view flag=argv[i++];
+                if(flag=="--trusted-index")trusted=true;
+                else if(flag=="--stats")stats=true;
+                else if(flag=="--max-notes" && i<argc)limit=number(argv[i++]);
+                else throw std::runtime_error("invalid hierarchy query option");
+            }
+            if(!trusted)throw std::runtime_error("hierarchy query requires previously verified immutable archive and index; pass --trusted-index");
+            binary_stdout();
+            auto r=ghx::query_hierarchy(argv[2],argv[3],argv[4],argv[5],record,limit,
+                    command=="hierarchy-overlap"?ghx::QueryMode::overlaps:ghx::QueryMode::starts);
+            std::cout.flush();if(!std::cout)throw std::runtime_error("output failed");
+            if(stats)std::cerr << "{\"nodes\":" << r.nodes << ",\"pages\":" << r.pages
+                               << ",\"blocks\":" << r.blocks << ",\"notes\":" << r.notes << "}\n";
+            return 0;
+        }
         if(command=="train"){
             if(argc<4)throw std::runtime_error("missing output file");
             std::uint64_t limit=ghx::default_note_budget;bool force=false;
