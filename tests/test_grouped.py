@@ -74,6 +74,36 @@ class GroupedTests(unittest.TestCase):
                 missing=root/"refused.ghx"
                 with self.assertRaises(ValueError):grouped.reframe(source,missing,max_notes=n-1)
                 self.assertFalse(missing.exists())
+    def test_direct_training_and_hierarchy(self):
+        import ghx_hierarchy as hierarchy
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);n=600;src=root/"source.json";fixture(src,n)
+            for base in (4,6):
+                original=root/f"original-{base}.ghx";grouped_path=root/f"grouped-{base}.ghx"
+                trained=root/f"trained-{base}.ghx"
+                paged.pack(src,original,"fast",128,1,True,n,False,True,1 if base==6 else None)
+                grouped.reframe(original,grouped_path,(16,),n,True)
+                report=train_models.train(grouped_path,trained,n,True)
+                self.assertEqual(report["revision"],8)
+                self.assertEqual(validate_paged.validate(trained,n),validate_paged.validate(original,n))
+                with paged.PagedReader(trained) as r:
+                    self.assertEqual((r.revision,r.base_revision,r.grouped.width),(8,base+1,16))
+                    self.assertIsNotNone(r.models)
+                refused=root/"refused.ghx"
+                with self.assertRaises(ValueError):train_models.train(trained,refused,n,True)
+                self.assertFalse(refused.exists())
+                index=root/f"index-{base}.ghxi";embedded=root/f"embedded-{base}.ghx"
+                hierarchy.build(trained,index,n);hierarchy.embed(trained,embedded,n)
+                self.assertEqual(hierarchy.verify(trained,index,n),validate_paged.validate(trained,n))
+                self.assertEqual(hierarchy.verify(embedded,max_notes=n),validate_paged.validate(trained,n))
+                for overlap in (False,True):
+                    a=bytearray();b=bytearray()
+                    hierarchy.query(trained,index,"0","100",a.extend,trusted=True,overlap=overlap,max_notes=n)
+                    hierarchy.query(embedded,None,"0","100",b.extend,trusted=True,overlap=overlap,max_notes=n)
+                    self.assertEqual(a,b);self.assertTrue(a)
+                restored=root/f"restored-{base}.ghx"
+                hierarchy.extract(embedded,restored,n)
+                self.assertEqual(trained.read_bytes(),restored.read_bytes())
     def test_empty_and_optimize(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);source=root/"empty.json";fixture(source,0)

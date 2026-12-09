@@ -256,3 +256,7 @@ Actual CI and real corpus evaluation remain release requirements.
 ## v0.40 — revision 8 grouped directories
 
 Python/C++ conversion, independent validation, selective access, base-layout restoration and opt-in global candidate comparison are implemented. All existing SHA-256 boundaries retained. See [GROUPED_DIRECTORY.md](GROUPED_DIRECTORY.md). Conformance tests and actual corpus/scale evidence remain release requirements; native direct editing/training of grouped archives requires conversion to base layout.
+
+## v0.41 — revision 8 workflow integration
+
+Direct grouped output for native selective editing and Python/native archive training, cross-language hierarchy conformance, and a dedicated one-million-explicit-note scale job are implemented. The grouped writer spools directory payloads to disk; group entries and decompressed pages remain bounded. Results and resource measurements must be taken from actual completed CI jobs. This does not certify multi-billion/trillion-note archives or external record eligibility.

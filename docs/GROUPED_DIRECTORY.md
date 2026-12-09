@@ -52,8 +52,13 @@ stream; explicitly trusted directory opening skips the global scan
 under the existing immutable previously validated archive contract.
 Full SHA-256 integrity is not a digital signature.
 
-The existing native selective editor and archive-trained compressor
-require conversion to base revision before editing or retraining.
+Since v0.41 native editing and Python/native archive training write grouped directories directly, preserving group width. Training accepts only untrained base revisions 4/6, producing base 5/7 within revision 8; existing trained banks are retained during edits, not retrained.
 The grouped conversion does not automatically regenerate optional GHXI
 or GHXH hierarchy data; regenerate after conversion. No in-place edits.
 Real-corpus and extreme-scale validation remain required.
+
+## v0.41 — direct editing, training and scale
+
+`ghx-native edit grouped.ghx edited.ghx plan.json` preserves the base revision, group width, model bank, stored section pages and untouched physical blocks. The full source/result record digest remains checked. `ghx-native train grouped.ghx trained.ghx --force` and `python train_models.py grouped.ghx trained.ghx --force` train untrained base 4/6 directly to grouped base 5/7. Without force the complete original file is retained on ties or losses. No base-layout intermediate archive is needed. Tests cover sidecar and embedded hierarchy interoperability with both languages on grouped archives; index regeneration remains mandatory after an edit or training.
+
+`python extreme_scale.py --notes 1000000 --block-size 65536 --page-rows 4 --section-rows 128 --group-width 64 --train --native build/native/ghx-native` generates each explicit synthetic note, verifies independent record SHA-256, compares selective query bytes against a full scan, checks native validation and reports actual sizes, timings and harness peak RSS (where supported). It measures a specific synthetic configuration, not a proof of arbitrary-scale memory safety or real-chart compression.
