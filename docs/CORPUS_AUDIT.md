@@ -19,7 +19,14 @@ treated as a like-for-like comparison.
 
 For each tested profile and block target the audit packs a flat
 archive, converts to paged revision 3, reframes to revision 4,
-and runs the revision 5 training selector. Each candidate is
+and writes a forced revision 5 candidate. The CLI also tests direct
+revision 6 section-paged archives and forced revision 7 trained archives
+for `--section-targets` (default 128; supply the option with no values to
+disable). All full candidate sizes are measured, including losing trained
+candidates. For THR, the selected part is reconstructed to temporary JSON
+and verified against the source before section-paged packing. This path
+still uses a flat archive and materializes chart metadata; it is not the
+large-metadata streaming benchmark. Each candidate is
 independently validated and its ordered raw-record digest matched
 against the source record stream. Chart metadata is compared without
 rounding. Optional native validation additionally streams the native

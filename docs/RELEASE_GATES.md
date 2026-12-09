@@ -153,3 +153,13 @@ trained model bank. Python train_models.py accepts revision 6 sources
 and selects by complete file size. Native reading and Python global
 section/training search are supported. Native training remains pending.
 See [COMBINED.md](COMBINED.md). No new codec or change to earlier revisions.
+
+
+## v0.30.1 — full revision corpus comparison
+
+The corpus audit now measures revisions 6 and 7 alongside the previous
+layouts, including forced trained candidates even when they lose.
+The reference source digest, exact chart skeleton and optional native
+raw-record verification remain required for every candidate. This is
+additional audit tooling, not a new wire revision or proof of real-chart
+superiority; actual real-chart results remain outstanding.

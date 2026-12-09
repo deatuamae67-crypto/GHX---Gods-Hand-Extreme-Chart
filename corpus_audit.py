@@ -129,7 +129,10 @@ def compare_thr(flat,dest,method,limit):
 
 
 def audit(source,profiles=("fast",),block_targets=(1<<20,),limit=ghx.DEFAULT_LIMIT,
-          part=0,native=None,compare_thrs=True,workdir=None):
+          part=0,native=None,compare_thrs=True,workdir=None,section_targets=()):
+    section_targets=tuple(section_targets)
+    require(all(type(x) is int and 1<=x<=4096 for x in section_targets),"invalid section targets")
+    require(len(set(section_targets))==len(section_targets),"duplicate section targets")
     source=Path(source).resolve();original=train_models.fingerprint(source)
     signature=source_signature(source,part,limit);count,digest,chart=signature
     rows=[]
@@ -148,10 +151,40 @@ def audit(source,profiles=("fast",),block_targets=(1<<20,),limit=ghx.DEFAULT_LIM
                 rows.append(dict(result,profile=profile,block_target=target,operation="pack",seconds=seconds))
                 for operation,fn,src,dst in (
                     ("page",paged.convert,flat,p3),("compact",paged.reframe,p3,p4),
-                    ("train",train_models.train,p4,selected)):
+                    ("train",lambda s,d,**kw:train_models.train(s,d,force=True,**kw),p4,selected)):
                     start=perf_counter();fn(src,dst,max_notes=limit);seconds=perf_counter()-start
                     rows.append(dict(audit_archive(dst,signature,limit,native),profile=profile,
                                      block_target=target,operation=operation,seconds=seconds))
+                if section_targets:
+                    # Reconstruct only the selected THR part, with explicit notes.
+                    # JSON inputs are read directly; inputs are never modified.
+                    section_source=source
+                    if source.suffix.lower()==".thr":
+                        section_source=root/"selected-part.json"
+                        ghx.unpack(flat,section_source,limit)
+                        require(source_signature(section_source,0,limit)==signature,
+                                "selected THR part reconstruction mismatch")
+                    for width in section_targets:
+                        p6=root/"section-paged.ghx";p7=root/"combined.ghx"
+                        start=perf_counter()
+                        n=paged.pack(section_source,p6,profile,target,256,True,limit,
+                                     False,True,width)
+                        require(n==count,"section pack count mismatch")
+                        elapsed=perf_counter()-start
+                        result=audit_archive(p6,signature,limit,native)
+                        require(result["revision"]==6,"expected revision 6")
+                        rows.append(dict(result,profile=profile,block_target=target,
+                                         section_rows=width,operation="section-pack",seconds=elapsed))
+                        start=perf_counter()
+                        training=train_models.train(p6,p7,limit,force=True)
+                        elapsed=perf_counter()-start
+                        result=audit_archive(p7,signature,limit,native)
+                        require(result["revision"]==7 and result["bytes"]==training["candidate_bytes"],
+                                "expected full revision 7 candidate")
+                        rows.append(dict(result,profile=profile,block_target=target,
+                                         section_rows=width,operation="combined-train",seconds=elapsed))
+                        p6.unlink();p7.unlink()
+                    if section_source!=source:section_source.unlink()
                 if compare_thrs and not any(x["format"]=="THR" for x in rows):
                     for method in (0,8,14,93):
                         if method==93 and ghx.zstd is None:
@@ -178,16 +211,20 @@ def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument("sources",nargs="+",type=Path)
     p.add_argument("--profiles",nargs="+",choices=ghx.PROFILES,default=["fast"])
     p.add_argument("--block-targets",nargs="+",type=int,default=[1<<20])
+    p.add_argument("--section-targets",nargs="*",type=int,default=[128],
+                   help="section page widths for revisions 6/7; empty disables")
     p.add_argument("--max-notes",type=int,default=ghx.DEFAULT_LIMIT)
     p.add_argument("--part",type=int,default=0);p.add_argument("--native",type=Path)
     p.add_argument("--no-thr",action="store_true");p.add_argument("--workdir",type=Path)
     a=p.parse_args()
     if not 0<=a.max_notes<2**64 or any(not 1<=n<=ghx.MAX_BLOCK for n in a.block_targets):p.error("invalid limits")
+    if any(not 1<=x<=4096 for x in a.section_targets) or len(set(a.section_targets))!=len(a.section_targets):
+        p.error("invalid or duplicate section targets")
     binary=a.native.resolve() if a.native else None
     failed=False
     for source in a.sources:
         try:
-            print(json.dumps(audit(source,a.profiles,a.block_targets,a.max_notes,a.part,binary,not a.no_thr,a.workdir)),flush=True)
+            print(json.dumps(audit(source,a.profiles,a.block_targets,a.max_notes,a.part,binary,not a.no_thr,a.workdir,a.section_targets)),flush=True)
         except Exception as exc:
             failed=True;print(json.dumps({"source":str(source),"verified":False,"error":str(exc),
                                           "error_type":type(exc).__name__}),flush=True)
