@@ -49,7 +49,9 @@ def main():
             [(1,b"[12,1,0]"),(1,b"[10,2,0]"),(1,b"[999,3,0]")]
         ]
         write(path,groups)
-        subprocess.run([str(args.api_test.resolve()),str(path)],check=True,timeout=60)
+        indexed_fixture=Path(tmp)/"indexed-api.ghx"
+        ghx.add_index(path,indexed_fixture)
+        subprocess.run([str(args.api_test.resolve()),str(path),str(indexed_fixture)],check=True,timeout=60)
         rows=[row for group in groups for row in group]
         bounds=[("-100","1000"),("0","0.1"),("-0.00","0e100"),
                 ("1.234567890123456789","1.234567890123456790"),
