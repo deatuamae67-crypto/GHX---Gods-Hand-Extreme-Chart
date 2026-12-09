@@ -305,3 +305,7 @@ Python wheel/sdist metadata, unified all-revision streaming export/validation an
 Added deterministic ZIP assembly, dependency inventory, Windows runtime DLL collection and out-of-checkout installed wheel/native bundle smoke workflow. Actual workflow results pending. Linux uses system libraries, Windows bundles the UCRT64 non-system dependencies. No final release yet.
 
 Real corpus inventory: five engine-repository chart groups identified at pinned upstream commit, all with extremely large declared note totals; two exceed uint64. No comparable GHX sizes or independently expanded counts claimed. The corpus audit now optionally includes actual revision 8 candidates for every base 4–7, checks ordered digest and metadata. See [REAL_CORPUS_PLAN.md](REAL_CORPUS_PLAN.md).
+
+## v0.46 — extreme redundancy research
+
+Distribution snapshot 48383033531 passed Windows/Linux, and corrected reference suite 48380305168 passed. New focused existing-codec and research-only GXR0 byte envelope benchmark checks actual note digests and complete archive sizes; no GHX wire change. See [REDUNDANCY_RESEARCH.md](REDUNDANCY_RESEARCH.md). Measurements pending.
