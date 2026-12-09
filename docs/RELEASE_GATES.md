@@ -234,3 +234,13 @@ archives. No new production codec is introduced. See [PREDICTOR_RESEARCH.md](PRE
 Regional v0.36 CI passed on Windows/Linux: one synthetic section-paged
 regime-shift fixture saved 224 bytes relative to the single-bank candidate;
 other fixtures did not establish gains. Production integration remains gated.
+
+## v0.38 — structural overhead research
+
+Compare four reversible trained-bank encodings and three grouped page
+directory widths, charging all serialized bytes and retaining full
+SHA-256 at every existing integrity boundary. No production format
+change. See [OVERHEAD_RESEARCH.md](OVERHEAD_RESEARCH.md).
+The v0.37 predictor tests and v0.35 native/reference conformance passed
+on Windows/Linux; synthetic Absolute predictor gains justify continued
+research, not automatic production adoption.
