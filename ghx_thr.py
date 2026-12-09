@@ -271,7 +271,7 @@ class ThrReader:
                     section+=1
                     left=self.counts[section]
                 require(left>0 and kind<len(self.types),"invalid THR record section/type")
-                note=[decimal(time),lane,self.exact.get(seen,decimal(length))]
+                note=[decimal(time),lane,self.exact[seen] if seen in self.exact else decimal(length)]
                 if kind: note.append(self.types[kind])
                 yield section,note
                 left-=1
@@ -338,9 +338,62 @@ def import_thr(source,destination,part=0,profile="absolute",block_size=1<<20,ind
         return publish(destination,write)
 
 
+class ZstdZipWriter:
+    """Small ZIP64 writer for method 93, avoiding private zipfile write hooks.
+
+    Known entry lengths and CRCs; no descriptors, encryption or split archives.
+    Central directory is emitted only after all members have been written.
+    """
+    def __init__(self,path):
+        require(ghx.zstd is not None,"install requirements-codecs.txt for THR Zstandard")
+        self.path=path
+        self.entries=[]
+        self.file=None
+
+    def __enter__(self):
+        self.file=open(self.path,"wb")
+        return self
+
+    def writestr(self,name,data):
+        require(len(self.entries)<MAX_FILES+100,"too many ZIP entries")
+        encoded=name.encode("utf-8")
+        require(0<len(encoded)<=65535,"invalid ZIP name")
+        packed=ghx.zstd.ZstdCompressor(level=19,write_content_size=True,
+                                         write_checksum=True).compress(data)
+        crc=zlib.crc32(data)
+        offset=self.file.tell()
+        size,stored=len(data),len(packed)
+        # ZIP64 local extra: uncompressed and compressed sizes (u64).
+        extra=struct.pack("<HHQQ",1,16,size,stored)
+        self.file.write(struct.pack("<4s5H3I2H",b"PK\x03\x04",63,2048,93,0,33,
+                                    crc,0xffffffff,0xffffffff,len(encoded),len(extra)))
+        self.file.write(encoded+extra)
+        self.file.write(packed)
+        self.entries.append((encoded,crc,size,stored,offset))
+
+    def __exit__(self,typ,value,tb):
+        try:
+            if typ is not None:return
+            start=self.file.tell()
+            for name,crc,size,stored,offset in self.entries:
+                extra=struct.pack("<HHQQQ",1,24,size,stored,offset)
+                self.file.write(struct.pack("<4s6H3I5H2I",b"PK\x01\x02",63,63,2048,93,0,33,
+                                            crc,0xffffffff,0xffffffff,len(name),len(extra),
+                                            0,0,0,0,0xffffffff))
+                self.file.write(name+extra)
+            end=self.file.tell();count=len(self.entries)
+            self.file.write(struct.pack("<4sQ2H2I4Q",b"PK\x06\x06",44,63,63,0,0,
+                                        count,count,end-start,start))
+            self.file.write(struct.pack("<4sIQI",b"PK\x06\x07",0,end,1))
+            self.file.write(struct.pack("<4s4H2IH",b"PK\x05\x06",0,0,0xffff,0xffff,
+                                        0xffffffff,0xffffffff,0))
+        finally:
+            self.file.close()
+
+
 def export_thr(source,destination,per_file=MAX_ROWS,max_notes=ghx.DEFAULT_LIMIT,method=8):
     require(type(per_file) is int and 1<=per_file<=MAX_ROWS,"invalid THR table target")
-    require(method in (0,8,14),"unsupported THR export compression")
+    require(method in (0,8,14,93),"unsupported THR export compression")
     with ghx.Reader(source) as reader:
         require(reader.total<=min(MAX_COUNT,max_notes) and
                 (reader.total+per_file-1)//per_file<=MAX_FILES,"THR note/file limit")
@@ -357,7 +410,9 @@ def export_thr(source,destination,per_file=MAX_ROWS,max_notes=ghx.DEFAULT_LIMIT,
         def write(path):
             raw=bytearray();first=0;file_no=0;total=0
             expected=hashlib.sha256()
-            with zipfile.ZipFile(path,"w",compression=method,compresslevel=9,allowZip64=True) as z:
+            writer=(ZstdZipWriter(path) if method==93 else
+                    zipfile.ZipFile(path,"w",compression=method,compresslevel=9,allowZip64=True))
+            with writer as z:
                 def flush():
                     nonlocal first,file_no
                     if not raw:return
@@ -381,6 +436,7 @@ def export_thr(source,destination,per_file=MAX_ROWS,max_notes=ghx.DEFAULT_LIMIT,
                         f32=struct.unpack("<f",struct.pack("<f",d))[0]
                     except OverflowError:
                         f32=0.0
+                    if not math.isfinite(f32):f32=0.0
                     if f32!=d or math.copysign(1,f32)!=math.copysign(1,d):
                         require(len(exact)//16<MAX_ROWS,"too many exact lengths")
                         exact.extend(EXACT.pack(total,d))
@@ -435,12 +491,12 @@ def main():
             q.add_argument("--block-size",type=int,default=1<<20);q.add_argument("--indexed",action="store_true")
         else:
             q.add_argument("--notes-per-file",type=int,default=MAX_ROWS)
-            q.add_argument("--method",choices=("store","deflate","lzma"),default="deflate")
+            q.add_argument("--method",choices=("store","deflate","lzma","zstd"),default="deflate")
     a=p.parse_args()
     try:
         n=(import_thr(a.source,a.destination,a.part,a.profile,a.block_size,a.indexed,a.max_notes)
            if a.command=="import" else export_thr(a.source,a.destination,a.notes_per_file,a.max_notes,
-                                                   {"store":0,"deflate":8,"lzma":14}[a.method]))
+                                                   {"store":0,"deflate":8,"lzma":14,"zstd":93}[a.method]))
         print(json.dumps({"actual_notes":n,"valid":True}))
     except (ValueError,OSError,KeyError,TypeError,zipfile.BadZipFile,RuntimeError,zlib.error,lzma.LZMAError) as exc:
         p.exit(1,"THR conversion failed: "+str(exc)+"\n")
