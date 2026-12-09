@@ -82,8 +82,8 @@ def mutate(data,rng):
     if mode==4:return data[:pos]+b"\xff"*min(8,len(data)-pos)+data[pos+8:]
     return data+rng.randbytes(rng.randrange(1,9))
 
-def codec_fuzz(cases,rounds):
-    rng=random.Random(SEED);tested=0;differences=[]
+def codec_fuzz(cases,rounds,encoder,root,corpus):
+    rng=random.Random(SEED);tested=0;differences=[];batch=[];reference=[]
     for codec,payload,size in cases:
         variants=[(payload,0),(payload,8*1024**2+1),(b"",size),(payload[:-1],size),(payload+b"\0",size)]
         variants += [(mutate(payload,rng),size) for _ in range(rounds)]
@@ -92,12 +92,31 @@ def codec_fuzz(cases,rounds):
             a=outcome(lambda:decode(codec,data,n));b=outcome(lambda:decode(codec,data,n,True))
             if a[0] and len(a[1])!=n or b[0] and len(b[1])!=n:
                 raise AssertionError(("wrong output extent",codec,n))
+            batch.append((codec,data,n));reference.append((a,b))
             if a!=b:
                 differences.append({"codec":codec,"size":n,"payload_sha256":hashlib.sha256(data).hexdigest(),
                                     "reference_accepts":a[0],"independent_accepts":b[0]})
             tested+=1
-    print(json.dumps({"codec_cases":tested,"codecs":list(IDS),"differential_mismatches":differences}),flush=True)
-    if differences:raise AssertionError("decoder differential mismatch; investigate reported seed")
+    request=root/"batch.bin";response=root/"batch-results.bin"
+    with request.open("wb") as out:
+        out.write(struct.pack("<I",len(batch)))
+        for codec,data,n in batch:out.write(struct.pack("<BII",codec,n,len(data))+data)
+    run(encoder,"--decode-batch",request,response,ok=True,timeout=180)
+    native_mismatches=[]
+    with response.open("rb") as f:
+        for i,((codec,data,n),(a,b)) in enumerate(zip(batch,reference)):
+            status,length=struct.unpack("<BI",ghx.exact_read(f,5))
+            assert status in (0,1) and (length==n if status else length==0)
+            native=(bool(status),ghx.exact_read(f,length) if status else None)
+            if native!=a or native!=b:
+                digest=hashlib.sha256(data).hexdigest()
+                native_mismatches.append({"case":i,"codec":codec,"size":n,"payload_sha256":digest,
+                    "reference_accepts":a[0],"independent_accepts":b[0],"native_accepts":native[0]})
+                (corpus/f"mismatch-{i:06d}").write_bytes(struct.pack("<BI",codec,n)+data)
+        assert not f.read(1)
+    print(json.dumps({"codec_cases":tested,"codecs":list(IDS),"differential_mismatches":differences,
+                      "native_mismatches":native_mismatches}),flush=True)
+    if differences or native_mismatches:raise AssertionError("decoder differential mismatch; inspect reproducer artifacts")
 
 def archive_cases(root):
     source=root/"source.json"
@@ -227,6 +246,6 @@ def main():
     with tempfile.TemporaryDirectory(prefix="ghx-security-") as tmp:
         root=Path(tmp);cases=seeds(a.encoder.resolve(),root,a.corpus.resolve())
         bank_fuzz(a.corpus.resolve().parent/'fuzz-bank-corpus')
-        codec_fuzz(cases,a.rounds);archive_fuzz(root,a.native.resolve(),a.rounds,a.corpus.resolve().parent/'fuzz-archive-corpus')
+        codec_fuzz(cases,a.rounds,a.encoder.resolve(),root,a.corpus.resolve());archive_fuzz(root,a.native.resolve(),a.rounds,a.corpus.resolve().parent/'fuzz-archive-corpus')
         resource_tests()
 if __name__=="__main__":main()

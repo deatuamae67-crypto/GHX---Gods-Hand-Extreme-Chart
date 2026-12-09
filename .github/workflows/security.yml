@@ -3,6 +3,7 @@ on:
   push:
     paths:
       - 'tests/security_fuzz.py'
+      - 'tests/security_json_seeds.py'
       - 'native/tests/fuzz_*.cpp'
       - 'native/src/codec.cpp'
       - 'native/src/reader.cpp'
@@ -45,6 +46,12 @@ jobs:
         run: |
           mkdir -p fuzz-archive-corpus fuzz-artifacts/archive
           build/fuzz/ghx-fuzz-archive fuzz-archive-corpus -seed=47485845 -runs=10000 -max_len=131072 -timeout=10 -rss_limit_mb=2048 -artifact_prefix=fuzz-artifacts/archive/
+      - name: Native JSON and edit-plan parser campaign
+        if: always()
+        run: |
+          python tests/security_json_seeds.py fuzz-json-corpus
+          mkdir -p fuzz-artifacts/json
+          build/fuzz/ghx-fuzz-json fuzz-json-corpus -seed=47485846 -runs=25000 -max_len=65536 -timeout=10 -rss_limit_mb=2048 -artifact_prefix=fuzz-artifacts/json/
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -53,4 +60,5 @@ jobs:
             fuzz-corpus
             fuzz-bank-corpus
             fuzz-archive-corpus
+            fuzz-json-corpus
             fuzz-artifacts

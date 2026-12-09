@@ -4,8 +4,45 @@
 #include <iterator>
 #include <stdexcept>
 #include <limits>
+#include <cstdint>
+#include <array>
+#include <string>
 int main(int argc,char** argv) {
     try {
+        if(argc==4 && std::string(argv[1])=="--decode-batch"){
+            // Input u32 count then u8 codec,u32 expected,u32 stored,payload.
+            // Output u8 accepted,u32 result length,exact bytes for success.
+            std::ifstream in(argv[2],std::ios::binary);
+            std::ofstream out(argv[3],std::ios::binary|std::ios::trunc);
+            if(!in || !out)throw std::runtime_error("batch fixture open failed");
+            auto u32=[&](){
+                std::array<unsigned char,4> b{};
+                if(!in.read(reinterpret_cast<char*>(b.data()),4))throw std::runtime_error("truncated batch");
+                std::uint32_t n=0;for(unsigned i=0;i<4;++i)n|=std::uint32_t(b[i])<<(8*i);return n;
+            };
+            auto put=[&](std::uint32_t n){for(unsigned i=0;i<4;++i)out.put(char((n>>(8*i))&255));};
+            auto count=u32();if(count>100000)throw std::runtime_error("batch case budget exceeded");
+            ghx::ModelBank bank{};for(auto& row:bank)row.fill(16);
+            for(std::uint32_t i=0;i<count;++i){
+                auto codec=in.get();if(codec==EOF)throw std::runtime_error("truncated batch codec");
+                auto expected=u32(),stored=u32();
+                if(stored>(8u<<20))throw std::runtime_error("batch input budget exceeded");
+                std::string data(stored,'\0');
+                if(!in.read(data.data(),static_cast<std::streamsize>(stored)))throw std::runtime_error("truncated batch payload");
+                bool accepted=false;std::string decoded;
+                try{
+                    decoded=codec==27?ghx::decode_trained(data,expected,bank):ghx::decode_block(static_cast<unsigned>(codec),data,expected);
+                    accepted=true;
+                }catch(const std::runtime_error&){}
+                if(accepted && decoded.size()!=expected)throw std::runtime_error("batch decoded extent mismatch");
+                out.put(accepted?1:0);put(accepted?static_cast<std::uint32_t>(decoded.size()):0);
+                if(accepted)out.write(decoded.data(),static_cast<std::streamsize>(decoded.size()));
+                if(!out)throw std::runtime_error("batch output failed");
+            }
+            if(in.peek()!=EOF)throw std::runtime_error("trailing batch input");
+            out.close();if(!out)throw std::runtime_error("batch close failed");
+            return 0;
+        }
         if(argc==2 && std::string(argv[1])=="--training-overflow"){
             ghx::TrainingHistogram h{};
             h[0][0]=std::numeric_limits<std::uint64_t>::max()-1;
