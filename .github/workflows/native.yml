@@ -31,6 +31,7 @@ jobs:
         with:
           python-version: '3.12'
       - uses: msys2/setup-msys2@v2
+        id: msys
         with:
           msystem: UCRT64
           update: false
@@ -51,6 +52,11 @@ jobs:
       - run: python -m pip install -r requirements-codecs.txt
       - shell: pwsh
         run: |
-          $env:PATH = "C:\msys64\ucrt64\bin;" + $env:PATH
+          $compiler = (Select-String -Path build/native/CMakeCache.txt -Pattern '^CMAKE_CXX_COMPILER:FILEPATH=(.+)
+          $env:PYTHONPATH = "."
+          python tests/native_conformance.py build/native/ghx-native.exe
+).Matches[0].Groups[1].Value
+          if (-not (Test-Path $compiler)) { throw "Compiler path unavailable: $compiler" }
+          $env:PATH = (Split-Path $compiler -Parent) + ";" + $env:PATH
           $env:PYTHONPATH = "."
           python tests/native_conformance.py build/native/ghx-native.exe
