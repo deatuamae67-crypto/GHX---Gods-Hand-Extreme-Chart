@@ -429,3 +429,9 @@ See [GHXI specification](../docs/HIERARCHY.md).
 `embed-hierarchy`, `verify-embedded`, `embedded-range`, `embedded-overlap`
 and `extract-hierarchy` support the optional GHXH envelope. The GHX prefix
 is unmodified. See [HIERARCHY.md](../docs/HIERARCHY.md) for Python parity.
+
+## Selective editor (v0.35)
+
+`ghx-native edit source.ghx target.ghx plan.json --profile absolute`
+selectively recompresses affected blocks across all seven revisions.
+See [NATIVE_EDIT.md](../docs/NATIVE_EDIT.md) for plan and validation semantics.

@@ -507,3 +507,9 @@ Use `ghx-native embed-hierarchy chart.ghx integrated.ghx` or
 `python ghx_hierarchy.py embed chart.ghx integrated.ghx` to embed the
 optional GHXI index. Explicit verification, fast queries and exact GHX
 extraction are supported. See [HIERARCHY.md](docs/HIERARCHY.md).
+
+### Native selective editor (v0.35)
+
+`ghx-native edit source.ghx target.ghx plan.json` preserves untouched physical
+blocks and existing metadata while applying explicit original-ordinal edits.
+See [NATIVE_EDIT.md](docs/NATIVE_EDIT.md).

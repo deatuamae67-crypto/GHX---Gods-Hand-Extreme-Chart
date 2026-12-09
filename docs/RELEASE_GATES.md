@@ -209,3 +209,12 @@ Cross-language conformance tests exercise both producers and consumers,
 including exact raw-record output. Legacy readers reject the envelope;
 extract the ordinary GHX for other operations. CI results and real-scale
 measurements remain necessary. No new note codec or core revision.
+
+## v0.35 — native selective editor
+
+All seven GHX revisions support original-ordinal insert/delete/replace,
+byte-exact unchanged physical blocks, section pages and retained model
+banks. The editor verifies the complete source and result, so it avoids
+unnecessary recompression but not complete record validation. GHXH is
+edited through extraction and subsequent re-indexing. CI conformance and
+real-scale benchmarks remain required. See [NATIVE_EDIT.md](NATIVE_EDIT.md).
