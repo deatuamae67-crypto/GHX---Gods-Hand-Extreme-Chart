@@ -13,14 +13,17 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("source", type=Path)
     p.add_argument("--max-notes", type=int, default=ghx.DEFAULT_LIMIT)
+    p.add_argument("--profiles", nargs="+", choices=ghx.PROFILES,
+                   default=["legacy-max", "fast", "balanced", "max", "absolute"])
+    p.add_argument("--block-size", type=int, default=1 << 20)
     args = p.parse_args()
     size = args.source.stat().st_size
     results = []
     with tempfile.TemporaryDirectory() as tmp:
-        for profile in ("fast", "balanced", "max"):
+        for profile in args.profiles:
             out = Path(tmp) / (profile + ".ghx")
             start = perf_counter()
-            count = ghx.pack(args.source, out, profile)
+            count = ghx.pack(args.source, out, profile, args.block_size)
             encode_seconds = perf_counter() - start
             start = perf_counter()
             checked = validate_ghx.validate(out, args.max_notes)
@@ -29,11 +32,18 @@ def main():
                 raise RuntimeError("count mismatch")
             ghx.verify(out, args.source, args.max_notes)
             stored = out.stat().st_size
+            codecs = {}
+            with ghx.Reader(out) as reader:
+                for offset in reader.offsets:
+                    reader.file.seek(offset + 4)
+                    codec = reader.file.read(1)[0]
+                    codecs[codec] = codecs.get(codec, 0) + 1
             results.append({
                 "profile": profile, "notes": count, "input_bytes": size,
                 "ghx_bytes": stored, "ratio": size / stored,
                 "bits_per_note_including_metadata": 8 * stored / count if count else None,
                 "encode_seconds": encode_seconds, "validate_seconds": validate_seconds,
+                "codec_blocks": codecs,
                 "source_equivalent": True
             })
     print(json.dumps(results, indent=2))
