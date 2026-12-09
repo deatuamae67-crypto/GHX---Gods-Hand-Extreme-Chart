@@ -16,6 +16,7 @@ struct WriterOptions {
     bool adaptive_blocks=false;
     bool compact_blocks=false; // revision 4, requires page_rows>0
     std::size_t section_rows=0; // revision 6, requires compact_blocks and page_rows
+    std::shared_ptr<const ModelBank> models; // explicit immutable bank: revisions 5/7
 };
 // Writes to a fresh binary stream. Caller owns publication/rollback and must
 // discard output on failure. finish() takes a Psych JSON skeleton (empty
@@ -37,6 +38,14 @@ private:
 // Convert a Psych JSON source incrementally to a new GHX path. Destination
 // must not exist. Validates the completed temporary file before publication.
 std::uint64_t pack_json(const std::filesystem::path&, const std::filesystem::path&, WriterOptions={});
+struct TrainingResult {
+    std::uint64_t notes;
+    std::uintmax_t source_bytes,candidate_bytes,bytes;
+    unsigned revision;
+};
+// Train on verified baseline blocks, then compare complete validated archives.
+TrainingResult pack_trained_json(const std::filesystem::path&,const std::filesystem::path&,
+                                 WriterOptions={},bool force=false);
 struct OptimizationResult {
     std::uint64_t notes;
     std::size_t block_size;

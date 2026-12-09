@@ -211,9 +211,43 @@ std::array<unsigned char,32> source_digest(const std::filesystem::path& path) {
     return result;
 }
 }
+TrainingResult pack_trained_json(const std::filesystem::path& source,const std::filesystem::path& destination,
+                                 WriterOptions options,bool force){
+    check(!std::filesystem::exists(destination),"destination already exists");
+    check(!options.models,"training requires an untrained baseline");
+    options.compact_blocks=true;if(!options.page_rows)options.page_rows=256;
+    const auto fingerprint=source_digest(source);
+    Temp temp(destination);auto baseline=temp.dir/"baseline.ghx",candidate=temp.dir/"trained.ghx";
+    auto count=pack_json(source,baseline,options);
+    check(source_digest(source)==fingerprint,"source changed during baseline pack");
+    TrainingHistogram hist{};
+    {
+        Reader reader(baseline);U remaining=options.max_notes;
+        for(std::size_t i=0;i<reader.blocks();++i){
+            S raw;
+            auto n=reader.visit_block(i,[&](const NoteRecord& note){
+                for(auto value:{U(note.section),U(note.json.size())})
+                    for(unsigned j=0;j<4;++j)raw.push_back(char((value>>(8*j))&255));
+                raw.append(note.json);
+            },remaining);
+            check(n<=remaining,"training budget exceeded");remaining-=n;
+            accumulate_training(hist,raw);
+        }
+        check(options.max_notes-remaining==count,"training count mismatch");
+    }
+    options.models=std::make_shared<const ModelBank>(normalize_training(hist));
+    check(pack_json(source,candidate,options)==count,"trained note count mismatch");
+    check(source_digest(source)==fingerprint,"source changed during training");
+    auto before=std::filesystem::file_size(baseline),after=std::filesystem::file_size(candidate);
+    bool selected=force || after<before;
+    std::filesystem::create_hard_link(selected?candidate:baseline,destination);
+    return {count,before,after,selected?after:before,
+            options.section_rows?(selected?7u:6u):(selected?5u:4u)};
+}
 OptimizationResult optimize_json(const std::filesystem::path& source,const std::filesystem::path& destination,
                                  WriterOptions options,std::vector<std::size_t> sizes,std::vector<std::size_t> page_targets,bool compare_segments,bool compare_headers) {
     check(!std::filesystem::exists(destination),"destination already exists");
+    check(!options.models,"layout optimization requires an untrained bank");
     check(!sizes.empty() && sizes.size()<=16,"supply 1..16 block targets");
     std::sort(sizes.begin(),sizes.end());
     sizes.erase(std::unique(sizes.begin(),sizes.end()),sizes.end());

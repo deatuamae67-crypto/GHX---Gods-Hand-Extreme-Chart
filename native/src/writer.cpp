@@ -31,6 +31,9 @@ struct Result {
 };
 Result encode(S raw,U rows,WriterOptions options) {
     auto encoded=encode_block(raw,options.profile);
+    if(options.models){auto candidate=encode_trained(raw,*options.models);
+        if(!candidate.empty() && candidate.size()<encoded.payload.size())encoded={27,std::move(candidate)};
+    }
     Result result;
     if(options.compact_blocks){
         auto var=[&](U n){while(n>=128){result.bytes.push_back(char((n&127)|128));n>>=7;}result.bytes.push_back(char(n));};
@@ -271,7 +274,13 @@ struct Writer::Impl {
         if(opts.page_rows)spool=std::make_unique<PageSpool>(opts.page_rows,opts.indexed);
         check(opts.section_rows<=4096 && (!opts.section_rows || (opts.compact_blocks && opts.page_rows)),"section pages require compact paged blocks");
         if(opts.section_rows)section_spool=std::make_unique<SectionSpool>(opts.section_rows);
-        S header="GHX1";le(header,section_spool?6:spool?(opts.compact_blocks?4:3):opts.indexed?2:1);write(header);
+        if(opts.models){
+            check(opts.compact_blocks && opts.page_rows,"trained models require compact paged blocks");
+            validate_model_bank(*opts.models);
+            // Snapshot the bank so caller mutation cannot affect async workers.
+            options.models=std::make_shared<const ModelBank>(*opts.models);
+        }
+        S header="GHX1";le(header,section_spool?(opts.models?7:6):spool?(opts.compact_blocks?(opts.models?5:4):3):opts.indexed?2:1);write(header);
     }
     void write(V v) {
         check(v.size()<=std::numeric_limits<U>::max()-position,"archive offset overflow");
@@ -354,12 +363,25 @@ U Writer::finish(V skeleton) {
                 ",\"directory_sha256\":\""+digest+"\",\"indexed\":"+
                 (p.options.indexed?"true":"false"));
             if(p.section_spool)append_bounded(meta,p.section_spool->finish(p.position,[&](V v){p.write(v);}));
+            if(p.options.models){
+                append_bounded(meta,",\"models\":[");
+                for(unsigned i=0;i<5;++i){
+                    if(i)append_bounded(meta,",");
+                    append_bounded(meta,"[");
+                    for(unsigned b=0;b<256;++b){
+                        if(b)append_bounded(meta,",");
+                        append_bounded(meta,std::to_string((*p.options.models)[i][b]));
+                    }
+                    append_bounded(meta,"]");
+                }
+                append_bounded(meta,"]");
+            }
             append_bounded(meta,"}");
             S root(1,char(0));le(root,meta.size(),8);
             auto compressed=compress_manifest(meta,0);
             if(!compressed.empty()){root[0]=1;root+=compressed;}else root+=meta;
             auto offset=p.position;p.write(root);
-            S footer=p.section_spool?"GHP6":p.options.compact_blocks?"GHP4":"GHP3";le(footer,offset,8);le(footer,root.size(),8);footer+=hash(root);
+            S footer=p.section_spool?(p.options.models?"GHP7":"GHP6"):p.options.compact_blocks?(p.options.models?"GHP5":"GHP4"):"GHP3";le(footer,offset,8);le(footer,root.size(),8);footer+=hash(root);
             p.write(footer);p.out.flush();check(bool(p.out),"archive flush failed");
             p.finished=true;return p.total;
         }
