@@ -149,7 +149,7 @@ def expand_numeric(data,count):
     return bytes(out)
 
 
-def encode(raw,filtered,choose,ieee_candidates=None):
+def encode(raw,filtered,choose,ieee_candidates=None,entropy_candidates=None):
     count,*sizes=c.HEAD.unpack_from(filtered)
     tokens=[[] for _ in range(3)]
     p=0
@@ -180,25 +180,28 @@ def encode(raw,filtered,choose,ieee_candidates=None):
                 for candidate in selected:
                     sub,stored=choose(candidate)
                     if len(stored)<len(best[3]):best=(2,sub,candidate,stored)
+            if entropy_candidates is not None:
+                for candidate in entropy_candidates(tokens[i-1]):
+                    if len(candidate)<len(best[3]):best=(3,0,candidate,candidate)
         mode,codec,data,packed=best
         head.extend((mode,codec));c.put(head,len(data));c.put(head,len(packed))
         body.extend(packed)
     return bytes(head+body)
 
 
-def decode(data,expected,unpack,expand_ieee=None):
+def decode(data,expected,unpack,expand_ieee=None,expand_entropy=None):
     cur=c.Cursor(data);count=cur.var()
     if not 0<count<=expected//8:raise ValueError("invalid binary row count")
     entries=[]
     for i in range(5):
         mode,codec=cur.take(2);n=cur.var();stored=cur.var()
-        if mode not in ((0,1,2) if expand_ieee is not None else (0,1)) or (mode and i not in (1,2,3)) or codec not in SUB or not 0<stored<=n<=LIMIT:
+        if mode not in ((0,1,2,3) if expand_entropy is not None else (0,1,2) if expand_ieee is not None else (0,1)) or (mode and i not in (1,2,3)) or codec not in SUB or not 0<stored<=n<=LIMIT:
             raise ValueError("invalid binary entry")
         entries.append((mode,codec,n,stored))
     columns=[]
     for mode,codec,n,stored in entries:
         col=unpack(codec,cur.take(stored),n)
-        columns.append(expand_ieee(col,count) if mode==2 else expand_numeric(col,count) if mode else col)
+        columns.append(expand_entropy(col,count,unpack) if mode==3 else expand_ieee(col,count) if mode==2 else expand_numeric(col,count) if mode else col)
         if 24+sum(map(len,columns))>LIMIT:raise ValueError("expanded columns exceed limit")
     if not cur.done():raise ValueError("trailing binary payload")
     return c.restore(c.HEAD.pack(count,*map(len,columns))+b"".join(columns),expected)

@@ -363,21 +363,56 @@ S ieee_numeric(V data,U rows) {
     }
     check(c.done(),"trailing IEEE column");return out;
 }
-S binary_columns(V data,std::size_t n,bool extreme=false) {
+S entropy_numeric(V data,U rows) {
+    Cursor c{data};
+    unsigned style=c.byte(),predictor=c.byte(),shift=c.byte(),planes=c.byte();
+    check(style<=1 && predictor<=5 && shift<=63 && planes<=(71-shift)/8,"invalid entropy header");
+    std::vector<U> residual(static_cast<std::size_t>(rows),0);
+    for(unsigned p=0;p<planes;++p) {
+        unsigned w=c.byte();if(!w)continue;
+        check(w<=8,"invalid entropy plane width");
+        unsigned codec=c.byte();U stored=c.var(),n=(rows*w+7)/8;
+        check((codec==0 || codec==1 || codec==7 || codec==9) && stored>0 && stored<=n && n<=max_block,
+              "invalid entropy plane framing");
+        auto raw=decode_block(codec,c.take(std::size_t(stored)),std::size_t(n));
+        unsigned acc=0,used=0;std::size_t j=0;
+        for(auto& r:residual) {
+            while(used<w){acc|=unsigned(static_cast<unsigned char>(raw[j++]))<<used;used+=8;}
+            U v=acc&((1u<<w)-1);acc>>=w;used-=w;
+            unsigned offset=shift+8*p;
+            check(v<=(std::numeric_limits<U>::max()>>offset),"entropy residual overflow");
+            r|=v<<offset;
+        }
+        check(!acc && j==raw.size(),"invalid entropy padding");
+    }
+    check(c.done(),"trailing entropy stream");
+    U previous=0,gap=0;S out;
+    for(auto r:residual) {
+        if(predictor>=4)r=(r>>1)^(r&1?std::numeric_limits<U>::max():0);
+        U word=predictor==0?r:predictor==1?r^previous:
+            (predictor==2 || predictor==4)?previous+r:previous+gap+r;
+        gap=word-previous;previous=word;
+        auto token=ieee::render(word,style);
+        check(out.size()+token.size()+3<=max_block,"expanded entropy column exceeds limit");
+        out.push_back(13);put_var(out,token.size());out+=token;
+    }
+    return out;
+}
+S binary_columns(V data,std::size_t n,unsigned max_mode=1) {
     Cursor c{data};U rows=c.var();
     check(rows>0 && rows<=n/8,"invalid binary row count");
     struct Entry {unsigned mode,codec;U length,stored;};
     std::array<Entry,5> entries{};
     for(unsigned i=0;i<5;++i) {
         auto& e=entries[i];e.mode=c.byte();e.codec=c.byte();e.length=c.var();e.stored=c.var();
-        check(e.mode<=(extreme?2u:1u) && (!e.mode || (i>=1 && i<=3)) && subcodec(e.codec) &&
+        check(e.mode<=max_mode && (!e.mode || (i>=1 && i<=3)) && subcodec(e.codec) &&
               e.stored>0 && e.stored<=e.length && e.length<=max_block,"invalid binary directory");
     }
     std::array<S,5> columns;std::array<V,5> views;U total=24;
     for(unsigned i=0;i<5;++i) {
         auto e=entries[i];
         auto raw=decode_block(e.codec,c.take(static_cast<std::size_t>(e.stored)),static_cast<std::size_t>(e.length));
-        columns[i]=e.mode==2?ieee_numeric(raw,rows):e.mode?binary_numeric(raw,rows):std::move(raw);views[i]=columns[i];
+        columns[i]=e.mode==3?entropy_numeric(raw,rows):e.mode==2?ieee_numeric(raw,rows):e.mode?binary_numeric(raw,rows):std::move(raw);views[i]=columns[i];
         total+=columns[i].size();check(total<=max_block,"expanded binary columns exceed limit");
     }
     check(c.done(),"trailing binary directory");return restore(rows,views,n);
@@ -391,7 +426,8 @@ std::string decode_block(unsigned codec,V data,std::size_t expected) {
         case 12: return context(data,expected);
         case 13: return arithmetic(data,expected);
         case 16: return binary_columns(data,expected);
-        case 17: return binary_columns(data,expected,true);
+        case 17: return binary_columns(data,expected,2);
+        case 18: return binary_columns(data,expected,3);
         case 11: case 15: return mixed(data,expected,codec==15);
         case 4: case 5: case 6: case 8: case 10: case 14: {
             Cursor c{data}; auto size=c.little(4);
