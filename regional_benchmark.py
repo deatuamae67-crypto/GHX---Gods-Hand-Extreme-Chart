@@ -37,7 +37,7 @@ def main():
         for name in ("stationary","regime-shift","interleaved") if a.adaptive else ("stationary","regime-shift"):
             src=root/"chart.json";fixture(src,a.notes,name=="regime-shift",name=="interleaved")
             base=root/f"base-{name}.ghx"
-            paged.pack(src,base,a.profile,a.block_target,256,False,a.notes,False,True,a.section_rows)
+            paged.pack(src,base,a.profile,a.block_target,256,False,a.notes,False,True,a.section_rows or None)
             result=regional.evaluate(base,a.notes,adaptive=a.adaptive)
             print(json.dumps(dict(result,fixture=name,
                                   profile=a.profile,block_target=a.block_target)),flush=True)
