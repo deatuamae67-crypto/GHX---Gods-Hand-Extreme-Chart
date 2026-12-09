@@ -36,6 +36,7 @@ void record(const ghx::NoteRecord& note) {
 }
 void usage() {
     std::cerr << "Usage: ghx-native pack chart.json chart.ghx [--profile fast|balanced|max|v11-absolute|v12-absolute|v13-absolute|v14-absolute|v20-absolute|v21-absolute|v22-absolute|v23-absolute|v25-absolute|v26-absolute|absolute] [--indexed] [--compressed-manifest] [--page-rows N | --optimize-layouts] [--compact-blocks | --optimize-headers] [--section-rows N] [--train-models | --force-trained] [--adaptive-blocks | --optimize-segments] [--workers N] [--block-size N | --optimize-blocks N N ...] [--max-notes N]\n"
+              << "       ghx-native train source.ghx target.ghx [--force] [--max-notes N]\n"
               << "       ghx-native validate|records|inspect chart.ghx [--max-notes N]\n"
               << "       ghx-native block chart.ghx INDEX [--max-notes N]\n"
               << "       ghx-native section-page chart.ghx PAGE\n"
@@ -47,6 +48,23 @@ int main(int argc,char** argv) {
     try {
         if(argc<3) { usage(); return 2; }
         std::string_view command=argv[1];
+        if(command=="train"){
+            if(argc<4)throw std::runtime_error("missing output file");
+            std::uint64_t limit=ghx::default_note_budget;bool force=false;
+            for(int i=4;i<argc;){
+                std::string_view flag=argv[i++];
+                if(flag=="--force" && !force)force=true;
+                else if(flag=="--max-notes" && i<argc)limit=number(argv[i++]);
+                else throw std::runtime_error("invalid training option");
+            }
+            auto result=ghx::train_archive(argv[2],argv[3],limit,force);
+            std::cout << "{\"actual_notes\":" << result.notes
+                      << ",\"source_bytes\":" << result.source_bytes
+                      << ",\"candidate_bytes\":" << result.candidate_bytes
+                      << ",\"bytes\":" << result.bytes << ",\"revision\":" << result.revision
+                      << ",\"valid\":true}\n";
+            return 0;
+        }
         if(command=="pack") {
             if(argc<4) throw std::runtime_error("missing output file");
             ghx::WriterOptions options;

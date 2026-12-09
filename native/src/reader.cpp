@@ -165,6 +165,16 @@ class LexicalParser {
 public:
     LexicalParser(V input,std::size_t limit):data(input),budget(limit){}
     Node parse(){auto root=value(0);space();check(pos==data.size(),"trailing JSON bytes");return root;}
+    std::string member(const char* name){
+        expect('{');space();
+        while(peek()!='}'){
+            auto key=string();expect(':');space();auto start=pos;
+            value(1);
+            if(key==name)return std::string(data.substr(start,pos-start));
+            space();if(peek()=='}')break;expect(',');
+        }
+        throw std::runtime_error("missing root member");
+    }
 };
 Node parse(V data,std::size_t node_budget=4000000) {
     check(data.find('\0')==V::npos,"embedded NUL in JSON");
@@ -397,6 +407,26 @@ bool Reader::section_has_notes(U index){
 }
 std::string Reader::section_page_json(U page){
     load_section_page(page);return section_page_json_;
+}
+std::string Reader::chart_json() const {
+    return LexicalParser(manifest_,limits::manifest_nodes()).member("chart");
+}
+Reader::StoredSectionPage Reader::stored_section_page(U page){
+    check(revision_>=6 && page<section_pages_,"section page index out of range");
+    load_section_page(page);
+    seek(file_,section_directory_+page*48);auto entry=read(file_,48);
+    auto pos=le(entry,0,8),stored=le(entry,8,4),raw=le(entry,12,4);
+    check(pos>=section_start_ && pos<=section_directory_ && stored>0 &&
+          stored<=raw && raw<=max_block && stored<=section_directory_-pos,"invalid stored section page");
+    seek(file_,pos);auto payload=read(file_,static_cast<std::size_t>(stored));
+    hash(payload,V(entry).substr(16,32));
+    return {std::move(payload),static_cast<std::size_t>(raw)};
+}
+std::string Reader::compact_block_bytes(std::size_t index){
+    check(revision_>=4 && index<blocks(),"invalid compact block index");
+    auto start=block_offset(index),end=index+1<blocks()?block_offset(index+1):manifest_offset_;
+    check(end>=start && end-start>=36 && end-start<=max_block+41,"invalid compact block extent");
+    seek(file_,start);return read(file_,static_cast<std::size_t>(end-start));
 }
 void Reader::validate_sections(){
     // Unused sections must also be validated by full verification.

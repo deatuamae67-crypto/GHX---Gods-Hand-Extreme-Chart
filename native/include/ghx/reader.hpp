@@ -42,6 +42,13 @@ public:
     // Returns a copy independent of the cache lifetime.
     std::string section_page_json(std::uint64_t page);
     void validate_sections();
+    // Exact root chart value, including original numeric and escape spelling.
+    std::string chart_json() const;
+    // Physical compact block and authenticated section page bytes.
+    // These are not a substitute for full record validation.
+    std::string compact_block_bytes(std::size_t index);
+    struct StoredSectionPage { std::string bytes; std::size_t raw_size; };
+    StoredSectionPage stored_section_page(std::uint64_t page);
     // For revision 6/7 this is the root manifest, not the full chart.
     const std::string& manifest_json() const noexcept { return manifest_; }
     // Visit one block, checking its hash, framing and records. Does not

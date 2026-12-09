@@ -244,6 +244,47 @@ TrainingResult pack_trained_json(const std::filesystem::path& source,const std::
     return {count,before,after,selected?after:before,
             options.section_rows?(selected?7u:6u):(selected?5u:4u)};
 }
+TrainingResult train_archive(const std::filesystem::path& source,const std::filesystem::path& destination,
+                             U limit,bool force){
+    check(!std::filesystem::exists(destination),"destination already exists");
+    const auto fingerprint=source_digest(source);
+    Temp temp(destination);auto candidate=temp.dir/"trained.ghx";
+    U count;unsigned revision;
+    {
+        Reader old(source);revision=old.revision();
+        check(revision==4 || revision==6,"training requires revision 4 or 6");
+        RecordDigest expected,actual;
+        count=old.visit_all([&](const NoteRecord& n){expected.add(n.section,n.json);},limit);
+        {
+            std::ofstream out(candidate,std::ios::binary);
+            check(bool(out),"cannot create trained candidate");
+            write_trained_archive(old,out,limit);
+            out.close();check(bool(out),"cannot close trained candidate");
+        }
+        Reader trained(candidate);
+        check(trained.revision()==revision+1 && trained.blocks()==old.blocks() &&
+              trained.indexed()==old.indexed() && trained.directory_page_rows()==old.directory_page_rows() &&
+              trained.chart_json()==old.chart_json(),"trained root or layout mismatch");
+        check(trained.visit_all([&](const NoteRecord& n){actual.add(n.section,n.json);},limit)==count &&
+              expected.finish()==actual.finish(),"trained ordered record digest mismatch");
+        check(trained.sections()==old.sections() && trained.section_pages()==old.section_pages() &&
+              trained.section_page_rows()==old.section_page_rows(),"trained section layout mismatch");
+        for(U i=0;i<old.section_pages();++i){
+            auto a=old.stored_section_page(i),b=trained.stored_section_page(i);
+            check(a.bytes==b.bytes && a.raw_size==b.raw_size,"trained section page changed");
+        }
+    }
+    check(source_digest(source)==fingerprint,"source changed during training");
+    auto before=std::filesystem::file_size(source),after=std::filesystem::file_size(candidate);
+    bool selected=force || after<before;
+    if(!selected){
+        auto copy=temp.dir/"original.ghx";
+        check(std::filesystem::copy_file(source,copy),"cannot copy original");
+        check(source_digest(copy)==fingerprint,"source copy changed");
+        std::filesystem::create_hard_link(copy,destination);
+    }else std::filesystem::create_hard_link(candidate,destination);
+    return {count,before,after,selected?after:before,selected?revision+1:revision};
+}
 OptimizationResult optimize_json(const std::filesystem::path& source,const std::filesystem::path& destination,
                                  WriterOptions options,std::vector<std::size_t> sizes,std::vector<std::size_t> page_targets,bool compare_segments,bool compare_headers) {
     check(!std::filesystem::exists(destination),"destination already exists");

@@ -210,6 +210,14 @@ struct SectionSpool {
         pending.append(skeleton);++count;++rows;
         if(rows==width)flush();
     }
+    void append_stored(V stored,std::size_t raw,U n){
+        check(!rows && n>0 && n<=width && count<= (U(1)<<32)-n &&
+              !stored.empty() && stored.size()<=raw && raw<=max_block,
+              "invalid copied section page");
+        check(stored.size()<=std::numeric_limits<U>::max()-bytes,"section spool overflow");
+        S entry;le(entry,bytes,8);le(entry,stored.size());le(entry,raw);entry+=hash(stored);
+        entries.write(entry);pages.write(stored);bytes+=stored.size();++entry_count;count+=n;
+    }
     void flush(){
         if(!rows)return;
         pending.push_back(']');
@@ -255,6 +263,91 @@ void append_bounded(S& dst,V value) {
     auto max_meta=limits::manifest_bytes();
     check(dst.size()<=max_meta && value.size()<=max_meta-dst.size(),"manifest exceeds limit");dst.append(value);
 }
+}
+U write_trained_archive(Reader& reader,std::ostream& out,U limit){
+    check(reader.revision()==4 || reader.revision()==6,"training requires revision 4 or 6");
+    const auto count=reader.visit_all({},limit);
+    TrainingHistogram hist{};
+    auto raw_block=[&](std::size_t i,U& remaining){
+        S raw;
+        auto n=reader.visit_block(i,[&](const NoteRecord& note){
+            le(raw,note.section);le(raw,note.json.size());raw.append(note.json);
+        },remaining);
+        check(n<=remaining,"training note budget exceeded");remaining-=n;
+        return std::make_pair(std::move(raw),n);
+    };
+    U remaining=limit;
+    for(std::size_t i=0;i<reader.blocks();++i){
+        auto block=raw_block(i,remaining);accumulate_training(hist,block.first);
+    }
+    check(limit-remaining==count,"training count mismatch");
+    auto models=normalize_training(hist);
+    U position=0;
+    auto write=[&](V v){
+        check(v.size()<=std::numeric_limits<U>::max()-position,"archive offset overflow");
+        out.write(v.data(),static_cast<std::streamsize>(v.size()));
+        check(bool(out),"archive write failed");position+=v.size();
+    };
+    S header="GHX1";le(header,reader.revision()+1);write(header);
+    PageSpool spool(reader.directory_page_rows(),reader.indexed());
+    remaining=limit;U used=0;
+    for(std::size_t i=0;i<reader.blocks();++i){
+        auto block=raw_block(i,remaining);
+        auto physical=reader.compact_block_bytes(i);
+        auto payload=encode_trained(block.first,models);
+        S replacement;
+        if(!payload.empty()){
+            replacement.push_back(char(27));var(replacement,block.second);var(replacement,block.first.size());
+            replacement+=hash(block.first);replacement+=payload;
+        }
+        spool.append(position,reader.indexed()?reader.block_bounds(i):std::array<S,3>{});
+        if(!replacement.empty() && replacement.size()<physical.size()){write(replacement);++used;}
+        else write(physical);
+    }
+    check(limit-remaining==count,"candidate count mismatch");
+    spool.flush();auto end=position;
+    check(spool.bytes<=std::numeric_limits<U>::max()-end,"directory offset overflow");
+    auto directory=end+spool.bytes;
+    auto digest=spool.finish(end,write);
+    S meta="{\"chart\":";
+    append_bounded(meta,reader.chart_json());
+    append_bounded(meta,",\"notes\":"+std::to_string(count)+
+        ",\"blocks\":"+std::to_string(reader.blocks())+
+        ",\"page_rows\":"+std::to_string(reader.directory_page_rows())+
+        ",\"block_end\":"+std::to_string(end)+
+        ",\"directory\":"+std::to_string(directory)+
+        ",\"directory_sha256\":\""+digest+"\",\"indexed\":"+
+        (reader.indexed()?"true":"false"));
+    if(reader.revision()==6){
+        SectionSpool sections(reader.section_page_rows());
+        U left=reader.sections();
+        for(U i=0;i<reader.section_pages();++i){
+            auto page=reader.stored_section_page(i);
+            auto n=std::min<U>(left,reader.section_page_rows());
+            sections.append_stored(page.bytes,page.raw_size,n);left-=n;
+        }
+        check(!left,"section page count mismatch");
+        append_bounded(meta,sections.finish(position,write));
+    }
+    append_bounded(meta,",\"models\":[");
+    for(unsigned i=0;i<5;++i){
+        if(i)append_bounded(meta,",");
+        append_bounded(meta,"[");
+        for(unsigned b=0;b<256;++b){
+            if(b)append_bounded(meta,",");
+            append_bounded(meta,std::to_string(models[i][b]));
+        }
+        append_bounded(meta,"]");
+    }
+    append_bounded(meta,"]}");
+    S root(1,char(0));le(root,meta.size(),8);
+    auto compressed=compress_manifest(meta,0);
+    if(!compressed.empty()){root[0]=1;root+=compressed;}else root+=meta;
+    auto offset=position;write(root);
+    S footer=reader.revision()==6?"GHP7":"GHP5";
+    le(footer,offset,8);le(footer,root.size(),8);footer+=hash(root);write(footer);
+    out.flush();check(bool(out),"archive flush failed");
+    return used;
 }
 struct Writer::Impl {
     std::ostream& out;
