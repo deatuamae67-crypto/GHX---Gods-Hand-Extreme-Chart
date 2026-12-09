@@ -80,7 +80,7 @@ class IEEETests(unittest.TestCase):
         raw=make_rows(tokens)
         raw+=make_rows(tokens[-1:]*2)
         old_id,old=ghx.compress(raw,"v12-absolute")
-        new_id,new=ghx.compress(raw,"absolute")
+        new_id,new=ghx.compress(raw,"v13-absolute")
         self.assertLessEqual(old_id,16)
         self.assertEqual(new_id,17)
         self.assertLess(len(new),len(old))
