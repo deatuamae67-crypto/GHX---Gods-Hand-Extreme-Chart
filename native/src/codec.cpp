@@ -467,13 +467,27 @@ S entropy_numeric(V data,U rows,bool high=false,bool compact=false) {
     }
     return out;
 }
-S binary_columns(V data,std::size_t n,unsigned max_mode=1,bool high=false,bool compact=false,bool patched=false) {
+S binary_columns(V data,std::size_t n,unsigned max_mode=1,bool high=false,bool compact=false,bool patched=false,bool compact_header=false) {
     Cursor c{data};U rows=c.var();
     check(rows>0 && rows<=n/8,"invalid binary row count");
     struct Entry {unsigned mode,codec;U length,stored;};
     std::array<Entry,5> entries{};
     for(unsigned i=0;i<5;++i) {
-        auto& e=entries[i];e.mode=c.byte();e.codec=c.byte();e.length=c.var();e.stored=c.var();
+        auto& e=entries[i];
+        if(compact_header){
+            auto flag=c.byte();e.mode=(flag>>5)&3;e.codec=flag&31;
+            bool same=(flag&128)!=0;
+            if(i<4)e.stored=c.var();
+            if(!same)e.length=c.var();
+            if(i==4){
+                U previous=0;
+                for(unsigned j=0;j<4;++j)previous+=entries[j].stored;
+                check(previous<=data.size()-c.pos,"invalid compact directory extent");
+                e.stored=data.size()-c.pos-previous;
+            }
+            if(same)e.length=e.stored;
+            check((same || e.length!=e.stored) && (e.codec!=0 || e.length==e.stored),"noncanonical compact length");
+        }else{e.mode=c.byte();e.codec=c.byte();e.length=c.var();e.stored=c.var();}
         check(e.mode<=max_mode && (!e.mode || (i>=1 && i<=3)) && (subcodec(e.codec) || (high && e.codec==20) || (compact && e.codec==21)) &&
               e.stored>0 && e.stored<=e.length && e.length<=max_block,"invalid binary directory");
     }
@@ -526,6 +540,7 @@ std::string decode_block(unsigned codec,V data,std::size_t expected) {
         }
         case 22: return binary_columns(data,expected,3,true,true);
         case 23: return binary_columns(data,expected,3,true,true,true);
+        case 24: return binary_columns(data,expected,3,true,true,true,true);
         case 11: case 15: return mixed(data,expected,codec==15);
         case 4: case 5: case 6: case 8: case 10: case 14: {
             Cursor c{data}; auto size=c.little(4);

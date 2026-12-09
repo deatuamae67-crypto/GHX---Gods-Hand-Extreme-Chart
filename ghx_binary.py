@@ -233,13 +233,35 @@ def encode(raw,filtered,choose,ieee_candidates=None,entropy_candidates=None,patc
     return bytes(head+body)
 
 
-def decode(data,expected,unpack,expand_ieee=None,expand_entropy=None,context_decode=None,lzma_decode=None,patched=False):
+def compact_directory(data):
+    """Reframe an existing binary directory without re-encoding its streams."""
+    cur=c.Cursor(data);head=bytearray();count=cur.var();c.put(head,count)
+    for i in range(5):
+        mode,codec=cur.take(2);n=cur.var();stored=cur.var()
+        if mode>3 or codec>31 or not 0<stored<=n<=LIMIT:
+            raise ValueError("invalid source directory")
+        same=n==stored
+        head.append(mode<<5|codec|(128 if same else 0))
+        if i<4:c.put(head,stored)
+        if not same:c.put(head,n)
+    return bytes(head)+cur.take(len(data)-cur.pos)
+
+
+def decode(data,expected,unpack,expand_ieee=None,expand_entropy=None,context_decode=None,lzma_decode=None,patched=False,compact_header=False):
     cur=c.Cursor(data);count=cur.var()
     if not 0<count<=expected//8:raise ValueError("invalid binary row count")
     entries=[]
     for i in range(5):
-        mode,codec=cur.take(2);n=cur.var();stored=cur.var()
-        if mode not in ((0,1,2,3) if expand_entropy is not None else (0,1,2) if expand_ieee is not None else (0,1)) or (mode and i not in (1,2,3)) or (codec not in SUB and not (codec==20 and context_decode is not None) and not (codec==21 and lzma_decode is not None)) or not 0<stored<=n<=LIMIT:
+        if compact_header:
+            flag=cur.take(1)[0];mode=(flag>>5)&3;codec=flag&31;same=bool(flag&128)
+            stored=cur.var() if i<4 else len(data)-cur.pos-sum(e[3] for e in entries)
+            if not same:
+                n=cur.var()
+                if i==4:stored=len(data)-cur.pos-sum(e[3] for e in entries)
+                if n==stored:raise ValueError("noncanonical compact length")
+            else:n=stored
+        else:mode,codec=cur.take(2);n=cur.var();stored=cur.var()
+        if mode not in ((0,1,2,3) if expand_entropy is not None else (0,1,2) if expand_ieee is not None else (0,1)) or (mode and i not in (1,2,3)) or (codec not in SUB and not (codec==20 and context_decode is not None) and not (codec==21 and lzma_decode is not None)) or not 0<stored<=n<=LIMIT or (compact_header and codec==0 and n!=stored):
             raise ValueError("invalid binary entry")
         entries.append((mode,codec,n,stored))
     columns=[]
