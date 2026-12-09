@@ -23,6 +23,7 @@ import ghx_entropy
 import ghx_context
 import ghx_lzma
 import ghx_cross
+import ghx_predictor
 import ghx_preset
 import ghx_segment
 from ghx_limits import manifest_budget, DEFAULT_MANIFEST_BYTES, COMPRESSED_MANIFEST_MAX
@@ -222,11 +223,13 @@ def sections_of(chart):
     return sections
 
 
-PROFILES = ("fast", "balanced", "legacy-max", "max", "v02-absolute", "v03-absolute", "v04-absolute", "v11-absolute", "v12-absolute", "v13-absolute", "v14-absolute", "v20-absolute", "v21-absolute", "v22-absolute", "v23-absolute", "v25-absolute", "v26-absolute", "absolute")
+PROFILES = ("fast", "balanced", "legacy-max", "max", "v02-absolute", "v03-absolute", "v04-absolute", "v11-absolute", "v12-absolute", "v13-absolute", "v14-absolute", "v20-absolute", "v21-absolute", "v22-absolute", "v23-absolute", "v25-absolute", "v26-absolute", "v38-absolute", "absolute")
 
 
 def compress(raw, profile):
     """Select the smallest complete payload, including filter framing."""
+    new_predictor=profile=="absolute"
+    if profile=="v38-absolute":profile="absolute"
     best = (0, raw)
 
     def offer(codec, data):
@@ -431,12 +434,21 @@ def compress(raw, profile):
                 if len(candidate)<len(best[1]) and decompress(25,candidate,len(raw))==raw:offer(25,candidate)
             except ValueError:
                 pass
+    if new_predictor:
+        for policy in ("fixed","context","all"):
+            try:
+                candidate,_=ghx_predictor.encode(raw,policy,True)
+                if len(candidate)<len(best[1]) and ghx_predictor.decode(candidate,len(raw),decompress)==raw:
+                    offer(30,candidate)
+            except ValueError:pass
     return best
 
 
 def decompress(codec, packed, size):
     if not 0 < size <= MAX_BLOCK:
         fail("invalid decoded size")
+    if codec == 30:
+        return ghx_predictor.decode(packed,size,decompress)
     if codec == 21:
         if not packed:fail("missing raw LZMA2 mode")
         if packed[0]==0:return ghx_lzma.decode(packed[1:],size)

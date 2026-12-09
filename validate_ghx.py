@@ -771,7 +771,71 @@ def inverse_raw_lzma(data,n):
     return decoded
 
 
+def inverse_predictor(data,expected):
+    require(0<expected<=8*1024**2 and 0<len(data)<=8*1024**2,"invalid predictor size")
+    def byte(it):
+        x=next(it,None);require(x is not None,"truncated predictor byte");return x
+    def var(it):
+        u=0
+        for i in range(10):
+            b=byte(it);require(i<9 or b<=1,"predictor varint overflow")
+            u+=(b%128)*128**i
+            if b<128:
+                require(not i or b!=0,"noncanonical predictor integer");return u
+        raise ValueError("unterminated predictor integer")
+    def signed(it):
+        u=var(it);return u//2 if u%2==0 else -(u//2)-1
+    def blob(it):
+        n=var(it);require(n<=1024**2,"predictor literal too large")
+        return bytes(byte(it) for _ in range(n))
+    header=iter(data);rows=var(header);require(0<rows<=expected//8,"invalid predictor rows")
+    entries=[]
+    for _ in range(5):
+        codec=byte(header);n=var(header);stored=var(header)
+        require(codec in (0,1,2,3) and rows<=n<=8*1024**2 and 0<stored<=n,"invalid predictor directory")
+        entries.append((codec,n,stored))
+    require(sum(e[1] for e in entries)<=8*1024**2,"predictor columns too large")
+    streams=[iter(decode(codec,bytes(byte(header) for _ in range(stored)),n)) for codec,n,stored in entries]
+    require(next(header,None) is None,"trailing predictor data")
+    modes=[byte(streams[i]) for i in (1,2,3)]
+    require(all(m<=11 for m in modes) and modes[1] in (0,1,2,3,4,10),"invalid predictor modes")
+    states=[{},{},{}];orders=[0,0,0]
+    def numeric(index,i,lane=b""):
+        mode=modes[index];it=streams[index+1]
+        if i%128==0:
+            orders[index]=byte(it) if mode>=10 else mode%5
+            require(orders[index]<=4,"invalid predictor order")
+        scale=byte(it)
+        if scale==13:return blob(it)
+        require(scale<=12,"invalid predictor scale")
+        h=0
+        if 5<=mode<=9 or mode==11:
+            for b in lane:h=(31*h+b)%16
+        hist=states[index].setdefault((h,scale),[])
+        diff=list(reversed(hist));p=0
+        for _ in range(min(orders[index],len(diff))):
+            p+=diff[0];diff=[a-b for a,b in zip(diff,diff[1:])]
+        n=p+signed(it);require(abs(n)<=10**18,"predictor coefficient overflow")
+        hist.append(n)
+        if len(hist)>4:hist.pop(0)
+        whole,frac=divmod(abs(n),10**scale)
+        text=("-" if n<0 else "")+str(whole)
+        if scale:text+="."+str(frac).rjust(scale,"0")
+        return text.encode("ascii")
+    out=bytearray();section=0
+    for i in range(rows):
+        section+=signed(streams[0]);require(0<=section<2**32,"invalid section")
+        lane=numeric(1,i);time=numeric(0,i,lane);sustain=numeric(2,i,lane);tail=blob(streams[4])
+        require(not tail or tail[0]==44,"invalid suffix")
+        n=4+len(time)+len(lane)+len(sustain)+len(tail)
+        require(n<=1024**2 and len(out)+8+n<=expected,"predictor output exceeds bound")
+        out+=struct.pack("<II",section,n)+b"["+time+b","+lane+b","+sustain+tail+b"]"
+    require(len(out)==expected and all(next(it,None) is None for it in streams),"predictor extent mismatch")
+    return bytes(out)
+
+
 def decode(codec, data, n):
+    if codec==30:return inverse_predictor(data,n)
     if codec==21:
         require(bool(data),"missing raw LZMA2 mode")
         if data[0]==0:return inverse_raw_lzma(data[1:],n)
