@@ -6,6 +6,7 @@ from pathlib import Path
 import tempfile
 from time import perf_counter
 import random
+import struct
 
 import ghx
 import ghx_thr as thr
@@ -21,6 +22,8 @@ def fixture(path,kind,n):
             if kind=="regular":note=[i*125,i%4,0]
             elif kind=="dense":note=[i//100,i%8,0]
             elif kind=="typed":note=[i*125,i%8,rng.randrange(4)*125,rng.choice(["Normal","Alt","Custom"])]
+            elif kind=="ieee-exact":note=[Decimal.from_float(i*3+rng.random()*2),rng.randrange(8),
+                                        Decimal.from_float(struct.unpack("<f",struct.pack("<f",rng.random()*100))[0])]
             else:note=[Decimal(i*8+rng.randrange(8))/8,rng.randrange(8),Decimal(rng.randrange(1000))/8]
             f.write(ghx.encode_json(note))
         f.write("]}]}}")
@@ -33,15 +36,15 @@ def main():
     if not 1<=args.notes<=100000:p.error("notes must be 1..100000")
     with tempfile.TemporaryDirectory() as tmp:
         root=Path(tmp)
-        for kind in ("regular","dense","typed","irregular"):
+        for kind in ("regular","dense","typed","irregular","ieee-exact"):
             src=root/(kind+".json")
             fixture(src,kind,args.notes)
-            baseline=root/(kind+"-v11.ghx")
+            baseline=root/(kind+"-v12.ghx")
             start=perf_counter()
-            ghx.pack(src,baseline,"v11-absolute")
+            ghx.pack(src,baseline,"v12-absolute")
             assert ghx.verify(baseline,src)==args.notes
             assert validate_ghx.validate(baseline)["actual_notes"]==args.notes
-            print(json.dumps({"fixture":kind,"format":"GHX v0.11","notes":args.notes,
+            print(json.dumps({"fixture":kind,"format":"GHX v0.12","notes":args.notes,
                               "bytes":baseline.stat().st_size,"seconds":perf_counter()-start,"verified":True}),flush=True)
             archive=root/(kind+".ghx")
             start=perf_counter()

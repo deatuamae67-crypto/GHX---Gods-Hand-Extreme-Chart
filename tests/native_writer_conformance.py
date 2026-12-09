@@ -11,6 +11,7 @@ import ghx
 import ghx_edit
 import validate_ghx
 from native_conformance import rows as fixture_rows
+from test_ieee import exact_tokens, make_rows
 
 
 def main():
@@ -30,11 +31,25 @@ def main():
         fixture=root/"raw.bin"
         fixture.write_bytes(raw)
         subprocess.run([str(args.encoder_test.resolve()),str(fixture),str(root)],check=True,timeout=120)
-        for codec in range(17):
+        for codec in range(18):
             packed=(root/f"{codec}.bin").read_bytes()
             assert ghx.decompress(codec,packed,len(raw))==raw,codec
             assert validate_ghx.decode(codec,packed,len(raw))==raw,codec
             print("native encoder codec",codec,"verified by both Python decoders",flush=True)
+        # A second native-encoded fixture must exercise IEEE mode, not just legacy columns.
+        import ghx_columns
+        raw=make_rows(exact_tokens(500))
+        fixture.write_bytes(raw)
+        subprocess.run([str(args.encoder_test.resolve()),str(fixture),str(root)],check=True,timeout=120)
+        packed=(root/"17.bin").read_bytes()
+        cursor=ghx_columns.Cursor(packed);cursor.var()
+        modes=[]
+        for _ in range(5):
+            mode,codec=cursor.take(2);modes.append(mode);cursor.var();cursor.var()
+        assert modes[1]==2,modes
+        assert ghx.decompress(17,packed,len(raw))==raw
+        assert validate_ghx.decode(17,packed,len(raw))==raw
+        print("native IEEE encoder mode 2 verified",flush=True)
         src=root/"source.json"
         rng=random.Random(921)
         rows=[[i*125,i%8,0,"Normal",{"tag":"a,b"}] for i in range(600)]

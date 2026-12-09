@@ -6,6 +6,8 @@ on:
       - 'ghx*.py'
       - 'tests/test_edit.py'
       - 'tests/test_binary.py'
+      - 'tests/test_ieee.py'
+      - 'validate_ghx.py'
       - 'tests/native_conformance.py'
       - 'tests/temporal_conformance.py'
       - 'tests/native_writer_conformance.py'

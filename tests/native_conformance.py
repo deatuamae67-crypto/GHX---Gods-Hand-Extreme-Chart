@@ -18,6 +18,8 @@ import ghx_rans
 import ghx_mixed
 import ghx_arithmetic
 import ghx_binary
+import ghx_ieee
+from test_ieee import exact_tokens, forced as force_ieee
 from test_binary import make_rows, forced
 
 
@@ -69,7 +71,8 @@ def codecs(raw):
             (10,prefix+ghx_rans.encode(f)),(11,dictionary_mixed),
             (12,ghx_mixed.context_encode(raw)),(13,ghx_arithmetic.encode(raw)),
             (14,prefix+ghx_arithmetic.encode(f)),(15,ghx_mixed.compact(mixed)),
-            (16,ghx_binary.encode(raw,f,lambda d:min([(0,d),(1,zlib.compress(d))],key=lambda x:len(x[1]))))]
+            (16,ghx_binary.encode(raw,f,lambda d:min([(0,d),(1,zlib.compress(d))],key=lambda x:len(x[1])))),
+            (17,ghx_binary.encode(raw,f,lambda d:min([(0,d),(1,zlib.compress(d))],key=lambda x:len(x[1])),ghx_ieee.candidates))]
 
 
 def main():
@@ -115,6 +118,13 @@ def main():
             path.write_bytes(archive([(16,binary_raw,packed,len(tokens))]))
             assert run("records",path)==binary_raw
             print("native binary predictor",numeric[2],"method",numeric[3],"OK",flush=True)
+        tokens=exact_tokens(257)+[b"-0",b"0",b"0.125",b"-0.125"]
+        ieee_raw=make_rows(tokens)
+        for numeric in ghx_ieee.candidates(tokens):
+            packed=force_ieee(ieee_raw,numeric)
+            path.write_bytes(archive([(17,ieee_raw,packed,len(tokens))]))
+            assert run("records",path)==ieee_raw
+            print("native IEEE predictor",numeric[1],"method",numeric[2],"OK",flush=True)
         # Multiple blocks, global ordering, empty chart and truncation.
         first=b"".join(struct.pack("<II",0,len(n))+n for n in (b"[0,0,0]",b"[1,0,0]"))
         second=struct.pack("<II",1,7)+b"[2,1,0]"
@@ -136,7 +146,7 @@ def main():
         # Real encoder output, including identical duplicates and exact decimals.
         src=Path(tmp)/"source.json"
         src.write_text('{"song":{"notes":[{"sectionNotes":[[1.234567890123456789,0,0],[1.234567890123456789,0,0],[2,1,0,"x"]]}]}}',encoding="utf-8")
-        for profile in ("legacy-max","v02-absolute","v03-absolute","v04-absolute","v11-absolute","absolute"):
+        for profile in ("legacy-max","v02-absolute","v03-absolute","v04-absolute","v11-absolute","v12-absolute","absolute"):
             ghx.pack(src,path,profile,32)
             expected=bytearray()
             with ghx.Reader(path) as reader:
