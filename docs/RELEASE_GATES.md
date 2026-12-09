@@ -218,3 +218,10 @@ banks. The editor verifies the complete source and result, so it avoids
 unnecessary recompression but not complete record validation. GHXH is
 edited through extraction and subsequent re-indexing. CI conformance and
 real-scale benchmarks remain required. See [NATIVE_EDIT.md](NATIVE_EDIT.md).
+
+## v0.36 — adaptive regional model research
+
+The cost experiment adds explicit per-block and per-column bank selection,
+charges selector bytes and complete container metadata, and supports
+section-paged revision 6 baselines. Both inverse paths check exact records.
+No experimental codec or revision is published. See [REGIONAL_ADAPTIVE.md](REGIONAL_ADAPTIVE.md).

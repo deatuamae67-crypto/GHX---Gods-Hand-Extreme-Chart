@@ -5,6 +5,8 @@ import ghx
 import ghx_paged as paged
 import regional_models as regional
 import train_models
+import ghx_trained as trained
+import validate_paged
 from test_trained import raw_archive,fixture
 
 
@@ -31,6 +33,43 @@ class RegionalTests(unittest.TestCase):
             self.assertEqual([x["banks"] for x in report["candidates"]],[1,2,4,8])
             with self.assertRaises(ValueError):regional.evaluate(base,599)
             with self.assertRaises(ValueError):regional.evaluate(base,600,(3,))
+    def test_adaptive_selectors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);src=root/"chart.json";notes=fixture(src,600)
+            base=root/"base.ghx";raw_archive(base,notes,rows=16)
+            with paged.PagedReader(base) as r:
+                codec,n,size,digest,payload=r.block_payload(0)
+                raw=r.decode_payload(codec,payload,size)
+            columns=trained.columns(raw)
+            banks=[[[16]*256 for _ in range(5)],
+                   [trained.normalize([stream.count(b) for b in range(256)]) for stream in columns[1]]]
+            encodings,block,column=regional.select_models(columns,banks)
+            self.assertEqual(len(block),1+min(map(len,encodings)))
+            for mode,data in (("block",block),("column",column)):
+                for independent in (False,True):
+                    self.assertEqual(regional.decode_selected(data,size,banks,mode,independent),raw)
+            for mode,bad in (("block",b"\\xff"+block[1:]),("column",b"\\xff\\xff"+column[2:]),
+                             ("column",b"\\x00"),("block",b"")):
+                with self.assertRaises(ValueError):regional.decode_selected(bad,size,banks,mode)
+            report=regional.evaluate(base,600,adaptive=True)
+            self.assertEqual(len(report["candidates"]),10)
+            self.assertEqual(report["hypothetical_gain_bytes"],
+                report["smallest_production_cost"]["candidate_bytes"]-report["smallest_cost"]["candidate_bytes"])
+            for c in report["candidates"]:
+                self.assertEqual(c["selector_bytes"],c["trained_blocks"]*{"implicit":0,"block":1,"column":2}[c["assignment"]])
+            self.assertFalse(report["published_archive"])
+            self.assertEqual(validate_paged.validate(base)["record_sha256"],report["record_sha256"])
+    def test_section_layout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);src=root/"chart.json";fixture(src,600)
+            base=root/"section.ghx";dest=root/"trained.ghx"
+            paged.pack(src,base,"fast",1024,7,True,600,False,True,1)
+            report=regional.evaluate(base,600,adaptive=True)
+            actual=train_models.train(base,dest,600,force=True)
+            self.assertEqual(report["source_revision"],6)
+            self.assertEqual(report["candidates"][0]["wire_status"],"revision7")
+            self.assertEqual(report["candidates"][0]["candidate_bytes"],actual["candidate_bytes"])
+            self.assertEqual(validate_paged.validate(base),validate_paged.validate(dest))
     def test_empty(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);src=root/"empty.json";src.write_text('{"song":{"notes":[]}}')

@@ -27,3 +27,5 @@ jobs:
       - run: python -m unittest discover -s tests -p test_regional.py -v
       - run: python regional_benchmark.py --notes 20000
       - run: python regional_benchmark.py --notes 800 --profile absolute --block-target 2048
+      - run: python regional_benchmark.py --notes 12000 --adaptive --block-target 4096
+      - run: python regional_benchmark.py --notes 3000 --adaptive --block-target 1024 --section-rows 1
