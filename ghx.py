@@ -16,6 +16,7 @@ import ghx_columns
 import ghx_rans
 import ghx_mixed
 import ghx_arithmetic
+import ghx_index
 
 try:
     import zstandard as zstd
@@ -395,17 +396,18 @@ def distinct(source, destination):
         fail("source and destination must differ")
 
 
-def pack(source, destination, profile="balanced", block_size=1 << 20):
+def pack(source, destination, profile="balanced", block_size=1 << 20, indexed=False):
     if profile not in PROFILES or not 1 <= block_size <= MAX_BLOCK:
         fail("invalid compression settings")
     distinct(source, destination)
     offsets, raw = [], bytearray()
+    temporal, bounds = [], ghx_index.Bounds()
     count = total = 0
     with open(source, encoding="utf-8") as src, atomic_output(destination) as out:
-        out.write(HEADER.pack(b"GHX1", 1))
+        out.write(HEADER.pack(b"GHX1", 2 if indexed else 1))
 
         def flush():
-            nonlocal count
+            nonlocal count, bounds
             if not count:
                 return
             data = bytes(raw)
@@ -414,6 +416,11 @@ def pack(source, destination, profile="balanced", block_size=1 << 20):
             out.write(BLOCK.pack(b"BLK1", codec, b"\0" * 3, count,
                                  len(data), len(stored), digest(data)))
             out.write(stored)
+            if indexed:
+                entry = bounds.values()
+                ghx_index.parse_entry(entry)
+                temporal.append(entry)
+                bounds = ghx_index.Bounds()
             raw.clear()
             count = 0
 
@@ -425,14 +432,18 @@ def pack(source, destination, profile="balanced", block_size=1 << 20):
             record = RECORD.pack(section, len(payload)) + payload
             if raw and len(raw) + len(record) > block_size:
                 flush()
+            if indexed:
+                bounds.add(note)
             raw.extend(record)
             count += 1
             total += 1
 
         chart = parse_chart(src, emit)
         flush()
-        manifest = encode_json({"chart": chart, "blocks": offsets,
-                                "notes": total}).encode("utf-8")
+        meta = {"chart": chart, "blocks": offsets, "notes": total}
+        if indexed:
+            meta["temporal"] = temporal
+        manifest = encode_json(meta).encode("utf-8")
         if len(manifest) > MAX_META:
             fail("manifest exceeds limit")
         offset = out.tell()
@@ -441,7 +452,7 @@ def pack(source, destination, profile="balanced", block_size=1 << 20):
     return total
 
 
-def optimize(source, destination, profile="absolute", block_sizes=(262144, 1048576, 4194304, 8388608)):
+def optimize(source, destination, profile="absolute", block_sizes=(262144, 1048576, 4194304, 8388608), indexed=False):
     """Finite full-container search. Verify the winner before atomic publication."""
     distinct(source, destination)
     sizes = tuple(sorted(set(block_sizes)))
@@ -453,7 +464,7 @@ def optimize(source, destination, profile="absolute", block_sizes=(262144, 10485
         best = None
         total = None
         for size in sizes:
-            count = pack(source, candidate, profile, size)
+            count = pack(source, candidate, profile, size, indexed=indexed)
             if total is not None and count != total:
                 fail("source changed during search")
             total = count
@@ -495,7 +506,8 @@ class Reader:
 
     def _open(self):
         f = self.file
-        if HEADER.unpack(exact_read(f, HEADER.size)) != (b"GHX1", 1):
+        magic, self.revision = HEADER.unpack(exact_read(f, HEADER.size))
+        if magic != b"GHX1" or self.revision not in (1, 2):
             fail("unsupported GHX header")
         size = f.seek(0, os.SEEK_END)
         if size < HEADER.size + FOOTER.size:
@@ -510,7 +522,8 @@ class Reader:
         if digest(raw) != checksum:
             fail("manifest hash mismatch")
         self.manifest = decode_json(raw)
-        if not isinstance(self.manifest, dict) or set(self.manifest) != {"chart", "blocks", "notes"}:
+        keys = {"chart", "blocks", "notes"} | ({"temporal"} if self.revision == 2 else set())
+        if not isinstance(self.manifest, dict) or set(self.manifest) != keys:
             fail("invalid manifest")
         self.chart = self.manifest["chart"]
         self.sections = sections_of(self.chart)
@@ -519,6 +532,12 @@ class Reader:
         self.end = start
         if type(self.total) is not int or self.total < 0 or not isinstance(self.offsets, list):
             fail("invalid manifest counts")
+        self.temporal = None
+        if self.revision == 2:
+            entries = self.manifest["temporal"]
+            if not isinstance(entries, list) or len(entries) != len(self.offsets):
+                fail("invalid temporal index length")
+            self.temporal = [ghx_index.parse_entry(entry) for entry in entries]
         previous = HEADER.size - 1
         for offset in self.offsets:
             if type(offset) is not int or not previous < offset < start:
@@ -542,6 +561,7 @@ class Reader:
         if digest(raw) != checksum:
             fail("block hash mismatch")
         pos = 0
+        bounds = ghx_index.Bounds() if self.temporal is not None else None
         for _ in range(count):
             if pos + RECORD.size > len(raw):
                 fail("truncated record")
@@ -552,10 +572,14 @@ class Reader:
                 fail("invalid record length or section")
             note = decode_json(raw[pos:pos + length])
             validate_note(note)
+            if bounds is not None:
+                bounds.add(note)
             pos += length
             yield section, note
         if pos != len(raw):
             fail("trailing block data")
+        if bounds is not None and (bounds.low, bounds.high, bounds.end) != self.temporal[i]:
+            fail("temporal index differs from actual records")
 
     def records(self, limit=DEFAULT_LIMIT):
         if type(limit) is not int or limit < 0 or self.total > limit:
@@ -649,6 +673,7 @@ def main():
     p.add_argument("--block-size", type=int, default=1 << 20, help="target uncompressed bytes per block")
     p.add_argument("--optimize-blocks", nargs="+", type=int,
                    help="try these block targets and retain the smallest complete GHX")
+    p.add_argument("--indexed", action="store_true", help="write revision 2 with persistent temporal bounds")
     for command in ("unpack", "verify"):
         p = sub.add_parser(command)
         p.add_argument("source")
@@ -663,10 +688,10 @@ def main():
     try:
         if args.command == "pack":
             if args.optimize_blocks:
-                n, size = optimize(args.source, args.destination, args.profile, args.optimize_blocks)
+                n, size = optimize(args.source, args.destination, args.profile, args.optimize_blocks, indexed=args.indexed)
                 print("Winning block target:", size)
             else:
-                n = pack(args.source, args.destination, args.profile, args.block_size)
+                n = pack(args.source, args.destination, args.profile, args.block_size, indexed=args.indexed)
         elif args.command == "unpack":
             n = unpack(args.source, args.destination, args.max_notes)
         elif args.command == "verify":
@@ -674,6 +699,7 @@ def main():
         else:
             with Reader(args.source) as reader:
                 print(json.dumps({"declared_notes": reader.total, "blocks": len(reader.offsets),
+                                  "revision": reader.revision, "indexed": reader.temporal is not None,
                                   "status": "manifest checked; records not yet verified"}))
             return 0
         print("OK:", n, "individual notes")
