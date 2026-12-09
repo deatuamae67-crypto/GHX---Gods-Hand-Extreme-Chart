@@ -1,3 +1,4 @@
+#include "context_model.hpp"
 #include "ghx/codec.hpp"
 #include "ieee.hpp"
 #include <algorithm>
@@ -147,6 +148,27 @@ S arithmetic(V data,std::size_t n) {
             prefix=2*prefix+unsigned(bit);
         }
         byte=char(prefix-256); h=((h<<8)|(prefix-256))&0xffffff;
+    }
+    check(c.done() && code==0,"invalid arithmetic termination"); return out;
+}
+S high_context(V data,std::size_t n) {
+    Cursor c{data}; check(c.byte()==0,"invalid arithmetic prefix");
+    U code=0; for(unsigned i=0;i<4;++i) code=(code<<8)|c.byte();
+    U range=0xffffffffu;
+    check(code<range,"invalid arithmetic state");
+    detail::ContextModel model; S out(n,'\0');
+    for(auto& byte:out) {
+        unsigned prefix=1;
+        for(unsigned bitpos=0;bitpos<8;++bitpos) {
+            unsigned p=model.predict(prefix);
+            U bound=(range>>12)*p; bool bit=code>=bound;
+            if(bit) { code-=bound; range-=bound; } else range=bound;
+            while(range<(1u<<24)) { range<<=8; code=(code<<8)|c.byte(); }
+            check(code<range,"arithmetic state outside interval");
+            model.update(unsigned(bit));
+            prefix=2*prefix+unsigned(bit);
+        }
+        byte=char(prefix-256);model.finish(prefix-256);
     }
     check(c.done() && code==0,"invalid arithmetic termination"); return out;
 }
@@ -407,20 +429,21 @@ S entropy_numeric(V data,U rows) {
     }
     return out;
 }
-S binary_columns(V data,std::size_t n,unsigned max_mode=1) {
+S binary_columns(V data,std::size_t n,unsigned max_mode=1,bool high=false) {
     Cursor c{data};U rows=c.var();
     check(rows>0 && rows<=n/8,"invalid binary row count");
     struct Entry {unsigned mode,codec;U length,stored;};
     std::array<Entry,5> entries{};
     for(unsigned i=0;i<5;++i) {
         auto& e=entries[i];e.mode=c.byte();e.codec=c.byte();e.length=c.var();e.stored=c.var();
-        check(e.mode<=max_mode && (!e.mode || (i>=1 && i<=3)) && subcodec(e.codec) &&
+        check(e.mode<=max_mode && (!e.mode || (i>=1 && i<=3)) && (subcodec(e.codec) || (high && e.codec==20)) &&
               e.stored>0 && e.stored<=e.length && e.length<=max_block,"invalid binary directory");
     }
     std::array<S,5> columns;std::array<V,5> views;U total=24;
     for(unsigned i=0;i<5;++i) {
         auto e=entries[i];
-        auto raw=decode_block(e.codec,c.take(static_cast<std::size_t>(e.stored)),static_cast<std::size_t>(e.length));
+        auto payload=c.take(static_cast<std::size_t>(e.stored));
+        auto raw=e.codec==20?high_context(payload,static_cast<std::size_t>(e.length)):decode_block(e.codec,payload,static_cast<std::size_t>(e.length));
         columns[i]=e.mode==3?entropy_numeric(raw,rows):e.mode==2?ieee_numeric(raw,rows):e.mode?binary_numeric(raw,rows):std::move(raw);views[i]=columns[i];
         total+=columns[i].size();check(total<=max_block,"expanded binary columns exceed limit");
     }
@@ -455,6 +478,7 @@ std::string decode_block(unsigned codec,V data,std::size_t expected) {
         case 17: return binary_columns(data,expected,2);
         case 18: return binary_columns(data,expected,3);
         case 19: return cross_columns(data,expected);
+        case 20: return binary_columns(data,expected,3,true);
         case 11: case 15: return mixed(data,expected,codec==15);
         case 4: case 5: case 6: case 8: case 10: case 14: {
             Cursor c{data}; auto size=c.little(4);

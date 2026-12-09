@@ -498,7 +498,44 @@ def inverse_ieee(data, rows):
     return bytes(out)
 
 
-def inverse_binary(data, expected, ieee=False, entropy=False):
+def inverse_high_context(data,size):
+    """Independent inverse of the order 0..5 context stream."""
+    require(0<size<=8*1024**2 and len(data)>=5 and data[0]==0,"invalid context framing")
+    tables=[bytearray(n*2) for n in (256,65536,65536,65536,65536,65536)]
+    code=int.from_bytes(data[1:5],"big");width=2**32-1;pos=5
+    require(code<width,"invalid initial context state")
+    history=0;out=bytearray()
+    for i in range(size):
+        prefix=1
+        for _ in range(8):
+            keys=[prefix]
+            if i:keys.append((history%256)*256+prefix)
+            for order in range(2,min(5,i)+1):
+                suffix=history%256**order
+                keys.append(((suffix*0x9E3779B185EBCA87+prefix*0xC2B2AE3D27D4EB4F)%2**64)//2**48)
+            probability=2048
+            for table,key in zip(tables,keys):
+                zero,one=table[2*key:2*key+2]
+                probability=(probability*4+zero*4096)//(zero+one+4)
+            cut=(width//4096)*max(1,min(4095,probability))
+            digit=int(code>=cut)
+            if digit:width-=cut;code-=cut
+            else:width=cut
+            while width<2**24:
+                require(pos<len(data),"truncated context data")
+                width*=256;code=code*256+data[pos];pos+=1
+            require(code<width,"invalid context interval")
+            for table,key in zip(tables,keys):
+                at=key*2;zero,one=table[at:at+2]
+                if zero+one>=64:zero=(zero+1)//2;one=(one+1)//2
+                table[at]=zero+1-digit;table[at+1]=one+digit
+            prefix=prefix*2+digit
+        out.append(prefix-256);history=(history*256+prefix-256)%2**40
+    require(pos==len(data) and code==0,"invalid context termination")
+    return bytes(out)
+
+
+def inverse_binary(data, expected, ieee=False, entropy=False, high_context=False):
     """Independent inverse of codec 16, with explicit bounded row tokens."""
     limit=8*1024**2
     pos=0
@@ -522,7 +559,7 @@ def inverse_binary(data, expected, ieee=False, entropy=False):
     for i in range(5):
         mode,codec=take(2);length,stored=var(),var()
         require(mode in ((0,1,2,3) if entropy else (0,1,2) if ieee else (0,1)) and (not mode or 1<=i<=3) and
-                codec in (0,1,2,3,7,9,12,13) and 0<stored<=length<=limit,
+                (codec in (0,1,2,3,7,9,12,13) or (codec==20 and high_context)) and 0<stored<=length<=limit,
                 "invalid binary directory")
         entries.append((mode,codec,length,stored))
 
@@ -607,7 +644,8 @@ def inverse_binary(data, expected, ieee=False, entropy=False):
         return bytes(out)
     columns=[]
     for mode,codec,n,stored in entries:
-        column=decode(codec,take(stored),n)
+        payload=take(stored)
+        column=inverse_high_context(payload,n) if codec==20 else decode(codec,payload,n)
         columns.append(inverse_entropy(column,rows) if mode==3 else inverse_ieee(column,rows) if mode==2 else numeric(column) if mode else column)
         require(24+sum(map(len,columns))<=limit,"expanded columns exceed limit")
     require(pos==len(data),"trailing binary directory data")
@@ -645,6 +683,8 @@ def inverse_cross(data,expected):
 
 
 def decode(codec, data, n):
+    if codec == 20:
+        return inverse_binary(data,n,True,True,True)
     if codec == 19:
         return inverse_cross(data,n)
     if codec == 18:
