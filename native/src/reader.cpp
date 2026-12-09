@@ -120,6 +120,7 @@ void note_shape(V data) {
           n.array[2].type==Node::Number,"invalid note fields");
 }
 }
+void validate_note_json(V data) { note_shape(data); }
 Reader::Reader(const std::filesystem::path& path):file_(path,std::ios::binary) {
     check(bool(file_),"cannot open GHX");
     file_.seekg(0,std::ios::end);
