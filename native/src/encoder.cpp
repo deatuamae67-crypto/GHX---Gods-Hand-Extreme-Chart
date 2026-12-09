@@ -248,8 +248,10 @@ EncodedBlock choose(V data,CompressionProfile profile,bool advanced) {
     }
     return best;
 }
-S mixed(V filtered,CompressionProfile profile) {
-    U count=read32(filtered,0);S header,body;var(header,count);std::size_t p=24;
+S mixed(V filtered,CompressionProfile profile,bool compact=true) {
+    U count=read32(filtered,0);S header,body;
+    if(compact) var(header,count);else le(header,count);
+    std::size_t p=24;
     for(unsigned i=0;i<5;++i) {
         auto n=read32(filtered,4+4*i);
         check(n>0 && n<=filtered.size()-p,"invalid column length");
@@ -265,9 +267,13 @@ S mixed(V filtered,CompressionProfile profile) {
                 }
             }
         }
-        header.push_back(char(best.codec|(dict?128:0)));var(header,n);
-        if(dict) var(header,intermediate);
-        var(header,best.payload.size());body+=best.payload;
+        header.push_back(char(best.codec|(dict?128:0)));
+        if(compact) {
+            var(header,n);if(dict) var(header,intermediate);var(header,best.payload.size());
+        } else {
+            le(header,n);le(header,intermediate);le(header,best.payload.size());
+        }
+        body+=best.payload;
     }
     check(p==filtered.size(),"invalid columns");return header+body;
 }
@@ -281,8 +287,7 @@ EncodedBlock encode_block(V raw,CompressionProfile profile) {
     };
     if(profile!=CompressionProfile::fast) {
         auto filtered=filter(raw);
-        if(!filtered.empty() && filtered.size()<=max_block &&
-           decode_block(4,[&]{S p;le(p,filtered.size());p+=deflate_bytes(filtered,1);return p;}(),raw.size())==raw) {
+        if(!filtered.empty() && filtered.size()<=max_block) {
             auto f=choose(filtered,profile,false);
             if(f.codec==1 || f.codec==2 || f.codec==3 || f.codec==7 || f.codec==9 || f.codec==13) {
                 S prefix;le(prefix,filtered.size());prefix+=f.payload;
@@ -294,4 +299,35 @@ EncodedBlock encode_block(V raw,CompressionProfile profile) {
     check(decode_block(best.codec,best.payload,raw.size())==raw,"native encoder roundtrip mismatch");
     return best;
 }
+std::string encode_block_as(unsigned codec,V raw) {
+    check(!raw.empty() && raw.size()<=max_block,"invalid raw block size");
+    auto standard=[&](unsigned id,V input)->S {
+        switch(id) {
+            case 0:return S(input);
+            case 1:return deflate_bytes(input,9);
+            case 2:return bzip(input,9);
+            case 3:return xz(input,6);
+            case 7:return zstd(input,9);
+            case 9:return rans(input);
+            case 12:return context(input);
+            case 13:return arithmetic(input);
+            default:throw std::runtime_error("unsupported byte encoder");
+        }
+    };
+    S result;
+    if(codec==11 || codec==15 || (codec>=4 && codec<=6) || codec==8 || codec==10 || codec==14) {
+        auto filtered=filter(raw);
+        check(!filtered.empty() && filtered.size()<=max_block,"unavailable column transform");
+        if(codec==11 || codec==15) result=mixed(filtered,CompressionProfile::absolute,codec==15);
+        else {
+            auto payload=standard(codec<=6?codec-3:codec-1,filtered);
+            check(!payload.empty(),"codec could not encode filtered input");
+            le(result,filtered.size());result+=payload;
+        }
+    } else result=standard(codec,raw);
+    check(!result.empty() && result.size()<=max_block &&
+          decode_block(codec,result,raw.size())==raw,"forced codec roundtrip or size mismatch");
+    return result;
+}
+
 }
