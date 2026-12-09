@@ -360,3 +360,11 @@ Codec 25 conditions numeric predictors on the current lane, optional
 exact suffix and optional previous lane. It preserves all existing
 record and integrity semantics. Absolute adds sixteen candidate modes;
 v25-absolute excludes the new ID. See [multi-field specification](../docs/MULTIFIELD.md). Synthetic compression tests do not close real-chart or scale gates.
+
+
+## v0.27 — shared preset models
+
+Codec 26 adds eight immutable rANS models to the compact column
+directory. Blocks remain independently decodable, with no external
+model table or prior-block state. Absolute compares the new candidate;
+v26-absolute retains the previous codec set. See [PRESET.md](../docs/PRESET.md). Archive-trained models, real charts, extreme-scale and security gates remain open.

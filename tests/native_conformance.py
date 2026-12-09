@@ -154,6 +154,18 @@ def main():
                     path.write_bytes(archive([(25,record_bytes,bad,count)]))
                     run("validate",path,ok=False)
         print("native codec 25 all 16 modes, exact literals and invalid framing OK",flush=True)
+        from test_preset import fixture as preset_fixture,forced as force_preset
+        record_bytes=preset_fixture()
+        payload=force_preset(record_bytes)
+        path.write_bytes(archive([(26,record_bytes,payload,360)]))
+        assert run("records",path)==record_bytes
+        assert json.loads(run("validate",path))["actual_notes"]==360
+        path.write_bytes(archive([(24,record_bytes,payload,360)]))
+        run("validate",path,ok=False)
+        for bad in (payload[:-1],payload+b"\0"):
+            path.write_bytes(archive([(26,record_bytes,bad,360)]))
+            run("validate",path,ok=False)
+        print("native codec 26 forced preset stream and extent OK",flush=True)
         from test_patched import fixtures as patch_fixtures
         for record_bytes,payload in patch_fixtures():
             count=ghx_columns.Cursor(payload).var()
