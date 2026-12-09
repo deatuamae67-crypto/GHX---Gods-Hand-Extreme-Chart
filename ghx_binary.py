@@ -34,7 +34,40 @@ def unbits(cursor,count,width):
     if acc:raise ValueError("nonzero bit padding")
 
 
-def numeric_candidates(tokens):
+def patched_chunk(values):
+    """One low-bit symbol per row, positive high parts at explicit positions."""
+    width=max(values).bit_length()
+    best=None
+    for w in range(width+1):
+        extra=bytearray();previous=-1;count=0
+        for i,v in enumerate(values):
+            high=v>>w
+            if high:
+                c.put(extra,i-previous);c.put(extra,high)
+                previous=i;count+=1
+        size=1+(len(values)*w+7)//8+1+int(count>=128)+len(extra)
+        if best is None or size<best[0]:best=(size,w,count,extra)
+    _,w,count,extra=best
+    out=bytearray((w,));out+=bits((v&((1<<w)-1) for v in values),w)
+    c.put(out,count);out+=extra
+    return bytes(out)
+
+
+def unpatch(cur,count,width):
+    if width>64:raise ValueError("invalid patched width")
+    values=list(unbits(cur,count,width))
+    exceptions=cur.var()
+    if exceptions>count or (width==64 and exceptions):raise ValueError("invalid exception count")
+    previous=-1
+    for _ in range(exceptions):
+        gap=cur.var();high=cur.var();position=previous+gap
+        if not gap or position>=count or not 0<high<=(MASK>>width):
+            raise ValueError("invalid residual exception")
+        values[position]|=high<<width;previous=position
+    return values
+
+
+def numeric_candidates(tokens,patched=False):
     parsed=[c.fixed_token(t) for t in tokens]
     if any(v is None for v in parsed):return
     scale=max(s for s,n in parsed)
@@ -61,7 +94,7 @@ def numeric_candidates(tokens):
             if order==3:r=(v&MASK)^(prev&MASK)
             else:r=c.signed(v-(0 if order==0 else prev if order==1 else prev+gap))
             res.append(r);gap=v-prev;prev=v
-        for method in range(3):
+        for method in range(4 if patched else 3):
             out=bytearray([scale,style,order,method]);c.put(out,factor);out+=extra
             for i in range(0,len(res),CHUNK):
                 chunk=res[i:i+CHUNK]
@@ -80,6 +113,8 @@ def numeric_candidates(tokens):
                         used+=q+1+k
                         while used>=8:out.append(acc&255);acc>>=8;used-=8
                     if used:out.append(acc)
+                elif method==3:
+                    out+=patched_chunk(chunk)
                 else:
                     width=(width+7)//8
                     out.append(width)
@@ -89,10 +124,10 @@ def numeric_candidates(tokens):
                 yield bytes(out)
 
 
-def expand_numeric(data,count):
+def expand_numeric(data,count,patched=False):
     cur=c.Cursor(data)
     scale,style,order,method=cur.take(4)
-    if scale>12 or style>2 or order>3 or method>2:raise ValueError("invalid binary column header")
+    if scale>12 or style>2 or order>3 or method>(3 if patched else 2):raise ValueError("invalid binary column header")
     factor=cur.var()
     if not 1<=factor<=10**18:raise ValueError("invalid common factor")
     if style==1:
@@ -103,6 +138,7 @@ def expand_numeric(data,count):
     for i in range(0,count,CHUNK):
         n=min(CHUNK,count-i);width=cur.take(1)[0]
         if method==0:res=unbits(cur,n,width)
+        elif method==3:res=unpatch(cur,n,width)
         elif method==2:
             if width>8:raise ValueError("invalid plane width")
             planes=cur.take(width*n)
@@ -149,7 +185,7 @@ def expand_numeric(data,count):
     return bytes(out)
 
 
-def encode(raw,filtered,choose,ieee_candidates=None,entropy_candidates=None):
+def encode(raw,filtered,choose,ieee_candidates=None,entropy_candidates=None,patched=False):
     count,*sizes=c.HEAD.unpack_from(filtered)
     tokens=[[] for _ in range(3)]
     p=0
@@ -165,10 +201,12 @@ def encode(raw,filtered,choose,ieee_candidates=None,entropy_candidates=None):
         if 1<=i<=3:
             # Try all transforms, but compress only the four shortest plus
             # the best byte-plane candidate; retain original column fallback.
-            candidates=sorted(numeric_candidates(tokens[i-1]),key=len)
+            candidates=sorted(numeric_candidates(tokens[i-1],patched),key=len)
             selected=candidates[:4]
             plane=next((x for x in candidates if x[3]==2),None)
             if plane is not None and plane not in selected:selected.append(plane)
+            extra=next((x for x in candidates if x[3]==3),None)
+            if extra is not None and extra not in selected:selected.append(extra)
             for candidate in selected:
                 sub,stored=choose(candidate)
                 if len(stored)<len(best[3]):best=(1,sub,candidate,stored)
@@ -177,6 +215,8 @@ def encode(raw,filtered,choose,ieee_candidates=None,entropy_candidates=None):
                 selected=ieee[:4]
                 plane=next((x for x in ieee if x[2]==1),None)
                 if plane is not None and plane not in selected:selected.append(plane)
+                extra=next((x for x in ieee if x[2]==4),None)
+                if extra is not None and extra not in selected:selected.append(extra)
                 for candidate in selected:
                     sub,stored=choose(candidate)
                     if len(stored)<len(best[3]):best=(2,sub,candidate,stored)
@@ -189,7 +229,7 @@ def encode(raw,filtered,choose,ieee_candidates=None,entropy_candidates=None):
     return bytes(head+body)
 
 
-def decode(data,expected,unpack,expand_ieee=None,expand_entropy=None,context_decode=None,lzma_decode=None):
+def decode(data,expected,unpack,expand_ieee=None,expand_entropy=None,context_decode=None,lzma_decode=None,patched=False):
     cur=c.Cursor(data);count=cur.var()
     if not 0<count<=expected//8:raise ValueError("invalid binary row count")
     entries=[]
@@ -202,7 +242,7 @@ def decode(data,expected,unpack,expand_ieee=None,expand_entropy=None,context_dec
     for mode,codec,n,stored in entries:
         payload=cur.take(stored)
         col=context_decode(payload,n) if codec==20 else lzma_decode(payload,n) if codec==21 else unpack(codec,payload,n)
-        columns.append(expand_entropy(col,count,unpack) if mode==3 else expand_ieee(col,count) if mode==2 else expand_numeric(col,count) if mode else col)
+        columns.append(expand_entropy(col,count,unpack) if mode==3 else expand_ieee(col,count) if mode==2 else expand_numeric(col,count,patched) if mode else col)
         if 24+sum(map(len,columns))>LIMIT:raise ValueError("expanded columns exceed limit")
     if not cur.done():raise ValueError("trailing binary payload")
     return c.restore(c.HEAD.pack(count,*map(len,columns))+b"".join(columns),expected)

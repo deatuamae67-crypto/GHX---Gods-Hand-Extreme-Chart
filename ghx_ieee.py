@@ -4,7 +4,7 @@ import math
 import re
 import struct
 import ghx_columns as c
-from ghx_binary import bits, unbits
+from ghx_binary import bits, unbits, patched_chunk, unpatch
 
 MASK=(1<<64)-1
 CHUNK=128
@@ -54,7 +54,7 @@ def chunk_data(chunk,method):
     return bytes(out)
 
 
-def candidates(tokens):
+def candidates(tokens,patched=False):
     parsed=words(tokens)
     if parsed is None:return
     style,values=parsed
@@ -69,12 +69,15 @@ def candidates(tokens):
             streams[3].append(m);streams[3].extend(options[m])
         for stream in streams:
             if len(stream)<=c.LIMIT:yield bytes(stream)
+        if patched:
+            stream=bytes((style,predictor,4))+b"".join(patched_chunk(res[i:i+CHUNK]) for i in range(0,len(res),CHUNK))
+            if len(stream)<=c.LIMIT:yield stream
 
 
-def expand(data,count):
+def expand(data,count,patched=False):
     cur=c.Cursor(data)
     style,predictor,method=cur.take(3)
-    if style>1 or predictor>3 or method>3:raise ValueError("invalid IEEE header")
+    if style>1 or predictor>3 or method>(4 if patched else 3):raise ValueError("invalid IEEE header")
     out=bytearray();last=gap=0
     for base in range(0,count,CHUNK):
         n=min(CHUNK,count-base)
@@ -86,6 +89,7 @@ def expand(data,count):
             plane=cur.take(w*n)
             res=(int.from_bytes(plane[j::n],"little") for j in range(n))
         elif m==2:res=(cur.var() for _ in range(n))
+        elif m==4 and method==4:res=unpatch(cur,n,cur.take(1)[0])
         else:raise ValueError("invalid adaptive IEEE method")
         for r in res:
             if predictor==0:v=r
