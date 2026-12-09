@@ -27,7 +27,7 @@ jobs:
       - run: cmake --build build/native
       - run: PYTHONPATH=. python tests/native_conformance.py build/native/ghx-native
       - run: PYTHONPATH=. python tests/temporal_conformance.py build/native/ghx-native build/native/ghx-temporal-test
-      - run: PYTHONPATH=. python tests/native_writer_conformance.py build/native/ghx-native
+      - run: PYTHONPATH=. python tests/native_writer_conformance.py build/native/ghx-native build/native/ghx-encoder-test
       - name: Native validation benchmark (100000 explicit synthetic notes)
         run: |
           python -c "from pathlib import Path; from bench_synthetic import fixture; fixture(Path('native-bench.json'),'typed',100000)"
@@ -72,4 +72,4 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/temporal_conformance.py build/native/ghx-native.exe build/native/ghx-temporal-test.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tests/native_writer_conformance.py build/native/ghx-native.exe
+          python tests/native_writer_conformance.py build/native/ghx-native.exe build/native/ghx-encoder-test.exe
