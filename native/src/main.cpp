@@ -35,7 +35,7 @@ void record(const ghx::NoteRecord& note) {
     if(!std::cout) throw std::runtime_error("output failed");
 }
 void usage() {
-    std::cerr << "Usage: ghx-native pack chart.json chart.ghx [--profile fast|balanced|max|v11-absolute|v12-absolute|v13-absolute|v14-absolute|absolute] [--indexed] [--compressed-manifest] [--workers N] [--block-size N | --optimize-blocks N N ...] [--max-notes N]\n"
+    std::cerr << "Usage: ghx-native pack chart.json chart.ghx [--profile fast|balanced|max|v11-absolute|v12-absolute|v13-absolute|v14-absolute|absolute] [--indexed] [--compressed-manifest] [--page-rows N | --optimize-layouts] [--workers N] [--block-size N | --optimize-blocks N N ...] [--max-notes N]\n"
               << "       ghx-native validate|records|inspect chart.ghx [--max-notes N]\n"
               << "       ghx-native block chart.ghx INDEX [--max-notes N]\n"
               << "       ghx-native range|overlap chart.ghx BEGIN END [--trusted-index] [--max-notes N]\n"
@@ -50,11 +50,12 @@ int main(int argc,char** argv) {
             if(argc<4) throw std::runtime_error("missing output file");
             ghx::WriterOptions options;
             std::vector<std::size_t> targets;
-            bool explicit_size=false;
+            bool explicit_size=false,compare_layouts=false;
             for(int i=4;i<argc;) {
                 std::string_view flag=argv[i++];
                 if(flag=="--indexed") options.indexed=true;
                 else if(flag=="--compressed-manifest") options.compressed_manifest=true;
+                else if(flag=="--optimize-layouts") {if(compare_layouts || options.page_rows)throw std::runtime_error("conflicting layouts");compare_layouts=true;}
                 else if(flag=="--optimize-blocks") {
                     if(!targets.empty() || explicit_size) throw std::runtime_error("conflicting block options");
                     while(i<argc && std::string_view(argv[i]).substr(0,2)!="--") {
@@ -87,15 +88,22 @@ int main(int argc,char** argv) {
                         auto n=number(value);
                         if(n<1 || n>ghx::max_block) throw std::runtime_error("invalid block size");
                         options.block_size=static_cast<std::size_t>(n);
+                    } else if(flag=="--page-rows") {
+                        auto n=number(value);
+                        if(compare_layouts || options.page_rows || n<1 || n>4096)throw std::runtime_error("invalid page rows or conflicting layouts");
+                        options.page_rows=static_cast<std::size_t>(n);
                     } else if(flag=="--max-notes") options.max_notes=number(value);
                     else throw std::runtime_error("unknown pack option");
                 }
             }
-            if(!targets.empty()) {
-                auto result=ghx::optimize_json(argv[2],argv[3],options,targets);
+            if(!targets.empty() || compare_layouts) {
+                if(targets.empty())targets.push_back(options.block_size);
+                auto layouts=compare_layouts?std::vector<std::size_t>{0,64,256,1024}:std::vector<std::size_t>{};
+                auto result=ghx::optimize_json(argv[2],argv[3],options,targets,layouts);
                 std::cout << "{\"actual_notes\":" << result.notes
                           << ",\"block_size\":" << result.block_size
-                          << ",\"bytes\":" << result.bytes << ",\"valid\":true}\n";
+                          << ",\"bytes\":" << result.bytes << ",\"revision\":" << result.revision
+                          << ",\"page_rows\":" << result.page_rows << ",\"valid\":true}\n";
                 return 0;
             }
             auto n=ghx::pack_json(argv[2],argv[3],options);

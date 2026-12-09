@@ -174,18 +174,25 @@ std::array<unsigned char,32> source_digest(const std::filesystem::path& path) {
 }
 }
 OptimizationResult optimize_json(const std::filesystem::path& source,const std::filesystem::path& destination,
-                                 WriterOptions options,std::vector<std::size_t> sizes) {
+                                 WriterOptions options,std::vector<std::size_t> sizes,std::vector<std::size_t> page_targets) {
     check(!std::filesystem::exists(destination),"destination already exists");
     check(!sizes.empty() && sizes.size()<=16,"supply 1..16 block targets");
     std::sort(sizes.begin(),sizes.end());
     sizes.erase(std::unique(sizes.begin(),sizes.end()),sizes.end());
     for(auto n:sizes) check(n>0 && n<=max_block,"invalid block target");
+    check(page_targets.size()<=8,"supply at most 8 layout targets");
+    std::sort(page_targets.begin(),page_targets.end());
+    page_targets.erase(std::unique(page_targets.begin(),page_targets.end()),page_targets.end());
+    for(auto width:page_targets)check(width<=4096,"invalid page target");
+    const bool compare_layouts=!page_targets.empty();
+    if(!compare_layouts)page_targets.push_back(options.page_rows);
     const auto fingerprint=source_digest(source);
     Temp temp(destination);
     auto candidate=temp.dir/"candidate.ghx",winner=temp.dir/"winner.ghx";
     OptimizationResult best{};bool first=true;
-    for(auto n:sizes) {
-        options.block_size=n;
+    for(auto n:sizes) for(auto width:page_targets) {
+        options.block_size=n;options.page_rows=width;
+        if(compare_layouts)options.compressed_manifest=true; // flat compression already falls back to plain
         auto count=pack_json(source,candidate,options);
         check(source_digest(source)==fingerprint,"source changed during optimization");
         check(first || count==best.notes,"candidate note count mismatch");
@@ -193,7 +200,7 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
         if(first || bytes<best.bytes) {
             if(!first) std::filesystem::remove(winner);
             std::filesystem::rename(candidate,winner);
-            best={count,n,bytes};first=false;
+            best={count,n,bytes,width,width?3u:options.indexed?2u:1u,options.compressed_manifest};first=false;
         } else std::filesystem::remove(candidate);
     }
     std::filesystem::create_hard_link(winner,destination);
