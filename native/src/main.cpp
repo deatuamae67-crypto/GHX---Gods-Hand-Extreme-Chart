@@ -35,7 +35,7 @@ void record(const ghx::NoteRecord& note) {
     if(!std::cout) throw std::runtime_error("output failed");
 }
 void usage() {
-    std::cerr << "Usage: ghx-native pack chart.json chart.ghx [--profile fast|balanced|max|absolute] [--indexed] [--workers N] [--block-size N] [--max-notes N]\n"
+    std::cerr << "Usage: ghx-native pack chart.json chart.ghx [--profile fast|balanced|max|absolute] [--indexed] [--workers N] [--block-size N | --optimize-blocks N N ...] [--max-notes N]\n"
               << "       ghx-native validate|records|inspect chart.ghx [--max-notes N]\n"
               << "       ghx-native block chart.ghx INDEX [--max-notes N]\n"
               << "       ghx-native range|overlap chart.ghx BEGIN END [--trusted-index] [--max-notes N]\n"
@@ -49,10 +49,21 @@ int main(int argc,char** argv) {
         if(command=="pack") {
             if(argc<4) throw std::runtime_error("missing output file");
             ghx::WriterOptions options;
+            std::vector<std::size_t> targets;
+            bool explicit_size=false;
             for(int i=4;i<argc;) {
                 std::string_view flag=argv[i++];
                 if(flag=="--indexed") options.indexed=true;
-                else {
+                else if(flag=="--optimize-blocks") {
+                    if(!targets.empty() || explicit_size) throw std::runtime_error("conflicting block options");
+                    while(i<argc && std::string_view(argv[i]).substr(0,2)!="--") {
+                        auto n=number(argv[i++]);
+                        if(n<1 || n>ghx::max_block || targets.size()>=16)
+                            throw std::runtime_error("invalid block target");
+                        targets.push_back(static_cast<std::size_t>(n));
+                    }
+                    if(targets.empty()) throw std::runtime_error("missing block targets");
+                } else {
                     if(i>=argc) throw std::runtime_error("missing pack option value");
                     std::string_view value=argv[i++];
                     if(flag=="--profile") {
@@ -66,12 +77,21 @@ int main(int argc,char** argv) {
                         if(n<1 || n>4) throw std::runtime_error("workers must be 1..4");
                         options.workers=static_cast<unsigned>(n);
                     } else if(flag=="--block-size") {
+                        if(explicit_size || !targets.empty()) throw std::runtime_error("conflicting block options");
+                        explicit_size=true;
                         auto n=number(value);
                         if(n<1 || n>ghx::max_block) throw std::runtime_error("invalid block size");
                         options.block_size=static_cast<std::size_t>(n);
                     } else if(flag=="--max-notes") options.max_notes=number(value);
                     else throw std::runtime_error("unknown pack option");
                 }
+            }
+            if(!targets.empty()) {
+                auto result=ghx::optimize_json(argv[2],argv[3],options,targets);
+                std::cout << "{\"actual_notes\":" << result.notes
+                          << ",\"block_size\":" << result.block_size
+                          << ",\"bytes\":" << result.bytes << ",\"valid\":true}\n";
+                return 0;
             }
             auto n=ghx::pack_json(argv[2],argv[3],options);
             std::cout << "{\"actual_notes\":" << n << ",\"valid\":true}\n";
