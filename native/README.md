@@ -423,3 +423,9 @@ Use `ghx-native build-hierarchy chart.ghx chart.ghxi` for indexed paged GHX.
 `verify-hierarchy` validates the pair. `hierarchy-range` and `hierarchy-overlap`
 require `--trusted-index` and can report selective traversal with `--stats`.
 See [GHXI specification](../docs/HIERARCHY.md).
+
+## Integrated hierarchy (v0.34)
+
+`embed-hierarchy`, `verify-embedded`, `embedded-range`, `embedded-overlap`
+and `extract-hierarchy` support the optional GHXH envelope. The GHX prefix
+is unmodified. See [HIERARCHY.md](../docs/HIERARCHY.md) for Python parity.

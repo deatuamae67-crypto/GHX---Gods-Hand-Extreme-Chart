@@ -63,3 +63,41 @@ The sidecar is optional and has a size cost; it is not included in the
 default minimum-size chart. Native build/query/verify are provided; Python
 independently parses the wire format in conformance tests, not yet as a
 production query CLI.
+
+## GHXH v1 integrated single-file envelope (v0.34)
+
+GHXH is an optional outer envelope, not an eighth note-container revision.
+The ordinary indexed GHX revision 3–7 is stored as an exact byte prefix;
+the GHXI v1 bytes follow unchanged, then a 24-byte little-endian trailer:
+`GHXH` (4 bytes), u32 version 1, u64 base GHX length, u64 GHXI length.
+The two lengths plus 24 must equal the physical file size. All GHXI node
+offsets are relative to the GHXI region, and its binding SHA-256 covers
+only the GHX prefix. Existing root/footer/directory hashes are unchanged.
+The envelope is deliberately opened using explicit commands, not silently
+accepted by legacy readers or mutating tools. Extraction returns the exact
+original GHX bytes. Nested envelopes are refused. No temporary extraction
+is required for selective queries or verification.
+
+    ghx-native embed-hierarchy chart.ghx integrated.ghx
+    ghx-native verify-embedded integrated.ghx
+    ghx-native embedded-range integrated.ghx 1000 2000 --trusted-index --stats
+    ghx-native embedded-overlap integrated.ghx 1000 2000 --trusted-index
+    ghx-native extract-hierarchy integrated.ghx original.ghx
+
+Python provides equivalent operations and a production GHXI reader:
+
+    python ghx_hierarchy.py build chart.ghx chart.ghxi
+    python ghx_hierarchy.py verify chart.ghx chart.ghxi
+    python ghx_hierarchy.py range chart.ghx chart.ghxi 1000 2000 --trusted-index
+    python ghx_hierarchy.py embed chart.ghx integrated.ghx
+    python ghx_hierarchy.py verify-embedded integrated.ghx
+    python ghx_hierarchy.py embedded-range integrated.ghx 1000 2000 --trusted-index --stats
+    python ghx_hierarchy.py extract integrated.ghx original.ghx
+
+Python and C++ can read one another's sidecar and envelope. Equivalent
+exact decimal bound spellings need not have identical bytes. Query output
+is the original binary record framing and original JSON bytes, not a
+re-serialization. Fast query requires a previously verified immutable
+file or pair, and skips global directory scans. Full verification scans
+all notes and tree nodes; checksums are not signatures. The additional
+storage cost is GHXI length + 24; for maximum compression do not embed.

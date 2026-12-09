@@ -9,6 +9,7 @@ import tempfile
 from decimal import Decimal
 import ghx
 import ghx_paged
+import ghx_hierarchy as hierarchy
 
 FOOTER=struct.Struct("<4sQ52s32sQQQI32s")
 REF=struct.Struct("<QI32s")
@@ -69,6 +70,10 @@ def main():
         run("build-hierarchy",base,index)
         pages=independent_index(index,base);assert pages>100
         run("verify-hierarchy",base,index)
+        hierarchy.verify(base,index)
+        py_index=root/"python.ghxi";hierarchy.build(base,py_index)
+        assert independent_index(py_index,base)==pages
+        run("verify-hierarchy",base,py_index)
         again=root/"again.ghxi";run("build-hierarchy",base,again)
         assert again.read_bytes()==index.read_bytes()
         for mode in ("range","overlap"):
@@ -80,6 +85,48 @@ def main():
                 if (lo,hi)==(20000,20001):
                     assert stats["pages"]<pages//8 and stats["nodes"]<pages//2
                     print(json.dumps({"mode":mode,"total_pages":pages,"index_bytes":index.stat().st_size,**stats}),flush=True)
+        # Both language implementations consume either implementation's
+        # sidecar and embedded envelope, preserving exact raw record bytes.
+        embedded=root/"native-embedded.ghx";python_embedded=root/"python-embedded.ghx"
+        run("embed-hierarchy",base,embedded)
+        hierarchy.embed(base,python_embedded)
+        for file in (embedded,python_embedded):
+            a,i=hierarchy.extent(file)
+            assert a==base.stat().st_size and a+i+24==file.stat().st_size
+            assert file.read_bytes()[:a]==base.read_bytes()
+            run("verify-embedded",file);hierarchy.verify(file)
+            for mode in ("range","overlap"):
+                for lo,hi in ((0,1),(199,"199.125"),(20000,20001),(9,9)):
+                    expected=run(mode,base,lo,hi).stdout
+                    native=run("embedded-"+mode,file,lo,hi,"--trusted-index","--stats")
+                    actual=bytearray()
+                    stats=hierarchy.query(file,None,str(lo),str(hi),actual.extend,
+                        trusted=True,overlap=mode=="overlap")
+                    assert actual==native.stdout==expected
+                    assert stats==json.loads(native.stderr)
+                    for sidecar in (index,py_index):
+                        actual=bytearray()
+                        hierarchy.query(base,sidecar,str(lo),str(hi),actual.extend,
+                            trusted=True,overlap=mode=="overlap")
+                        assert actual==expected
+                        assert run("hierarchy-"+mode,base,sidecar,lo,hi,"--trusted-index").stdout==expected
+            for kind in ("native","python"):
+                extracted=root/f"extracted-{file.stem}-{kind}.ghx"
+                if kind=="native":run("extract-hierarchy",file,extracted)
+                else:hierarchy.extract(file,extracted)
+                assert extracted.read_bytes()==base.read_bytes()
+            run("embedded-range",file,0,1,ok=False)
+            run("embed-hierarchy",file,root/"nested.ghx",ok=False)
+            run("validate",file,ok=False)
+        # Bad trailer and a flipped root byte must be rejected in both languages.
+        data=bytearray(embedded.read_bytes())
+        a,i=hierarchy.extent(embedded)
+        for pos in (len(data)-1,a+FOOTER.unpack(data[a+i-FOOTER.size:a+i])[-3]):
+            bad=root/"bad-embedded.ghx";changed=bytearray(data);changed[pos]^=1;bad.write_bytes(changed)
+            run("verify-embedded",bad,ok=False)
+            try:hierarchy.verify(bad)
+            except ValueError:pass
+            else:raise AssertionError("corrupt embedded file accepted")
         run("hierarchy-range",base,index,0,1,ok=False)
         run("hierarchy-range",base,index,2,1,"--trusted-index",ok=False)
         run("build-hierarchy",base,index,ok=False)
@@ -104,5 +151,11 @@ def main():
         run("pack",src,empty,"--indexed","--section-rows",1)
         run("build-hierarchy",empty,ei);assert independent_index(ei,empty)==0
         assert run("hierarchy-range",empty,ei,0,1,"--trusted-index").stdout==b""
-        print("Persistent hierarchy: wire, exact queries, pruning, corruption and rollback OK",flush=True)
+        for name in ("native","python"):
+            combined=root/f"empty-{name}.ghx"
+            if name=="native":run("embed-hierarchy",empty,combined)
+            else:hierarchy.embed(empty,combined)
+            run("verify-embedded",combined);hierarchy.verify(combined)
+            assert run("embedded-range",combined,0,1,"--trusted-index").stdout==b""
+        print("Persistent hierarchy and embedded GHXH: exact cross-language queries, pruning, corruption and rollback OK",flush=True)
 if __name__=="__main__":main()

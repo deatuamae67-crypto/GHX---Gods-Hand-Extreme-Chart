@@ -500,3 +500,10 @@ compression optima. See [COMBINED.md](docs/COMBINED.md) for costs and limits.
 The native GHXI auxiliary index accelerates selective range/overlap queries
 on previously verified immutable indexed paged archives, without modifying
 the GHX file or note semantics. See [HIERARCHY.md](docs/HIERARCHY.md).
+
+### Single-file hierarchy (v0.34)
+
+Use `ghx-native embed-hierarchy chart.ghx integrated.ghx` or
+`python ghx_hierarchy.py embed chart.ghx integrated.ghx` to embed the
+optional GHXI index. Explicit verification, fast queries and exact GHX
+extraction are supported. See [HIERARCHY.md](docs/HIERARCHY.md).

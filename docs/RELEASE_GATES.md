@@ -200,3 +200,12 @@ query opening without a full directory scan. The sidecar is optional and
 its size must be reported separately. Embedded hierarchy, Python production
 query parity, real-scale results and external review remain outstanding.
 See [HIERARCHY.md](HIERARCHY.md).
+
+## v0.34 — integrated hierarchy and Python parity
+
+Optional GHXH v1 envelope embeds exact GHX and GHXI byte regions, with
+explicit native/Python build, verify, extraction and selective queries.
+Cross-language conformance tests exercise both producers and consumers,
+including exact raw-record output. Legacy readers reject the envelope;
+extract the ordinary GHX for other operations. CI results and real-scale
+measurements remain necessary. No new note codec or core revision.
