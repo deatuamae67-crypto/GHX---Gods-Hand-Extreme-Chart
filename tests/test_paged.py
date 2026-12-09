@@ -47,6 +47,19 @@ class PagedTests(unittest.TestCase):
             with self.assertRaises(ValueError):paged.convert(source,dest)
             with self.assertRaises(ValueError):validate_paged.validate(dest,99)
 
+    def test_direct_pack(self):
+        for indexed in (False,True):
+            source,dest,direct=[self.root/f"{indexed}-direct-{x}.ghx" for x in ("source","converted","packed")]
+            ghx.pack(self.src,source,"fast",block_size=96,indexed=indexed)
+            paged.convert(source,dest,3)
+            self.assertEqual(paged.pack(self.src,direct,"fast",96,3,indexed,100),100)
+            self.assertEqual(direct.read_bytes(),dest.read_bytes())
+            with paged.PagedReader(direct) as reader:
+                self.assertEqual(sum(1 for _ in reader.records()),100)
+            refused=self.root/f"{indexed}-refused.ghx"
+            with self.assertRaises(ValueError):paged.pack(self.src,refused,"fast",96,3,indexed,99)
+            self.assertFalse(refused.exists())
+
     def test_empty(self):
         src=self.root/"empty.json";src.write_text('{"song":{"notes":[]}}')
         a,b,c=[self.root/f"empty-{n}.ghx" for n in range(3)]

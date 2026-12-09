@@ -49,7 +49,7 @@ def validate(path,max_notes=10_000_000):
             require(pos==page_pos and 0<stored_len<=raw_len<=8*1024**2 and previous<first<end and (i!=0 or first==8),"invalid directory entry")
             page_pos+=stored_len;previous=first
         require(page_pos==directory and h.hexdigest()==root["directory_sha256"],"directory hash or length mismatch")
-        physical=8;previous_section=-1;total=0
+        physical=8;previous_section=-1;total=0;record_digest=hashlib.sha256()
         for i in range(pages):
             f.seek(directory+56*i)
             pos,first,stored_len,raw_len,checksum=struct.unpack("<QQII32s",read_exact(f,56))
@@ -73,6 +73,7 @@ def validate(path,max_notes=10_000_000):
                 require(0<raw_size<=8*1024**2 and 0<packed_size<=8*1024**2 and 0<declared<=raw_size//8 and physical+52+packed_size<=end,"bad block size")
                 raw=decode(header[4],read_exact(f,packed_size),raw_size)
                 require(hashlib.sha256(raw).digest()==header[20:52],"block hash mismatch")
+                record_digest.update(raw)
                 cursor=found=0;low=high=latest=None
                 while cursor<len(raw):
                     require(cursor+8<=len(raw),"truncated record")
@@ -90,4 +91,4 @@ def validate(path,max_notes=10_000_000):
                 require(found==declared and (not indexed or bounds==(low,high,latest)),"block count or bounds mismatch")
                 physical+=52+packed_size
         require(physical==end and total==expected,"final extent or count mismatch")
-        return {"actual_notes":total,"blocks":blocks,"pages":pages,"valid":True}
+        return {"actual_notes":total,"blocks":blocks,"pages":pages,"record_sha256":record_digest.hexdigest(),"valid":True}

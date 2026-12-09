@@ -143,6 +143,101 @@ class PagedReader(ghx.Reader):
         return result
 
 
+class PageSpool:
+    """Bounded current page, temporary disk streams for pages and entries."""
+    def __init__(self,pages,entries,page_rows,indexed):
+        self.pages,self.entries=pages,entries
+        self.page_rows,self.indexed=page_rows,indexed
+        self.pending=[];self.pending_bytes=2;self.blocks=0;self.first=None
+
+    def append(self,offset,bounds):
+        row=[offset]
+        if self.indexed:row.append(bounds)
+        data=ghx.encode_json(row).encode("utf-8")
+        extra=len(data)+bool(self.pending)
+        if self.pending_bytes+extra>PAGE_BYTES_MAX:
+            ghx.fail("page exceeds 8 MiB; choose fewer rows")
+        if not self.pending:self.first=offset
+        self.pending.append(data);self.pending_bytes+=extra;self.blocks+=1
+        if len(self.pending)==self.page_rows:self.flush()
+
+    def flush(self):
+        if not self.pending:return
+        raw=b"["+b",".join(self.pending)+b"]"
+        packed=zlib.compress(raw,9)
+        stored=packed if len(packed)<len(raw) else raw
+        self.entries.write(ENTRY.pack(self.pages.tell(),self.first,len(stored),len(raw),ghx.digest(stored)))
+        self.pages.write(stored)
+        self.pending.clear();self.pending_bytes=2;self.first=None
+
+    def finish(self,out,chart,total):
+        self.flush()
+        block_end=out.tell()
+        self.pages.seek(0)
+        for data in iter(lambda:self.pages.read(1<<20),b""):out.write(data)
+        directory=out.tell();h=hashlib.sha256()
+        self.entries.seek(0)
+        while True:
+            entry=self.entries.read(ENTRY.size)
+            if not entry:break
+            pos,first,stored_len,raw_len,checksum=ENTRY.unpack(entry)
+            entry=ENTRY.pack(pos+block_end,first,stored_len,raw_len,checksum)
+            h.update(entry);out.write(entry)
+        root=ghx.encode_json({"chart":chart,"notes":total,"blocks":self.blocks,
+            "page_rows":self.page_rows,"block_end":block_end,"directory":directory,
+            "directory_sha256":h.hexdigest(),"indexed":self.indexed}).encode("utf-8")
+        if len(root)>ghx.manifest_budget():ghx.fail("root exceeds metadata budget")
+        stored=envelope(root);offset=out.tell();out.write(stored)
+        out.write(ghx.FOOTER.pack(b"GHP3",offset,len(stored),ghx.digest(stored)))
+
+
+def pack(source,destination,profile="absolute",block_size=1<<20,page_rows=256,indexed=True,
+         max_notes=ghx.DEFAULT_LIMIT):
+    """Write revision 3 directly; never build a complete flat block index."""
+    if profile not in ghx.PROFILES or type(block_size) is not int or not 1<=block_size<=ghx.MAX_BLOCK:
+        ghx.fail("invalid compression settings")
+    if type(page_rows) is not int or not 1<=page_rows<=PAGE_ROWS_MAX:
+        ghx.fail("invalid page rows")
+    if type(max_notes) is not int or not 0<=max_notes<2**64:
+        ghx.fail("invalid note budget")
+    ghx.distinct(source,destination);dest=Path(destination)
+    if dest.exists() or dest.is_symlink():ghx.fail("destination exists")
+    import validate_paged
+    with tempfile.TemporaryDirectory(prefix=".ghx-paged-pack-",dir=dest.parent) as tmp:
+        candidate=Path(tmp)/"candidate.ghx"
+        expected=hashlib.sha256();raw=bytearray();count=total=0
+        bounds=ghx_index.Bounds()
+        with open(source,encoding="utf-8") as src,candidate.open("wb") as out, \
+                tempfile.TemporaryFile(dir=tmp) as pages,tempfile.TemporaryFile(dir=tmp) as entries:
+            spool=PageSpool(pages,entries,page_rows,indexed)
+            out.write(ghx.HEADER.pack(b"GHX1",3))
+            def flush():
+                nonlocal count,bounds
+                if not count:return
+                data=bytes(raw);codec,stored=ghx.compress(data,profile)
+                spool.append(out.tell(),bounds.values() if indexed else None)
+                out.write(ghx.BLOCK.pack(b"BLK1",codec,b"\0"*3,count,len(data),len(stored),ghx.digest(data)))
+                out.write(stored);raw.clear();count=0;bounds=ghx_index.Bounds()
+            def emit(section,note):
+                nonlocal count,total
+                if total>=max_notes:ghx.fail("note budget exceeded")
+                payload=ghx.encode_json(note).encode("utf-8")
+                if not 0<len(payload)<=ghx.MAX_NOTE or section>=2**32:ghx.fail("note or section exceeds limit")
+                record=ghx.RECORD.pack(section,len(payload))+payload
+                if raw and len(raw)+len(record)>block_size:flush()
+                if indexed:bounds.add(note)
+                raw.extend(record);expected.update(record);count+=1;total+=1
+            chart=ghx.parse_chart(src,emit);flush()
+            spool.finish(out,chart,total);out.flush();os.fsync(out.fileno())
+        report=validate_paged.validate(candidate,max_notes)
+        if report["actual_notes"]!=total or report["record_sha256"]!=expected.hexdigest():
+            ghx.fail("independent record digest mismatch")
+        with PagedReader(candidate) as reader:
+            if ghx.encode_json(reader.chart)!=ghx.encode_json(chart):ghx.fail("root metadata mismatch")
+        os.link(candidate,dest)
+    return total
+
+
 def convert(source,destination,page_rows=256,max_notes=ghx.DEFAULT_LIMIT):
     """Convert revision 1/2 without recompressing any note block."""
     if type(page_rows) is not int or not 1<=page_rows<=PAGE_ROWS_MAX:
@@ -230,14 +325,19 @@ def restore(source,destination,max_notes=ghx.DEFAULT_LIMIT,compressed_manifest=T
 
 def main():
     p=argparse.ArgumentParser(description=__doc__);sub=p.add_subparsers(dest="command",required=True)
-    for name in ("convert","restore","verify","inspect"):
+    for name in ("pack","convert","restore","verify","inspect"):
         q=sub.add_parser(name);q.add_argument("source")
-        if name in ("convert","restore"):q.add_argument("destination")
-        if name=="convert":q.add_argument("--page-rows",type=int,default=256)
+        if name in ("pack","convert","restore"):q.add_argument("destination")
+        if name in ("pack","convert"):q.add_argument("--page-rows",type=int,default=256)
+        if name=="pack":
+            q.add_argument("--profile",choices=ghx.PROFILES,default="absolute")
+            q.add_argument("--block-size",type=int,default=1<<20)
+            q.add_argument("--no-index",action="store_true")
         if name!="inspect":q.add_argument("--max-notes",type=int,default=ghx.DEFAULT_LIMIT)
     a=p.parse_args()
     try:
-        if a.command=="convert":print(json.dumps({"actual_notes":convert(a.source,a.destination,a.page_rows,a.max_notes)}))
+        if a.command=="pack":print(json.dumps({"actual_notes":pack(a.source,a.destination,a.profile,a.block_size,a.page_rows,not a.no_index,a.max_notes)}))
+        elif a.command=="convert":print(json.dumps({"actual_notes":convert(a.source,a.destination,a.page_rows,a.max_notes)}))
         elif a.command=="restore":print(json.dumps({"actual_notes":restore(a.source,a.destination,a.max_notes)}))
         elif a.command=="verify":
             import validate_paged
