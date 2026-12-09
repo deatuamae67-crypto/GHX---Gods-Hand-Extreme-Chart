@@ -294,3 +294,11 @@ with the SHA-256 of every decoded record, in order, before publication.
 It preserves individual record identity, not original JSON whitespace.
 The search needs additional time and temporary disk space. A failed
 candidate aborts the search without publishing partial output.
+
+
+## v0.20 adaptive blocks
+
+WriterOptions::adaptive_blocks enables bounded record-aligned subdivision.
+The optimize_json API accepts compare_segments to compare fixed/adaptive
+whole files. CLI flags are --adaptive-blocks and --optimize-segments.
+See [SEGMENTATION.md](../docs/SEGMENTATION.md). No wire changes.

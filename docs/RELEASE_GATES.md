@@ -61,3 +61,8 @@ root skeleton paging, persistent hierarchical access, real-chart benchmarks
 and standalone tool parity remain outstanding. Repeated candidate encoding
 costs additional time; the best tested complete file, not a theoretical
 minimum, is selected. External evaluation and engine integration remain deferred.
+
+
+v0.20 adds adaptive block segmentation and finite fixed/adaptive full-file
+comparison. This is an encoder improvement only, not a new codec or a
+closure of the real-chart, security, native editor or scale release gates.

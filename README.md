@@ -368,3 +368,12 @@ smaller page widths. This finite search is opt-in and does not guarantee
 mathematical global optimality. It re-encodes notes for each candidate and
 fails closed if a candidate cannot be constructed or verified. The previous
 pack defaults are unchanged. Revision 3 remains experimental; see PAGED.md.
+
+
+## v0.20 — adaptive block segmentation
+
+Use --adaptive-blocks to test bounded record-aligned subdivision of each
+raw block window. --optimize-segments additionally compares complete fixed
+and adaptive archives, selecting the smallest validated file. This is
+compatible with existing codecs and revisions; no notes are generated,
+merged or dropped. See [SEGMENTATION.md](docs/SEGMENTATION.md).
