@@ -453,3 +453,11 @@ trained rANS frequency tables in the authenticated root. Python
 train_models.py compares the entire candidate against its revision 4
 source. The native reader supports independent block decoding using
 the bank; native training/writing remains outstanding. See [TRAINED.md](docs/TRAINED.md). No change to prior codecs or default writers.
+
+
+## Corpus audit and scale regression
+
+Use `corpus_audit.py` on local JSON/THR files to compare complete flat,
+paged, compact and trained GHX candidates and supported THR exports.
+Use `extreme_scale.py` to test explicit-note streaming at chosen scale.
+See [CORPUS_AUDIT.md](docs/CORPUS_AUDIT.md). No new wire revision.

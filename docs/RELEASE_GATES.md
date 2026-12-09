@@ -124,3 +124,8 @@ trained rANS frequency tables in the authenticated root. Python
 train_models.py compares the entire candidate against its revision 4
 source. The native reader supports independent block decoding using
 the bank; native training/writing remains outstanding. See [TRAINED.md](TRAINED.md). No change to prior codecs or default writers.
+
+
+## v0.28.2 — corpus and scale audit
+
+The regional experiment found no benefit from extra banks in its Windows fixtures; no revision 6 is introduced. See [CORPUS_AUDIT.md](CORPUS_AUDIT.md) for a streaming source-identity and matched THR comparison tool and a million-note regression target. Gates remain open until actual results and real inputs are available.

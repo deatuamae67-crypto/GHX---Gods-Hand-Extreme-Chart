@@ -1,0 +1,31 @@
+name: GHX corpus and scale audit
+on:
+  push:
+    paths:
+      - 'corpus_audit.py'
+      - 'extreme_scale.py'
+      - 'tests/test_corpus_audit.py'
+      - '.github/workflows/corpus-audit.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            notes: 1000000
+          - os: windows-latest
+            notes: 100000
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements-codecs.txt
+      - run: python -m unittest discover -s tests -p test_corpus_audit.py -v
+      - run: python extreme_scale.py --notes ${{ matrix.notes }} --train
