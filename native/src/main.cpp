@@ -134,6 +134,7 @@ int main(int argc,char** argv) {
         if(command=="inspect") {
             std::cout << "{\"declared_notes\":" << reader.declared_notes()
                       << ",\"blocks\":" << reader.blocks() << ",\"revision\":" << reader.revision()
+                      << ",\"pages\":" << reader.directory_pages()
                       << ",\"records_verified\":false}\n";
         } else if(command=="validate") {
             auto n=reader.revision()==2?ghx::TemporalReader(argv[2],ghx::StreamingOptions{limit}).notes():reader.visit_all({},limit);

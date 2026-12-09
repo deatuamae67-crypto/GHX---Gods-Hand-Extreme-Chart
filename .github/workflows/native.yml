@@ -19,6 +19,8 @@ on:
       - 'tests/test_standalone.py'
       - 'tests/large_manifest_conformance.py'
       - 'tests/test_manifest_budget.py'
+      - 'tests/native_paged_conformance.py'
+      - 'validate_paged.py'
       - '.github/workflows/native.yml'
   pull_request:
   workflow_dispatch:
@@ -39,6 +41,7 @@ jobs:
       - run: PYTHONPATH=. python tests/native_conformance.py build/native/ghx-native
       - run: PYTHONPATH=. python tests/temporal_conformance.py build/native/ghx-native build/native/ghx-temporal-test
       - run: PYTHONPATH=. python tests/native_writer_conformance.py build/native/ghx-native build/native/ghx-encoder-test
+      - run: PYTHONPATH=. python tests/native_paged_conformance.py build/native/ghx-native
       - name: Large manifest boundary (65 MiB, Python and C++)
         run: PYTHONPATH=. python tests/large_manifest_conformance.py --native build/native/ghx-native
       - name: Bounded streaming scale regression (250000 explicit notes)
@@ -90,3 +93,5 @@ jobs:
           python tests/temporal_conformance.py build/native/ghx-native.exe build/native/ghx-temporal-test.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/native_writer_conformance.py build/native/ghx-native.exe build/native/ghx-encoder-test.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/native_paged_conformance.py build/native/ghx-native.exe
