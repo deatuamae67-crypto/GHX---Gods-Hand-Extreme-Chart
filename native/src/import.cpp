@@ -261,6 +261,7 @@ EditResult edit_archive(const std::filesystem::path& source,const std::filesyste
     Temp temp(destination);auto candidate=temp.dir/"edited.ghx";EditResult result;
     {
         Reader old(source);
+        check(old.revision()!=8,"convert grouped archive to base revision before editing");
         {
             std::ofstream out(candidate,std::ios::binary);check(bool(out),"cannot create edited archive");
             result=write_edited_archive(old,out,plan,options);
@@ -362,7 +363,7 @@ TrainingResult train_archive(const std::filesystem::path& source,const std::file
 }
 OptimizationResult optimize_json(const std::filesystem::path& source,const std::filesystem::path& destination,
                                  WriterOptions options,std::vector<std::size_t> sizes,std::vector<std::size_t> page_targets,
-                                 bool compare_segments,bool compare_headers,std::vector<std::size_t> section_targets,bool train) {
+                                 bool compare_segments,bool compare_headers,std::vector<std::size_t> section_targets,bool train,std::vector<std::size_t> group_targets) {
     check(!std::filesystem::exists(destination),"destination already exists");
     check(!options.models,"layout optimization requires an untrained bank");
     check(!sizes.empty() && sizes.size()<=16,"supply 1..16 block targets");
@@ -376,12 +377,14 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
     std::sort(section_targets.begin(),section_targets.end());
     section_targets.erase(std::unique(section_targets.begin(),section_targets.end()),section_targets.end());
     for(auto width:section_targets)check(width && width<=4096,"invalid section target");
+    for(auto g:group_targets)check(g==16 || g==64 || g==256,"invalid directory group target");
+    std::sort(group_targets.begin(),group_targets.end());group_targets.erase(std::unique(group_targets.begin(),group_targets.end()),group_targets.end());
     const bool compare_layouts=!page_targets.empty();
     check(!options.section_rows || (section_targets.empty() && !compare_layouts &&
           !compare_headers && options.compact_blocks && options.page_rows),"section paging requires explicit compact layout");
     if(!compare_layouts)page_targets.push_back(options.page_rows);
     const bool paged=std::any_of(page_targets.begin(),page_targets.end(),[](auto n){return n>0;});
-    check((section_targets.empty() && !train) || paged,"section/training search requires paged targets");
+    check((section_targets.empty() && !train && group_targets.empty()) || paged,"section/training/group search requires paged targets");
     check(!options.compact_blocks || (!compare_headers && std::all_of(page_targets.begin(),page_targets.end(),
           [](auto n){return n>0;})),"conflicting compact layout search");
     const bool direct_compact=options.compact_blocks;
@@ -391,7 +394,8 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
     auto candidate=temp.dir/"candidate.ghx",trained=temp.dir/"trained.ghx",winner=temp.dir/"winner.ghx";
     OptimizationResult best{};bool first=true;U tested=0;
     const auto strategies=compare_segments?std::vector<bool>{false,true}:std::vector<bool>{options.adaptive_blocks};
-    auto consider=[&](const std::filesystem::path& path,U count,unsigned revision){
+    auto consider=[&](const std::filesystem::path& path,U count,unsigned revision,std::size_t group_width=0,unsigned base=0){
+        if(!base)base=revision;
         check(first || count==best.notes,"candidate note count mismatch");
         check(source_digest(source)==fingerprint,"source changed during optimization");
         auto bytes=std::filesystem::file_size(path);
@@ -399,15 +403,26 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
         // The loop is sorted by block size, page width, adaptive flag,
         // revision, and section width. Explicit tie key also handles
         // trained candidates visited immediately after each baseline.
-        auto key=std::make_tuple(bytes,options.block_size,options.page_rows,options.adaptive_blocks,revision,options.section_rows);
-        auto old=std::make_tuple(best.bytes,best.block_size,best.page_rows,best.adaptive,best.revision,best.section_rows);
+        auto key=std::make_tuple(bytes,options.block_size,options.page_rows,options.adaptive_blocks,revision,options.section_rows,group_width,base);
+        auto old=std::make_tuple(best.bytes,best.block_size,best.page_rows,best.adaptive,best.revision,best.section_rows,best.directory_groups,best.base_revision);
         if(first || key<old){
             if(!first)std::filesystem::remove(winner);
             std::filesystem::rename(path,winner);
             best={count,options.block_size,bytes,options.page_rows,revision,
-                  options.compressed_manifest,options.adaptive_blocks,options.section_rows,0};
+                  options.compressed_manifest,options.adaptive_blocks,options.section_rows,0,group_width,base};
             first=false;
         }else std::filesystem::remove(path);
+    };
+    auto consider_all=[&](const std::filesystem::path& path,U count,unsigned revision){
+        if(revision>=4 && revision<=7){
+            auto grouped=temp.dir/"grouped.ghx";
+            for(auto width:group_targets){
+                auto report=reframe_groups(path,grouped,{width},options.max_notes,true);
+                check(report.notes==count && report.width==static_cast<int>(width),"group candidate mismatch");
+                consider(grouped,count,8,width,revision);
+            }
+        }
+        consider(path,count,revision);
     };
     auto evaluate=[&](std::size_t section_width,bool compact){
         options.section_rows=section_width;options.compact_blocks=compact;
@@ -417,9 +432,9 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
         if(train && compact){
             auto report=train_archive(candidate,trained,options.max_notes,true);
             check(report.notes==count && report.revision==revision+1,"trained candidate mismatch");
-            consider(trained,count,report.revision);
+            consider_all(trained,count,report.revision);
         }
-        consider(candidate,count,revision);
+        consider_all(candidate,count,revision);
     };
     for(auto n:sizes)for(auto width:page_targets)for(bool adaptive:strategies){
         options.block_size=n;options.page_rows=width;options.adaptive_blocks=adaptive;
@@ -427,13 +442,13 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
         if(fixed_sections){evaluate(fixed_sections,true);continue;}
         if(!width){evaluate(0,false);continue;}
         if(!direct_compact)evaluate(0,false);
-        if(direct_compact || compare_headers || train)evaluate(0,true);
+        if(direct_compact || compare_headers || train || !group_targets.empty())evaluate(0,true);
         for(auto section_width:section_targets)evaluate(section_width,true);
     }
     check(!first && source_digest(source)==fingerprint,"final source verification failed");
     {
         Reader reader(winner);
-        check(reader.revision()==best.revision && reader.visit_all({},options.max_notes)==best.notes,
+        check(reader.revision()==best.revision && reader.base_revision()==best.base_revision && reader.directory_group_width()==best.directory_groups && reader.visit_all({},options.max_notes)==best.notes,
               "final winner verification failed");
         if(reader.revision()==2){
             StreamingOptions o;o.max_notes=options.max_notes;
