@@ -69,15 +69,68 @@ struct Time {
         return a.sign>0?cmp<0:cmp>0;
     }
 };
-Time timestamp(V json) {
+// Exact bounded decimal addition. Exponents are not expanded until the
+// significant-digit span has been checked; no floating point is involved.
+Time endpoint(const Time& a,const Time& b) {
+    if(b.sign<=0) return a;
+    if(!a.sign) return b;
+    auto low=std::min(a.point-static_cast<std::int64_t>(a.digits.size()),
+                      b.point-static_cast<std::int64_t>(b.digits.size()));
+    auto width=std::max(a.point,b.point)-low;
+    check(width>0 && width<=4096,"sustain endpoint exceeds exact arithmetic span");
+    auto align=[&](const Time& x) {
+        auto result=std::string(static_cast<std::size_t>(std::max(a.point,b.point)-x.point),'0')+x.digits;
+        result.resize(static_cast<std::size_t>(width),'0');
+        return result;
+    };
+    auto x=align(a),y=align(b);
+    std::string result(static_cast<std::size_t>(width),'0');
+    int sign=1;
+    if(a.sign>0) {
+        int carry=0;
+        for(std::size_t i=x.size();i--;) {
+            int v=(x[i]-'0')+(y[i]-'0')+carry;
+            result[i]=char('0'+v%10); carry=v/10;
+        }
+        if(carry) result.insert(result.begin(),char('0'+carry));
+    } else {
+        if(x>y) { std::swap(x,y); sign=-1; }
+        int borrow=0;
+        for(std::size_t i=x.size();i--;) {
+            int v=(y[i]-'0')-(x[i]-'0')-borrow;
+            borrow=v<0; if(borrow) v+=10;
+            result[i]=char('0'+v);
+        }
+    }
+    auto first=result.find_first_not_of('0');
+    if(first==std::string::npos) return {};
+    Time t; t.sign=sign;
+    t.point=low+static_cast<std::int64_t>(result.size()-first);
+    t.digits=result.substr(first);
+    while(t.digits.back()=='0') t.digits.pop_back();
+    return t;
+}
+struct Interval { Time start,end; };
+Interval interval(V json) {
     std::size_t p=0;
     while(p<json.size() && space(json[p])) ++p;
     check(p<json.size() && json[p++]=='[',"invalid note array");
-    while(p<json.size() && space(json[p])) ++p;
-    auto first=p;
-    while(p<json.size() && json[p]!=',' && !space(json[p])) ++p;
-    return Time::parse(json.substr(first,p-first));
+    auto token=[&]() {
+        while(p<json.size() && space(json[p])) ++p;
+        auto first=p;
+        while(p<json.size() && json[p]!=',' && json[p]!=']' && !space(json[p])) ++p;
+        auto value=json.substr(first,p-first);
+        while(p<json.size() && space(json[p])) ++p;
+        return value;
+    };
+    auto t=Time::parse(token());
+    check(p<json.size() && json[p++]==',',"invalid note separator");
+    token(); // lane already structurally validated
+    check(p<json.size() && json[p++]==',',"invalid note separator");
+    auto sustain=Time::parse(token());
+    return {t,endpoint(t,sustain)};
 }
+bool equal(const Time& a,const Time& b) { return !(a<b) && !(b<a); }
 void put32(std::string& s,U n) {
     for(unsigned i=0;i<4;++i) s.push_back(char((n>>(8*i))&255));
 }
@@ -97,44 +150,57 @@ Block read_block(Reader& reader,std::size_t id,U budget) {
 }
 }
 struct TemporalReader::Impl {
-    struct Bounds { Time min,max; };
+    struct Bounds { Time min,max,end; };
     struct Cached { std::size_t id,charge; Block data; };
     std::filesystem::path path;
     StreamingOptions options;
     Reader reader;
     std::vector<Bounds> bounds;
-    std::vector<std::size_t> order,prefix_max;
+    std::vector<std::size_t> order,prefix_max,prefix_end;
     std::list<Cached> cache;
     StreamingStats stat;
     U total=0;
+    bool verified=false;
     Impl(const std::filesystem::path& p,StreamingOptions o):path(p),options(o),reader(p) {
         check(o.workers>=1 && o.workers<=4,"worker count must be 1..4");
         check(reader.declared_notes()<=o.max_notes,"declared note count exceeds index budget");
         auto count=reader.blocks();
-        constexpr auto entry=sizeof(Bounds)+2*sizeof(std::size_t);
+        constexpr auto entry=sizeof(Bounds)+3*sizeof(std::size_t);
         check(count<=o.index_bytes/entry,"temporal index exceeds budget");
-        bounds.reserve(count); order.reserve(count); prefix_max.reserve(count);
+        bounds.reserve(count); order.reserve(count); prefix_max.reserve(count); prefix_end.reserve(count);
         std::size_t charge=bounds.capacity()*sizeof(Bounds)+
-            (order.capacity()+prefix_max.capacity())*sizeof(std::size_t);
+            (order.capacity()+prefix_max.capacity()+prefix_end.capacity())*sizeof(std::size_t);
         check(charge<=o.index_bytes,"temporal index exceeds budget");
         bool first=true; U previous=0;
+        bool fast=o.trust_embedded_index && reader.revision()==2;
         for(std::size_t i=0;i<count;++i) {
             Bounds b; bool empty=true;
-            reader.visit_block(i,[&](const NoteRecord& n) {
-                check((first || n.section>=previous) && total<reader.declared_notes() &&
-                      total<o.max_notes,"invalid global record ordering or count");
-                first=false; previous=n.section; ++total;
-                auto t=timestamp(n.json);
-                if(empty || t<b.min) b.min=t;
-                if(empty || b.max<t) b.max=std::move(t);
-                empty=false;
-            },o.max_notes-total);
-            check(!empty,"empty block");
-            auto extra=b.min.digits.capacity()+b.max.digits.capacity();
+            if(reader.revision()==2) {
+                const auto& row=reader.temporal_index()[i];
+                b={Time::parse(row[0]),Time::parse(row[1]),Time::parse(row[2])};
+                check(!(b.max<b.min) && !(b.end<b.max),"invalid embedded temporal bounds");
+            }
+            if(!fast) {
+                Bounds actual;
+                reader.visit_block(i,[&](const NoteRecord& n) {
+                    check((first || n.section>=previous) && total<reader.declared_notes() &&
+                          total<o.max_notes,"invalid global record ordering or count");
+                    first=false; previous=n.section; ++total;
+                    extend(actual,interval(n.json),empty);
+                },o.max_notes-total);
+                check(!empty,"empty block");
+                if(reader.revision()==2) check(same(actual,b),"embedded temporal index mismatch");
+                b=std::move(actual);
+            }
+            auto extra=b.min.digits.capacity()+b.max.digits.capacity()+b.end.digits.capacity();
             check(extra<=o.index_bytes-charge,"temporal index exceeds budget");
             charge+=extra; bounds.push_back(std::move(b));
         }
-        check(total==reader.declared_notes(),"actual note count mismatch");
+        if(fast) total=reader.declared_notes();
+        else {
+            check(total==reader.declared_notes(),"actual note count mismatch");
+            verified=true;
+        }
         order.resize(count); std::iota(order.begin(),order.end(),std::size_t(0));
         std::sort(order.begin(),order.end(),[&](auto a,auto b) {
             return bounds[a].min<bounds[b].min ||
@@ -144,9 +210,33 @@ struct TemporalReader::Impl {
             if(prefix_max.empty() || bounds[prefix_max.back()].max<bounds[id].max)
                 prefix_max.push_back(id);
             else prefix_max.push_back(prefix_max.back());
+            if(prefix_end.empty() || bounds[prefix_end.back()].end<bounds[id].end)
+                prefix_end.push_back(id);
+            else prefix_end.push_back(prefix_end.back());
         }
     }
-    std::vector<std::size_t> candidates(const Time& begin,const Time& end) const {
+    static void extend(Bounds& b,const Interval& n,bool& empty) {
+        if(empty || n.start<b.min) b.min=n.start;
+        if(empty || b.max<n.start) b.max=n.start;
+        if(empty || b.end<n.end) b.end=n.end;
+        empty=false;
+    }
+    static bool same(const Bounds& a,const Bounds& b) {
+        return equal(a.min,b.min) && equal(a.max,b.max) && equal(a.end,b.end);
+    }
+    void check_cached(std::size_t id,V bytes) const {
+        if(verified) return;
+        Bounds actual; bool empty=true;
+        std::size_t p=0;
+        while(p<bytes.size()) {
+            auto n=get32(bytes,p+4); p+=8;
+            check(n<=bytes.size()-p,"invalid cached note");
+            extend(actual,interval(bytes.substr(p,static_cast<std::size_t>(n))),empty);
+            p+=static_cast<std::size_t>(n);
+        }
+        check(!empty && same(actual,bounds[id]),"embedded temporal index mismatch");
+    }
+    std::vector<std::size_t> candidates(const Time& begin,const Time& end,QueryMode mode) const {
         check(!(end<begin),"reversed time interval");
         std::vector<std::size_t> ids;
         if(!(begin<end)) return ids;
@@ -154,11 +244,13 @@ struct TemporalReader::Impl {
             return bounds[id].min<t;
         });
         auto i=static_cast<std::size_t>(stop-order.begin());
+        const auto& prefix=mode==QueryMode::overlaps?prefix_end:prefix_max;
+        auto upper=[&](std::size_t id)->const Time& {return mode==QueryMode::overlaps?bounds[id].end:bounds[id].max;};
         while(i) {
             --i;
-            if(bounds[prefix_max[i]].max<begin) break;
+            if(upper(prefix[i])<begin) break;
             auto id=order[i];
-            if(!(bounds[id].max<begin)) ids.push_back(id);
+            if(!(upper(id)<begin)) ids.push_back(id);
         }
         std::sort(ids.begin(),ids.end()); return ids;
     }
@@ -185,30 +277,31 @@ struct TemporalReader::Impl {
         }
         ++stat.misses;
         auto data=read_block(reader,id,options.max_notes); ++stat.decoded_blocks;
-        insert(id,data); return data;
+        check_cached(id,*data); insert(id,data); return data;
     }
 };
 TemporalReader::TemporalReader(const std::filesystem::path& p,StreamingOptions o)
     :impl_(std::make_unique<Impl>(p,o)) {}
 TemporalReader::~TemporalReader()=default;
+bool TemporalReader::fully_verified() const noexcept { return impl_->verified; }
 U TemporalReader::notes() const noexcept { return impl_->total; }
 std::size_t TemporalReader::blocks() const noexcept { return impl_->bounds.size(); }
 StreamingStats TemporalReader::stats() const noexcept { return impl_->stat; }
 void TemporalReader::clear_cache() noexcept {
     impl_->cache.clear(); impl_->stat.cached_bytes=0; impl_->stat.cached_blocks=0;
 }
-U TemporalReader::query(V start,V stop,const NoteVisitor& visitor,U budget) {
+U TemporalReader::query(V start,V stop,const NoteVisitor& visitor,U budget,QueryMode mode) {
     auto begin=Time::parse(start),end=Time::parse(stop);
     U count=0;
-    for(auto id:impl_->candidates(begin,end)) {
+    for(auto id:impl_->candidates(begin,end,mode)) {
         auto block=impl_->get(id); V bytes(*block);
         std::size_t p=0;
         while(p<bytes.size()) {
             auto section=get32(bytes,p),n=get32(bytes,p+4); p+=8;
             check(n<=bytes.size()-p,"invalid cached note");
             auto json=bytes.substr(p,static_cast<std::size_t>(n)); p+=static_cast<std::size_t>(n);
-            auto t=timestamp(json);
-            if(!(t<begin) && t<end) {
+            auto t=interval(json);
+            if(t.start<end && (!(t.start<begin) || (mode==QueryMode::overlaps && begin<t.end))) {
                 check(count<budget,"query result exceeds note budget"); ++count;
                 if(visitor) visitor(NoteRecord{static_cast<std::uint32_t>(section),json});
             }
@@ -216,8 +309,8 @@ U TemporalReader::query(V start,V stop,const NoteVisitor& visitor,U budget) {
     }
     return count;
 }
-void TemporalReader::prefetch(V start,V stop,std::size_t max_blocks) {
-    auto ids=impl_->candidates(Time::parse(start),Time::parse(stop));
+void TemporalReader::prefetch(V start,V stop,std::size_t max_blocks,QueryMode mode) {
+    auto ids=impl_->candidates(Time::parse(start),Time::parse(stop),mode);
     if(!impl_->options.cache_bytes || !max_blocks) return;
     std::vector<std::size_t> work;
     for(auto id:ids) {
@@ -235,6 +328,7 @@ void TemporalReader::prefetch(V start,V stop,std::size_t max_blocks) {
         }
         for(std::size_t j=0;j<n;++j) {
             auto data=jobs[j].get(); ++impl_->stat.decoded_blocks;
+            impl_->check_cached(work[i+j],*data);
             impl_->insert(work[i+j],std::move(data));
         }
         i+=n;
