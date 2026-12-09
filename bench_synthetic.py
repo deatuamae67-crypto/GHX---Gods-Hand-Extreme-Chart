@@ -44,7 +44,7 @@ def main():
         for kind in ("regular", "dense", "irregular"):
             src = base / (kind+".json")
             fixture(src, kind, args.notes)
-            for profile in ("legacy-max", "max", "absolute"):
+            for profile in ("legacy-max", "v02-absolute", "absolute"):
                 dest = base / (kind+"-"+profile+".ghx")
                 start = perf_counter()
                 count = ghx.pack(src, dest, profile)
