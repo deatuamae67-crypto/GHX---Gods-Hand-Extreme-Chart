@@ -102,15 +102,85 @@ struct Handler : rapidjson::BaseReaderHandler<rapidjson::UTF8<>,Handler> {
     bool EndObject(rapidjson::SizeType) { return end(Node::Object); }
     bool EndArray(rapidjson::SizeType) { return end(Node::Array); }
 };
+// Older RapidJSON versions may reject large finite JSON number tokens
+// even in numbers-as-strings mode. Keep the fast SAX path, and fall back
+// only on its explicit numeric magnitude error. Never round a token.
+class LexicalParser {
+    V data;std::size_t pos=0,nodes=0,budget;
+    char peek() const {return pos<data.size()?data[pos]:'\0';}
+    static bool digit(char ch){return ch>='0' && ch<='9';}
+    void space(){while(peek()==' ' || peek()=='\t' || peek()=='\r' || peek()=='\n')++pos;}
+    void expect(char ch){space();check(peek()==ch,"invalid JSON punctuation");++pos;}
+    std::string string(){
+        space();auto start=pos;expect('"');
+        while(true){
+            check(pos<data.size(),"unterminated JSON string");
+            auto ch=static_cast<unsigned char>(data[pos++]);
+            check(ch>=32,"invalid JSON string control");
+            if(ch=='"')break;
+            if(ch=='\\'){check(pos<data.size(),"truncated JSON escape");++pos;}
+        }
+        auto token=data.substr(start,pos-start);
+        rapidjson::MemoryStream stream(token.data(),token.size());
+        rapidjson::Reader reader;Handler h;h.max_nodes=1;
+        check(bool(reader.Parse<rapidjson::kParseValidateEncodingFlag>(stream,h)) &&
+              stream.Tell()==token.size() && h.got_root && h.root.type==Node::String,
+              "invalid JSON string encoding");
+        return std::move(h.root.text);
+    }
+    void literal(V token){
+        check(data.substr(pos,token.size())==token,"invalid JSON literal");pos+=token.size();
+    }
+    Node value(unsigned depth){
+        space();check(depth<=128 && nodes<budget,"JSON resource limit");++nodes;
+        Node result;char ch=peek();
+        if(ch=='[' || ch=='{'){
+            check(depth<128,"JSON depth exceeds limit");
+            const bool object=ch=='{';char end=object?'}':']';++pos;
+            result.type=object?Node::Object:Node::Array;
+            space();if(peek()==end){++pos;return result;}
+            while(true){
+                if(object){
+                    auto key=string();expect(':');auto member=value(depth+1);
+                    check(result.object.emplace(std::move(key),std::move(member)).second,"duplicate JSON key");
+                }else result.array.push_back(value(depth+1));
+                space();if(peek()==end){++pos;return result;}expect(',');
+            }
+        }
+        if(ch=='"'){result.type=Node::String;result.text=string();return result;}
+        if(ch=='n'){literal("null");return result;}
+        if(ch=='t' || ch=='f'){result.type=Node::Boolean;result.text=ch=='t'?"true":"false";literal(result.text);return result;}
+        auto start=pos;
+        if(ch=='-')++pos;
+        check(digit(peek()),"invalid JSON number");
+        if(peek()=='0')++pos;
+        else while(digit(peek()))++pos;
+        if(peek()=='.'){++pos;check(digit(peek()),"empty decimal fraction");while(digit(peek()))++pos;}
+        if(peek()=='e' || peek()=='E'){
+            ++pos;if(peek()=='+' || peek()=='-')++pos;
+            check(digit(peek()),"empty decimal exponent");while(digit(peek()))++pos;
+        }
+        result.type=Node::Number;result.text.assign(data.substr(start,pos-start));return result;
+    }
+public:
+    LexicalParser(V input,std::size_t limit):data(input),budget(limit){}
+    Node parse(){auto root=value(0);space();check(pos==data.size(),"trailing JSON bytes");return root;}
+};
 Node parse(V data,std::size_t node_budget=4000000) {
     check(data.find('\0')==V::npos,"embedded NUL in JSON");
-    rapidjson::MemoryStream stream(data.data(),data.size());
-    rapidjson::Reader reader; Handler h;h.max_nodes=node_budget;
-    constexpr unsigned flags=rapidjson::kParseNumbersAsStringsFlag |
-        rapidjson::kParseValidateEncodingFlag | rapidjson::kParseIterativeFlag;
-    check(bool(reader.Parse<flags>(stream,h)) && stream.Tell()==data.size() &&
-          h.got_root && h.stack.empty(),"invalid or unsupported JSON");
-    return std::move(h.root);
+    {
+        rapidjson::MemoryStream stream(data.data(),data.size());
+        rapidjson::Reader reader; Handler h;h.max_nodes=node_budget;
+        constexpr unsigned flags=rapidjson::kParseNumbersAsStringsFlag |
+            rapidjson::kParseValidateEncodingFlag | rapidjson::kParseIterativeFlag;
+        auto parsed=reader.Parse<flags>(stream,h);
+        if(parsed){
+            check(stream.Tell()==data.size() && h.got_root && h.stack.empty(),"invalid JSON extent");
+            return std::move(h.root);
+        }
+        check(parsed.Code()==rapidjson::kParseErrorNumberTooBig,"invalid or unsupported JSON");
+    }
+    return LexicalParser(data,node_budget).parse();
 }
 U unsigned_number(const Node& n) {
     check(n.type==Node::Number && !n.text.empty() && n.text.front()!='-', "expected unsigned integer");

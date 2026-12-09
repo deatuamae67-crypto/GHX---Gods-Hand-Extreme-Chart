@@ -174,6 +174,22 @@ def main():
                 path.write_bytes(archive([(24,record_bytes,bad,count)]))
                 run("validate",path,ok=False)
         print("native codec 24 forced archive and malformed extent OK",flush=True)
+        # Large finite JSON number spellings must not depend on the
+        # installed RapidJSON version's binary64 magnitude limits.
+        extreme=b"9"*400
+        for note in (b"[1e9999,0,0]",b"["+extreme+b",0,0]",
+                     b"[0,0,1e9999,{\"value\":"+extreme+b"}]"):
+            record=struct.pack("<II",0,len(note))+note
+            path.write_bytes(archive([(0,record,record,1)]))
+            assert run("records",path)==record
+        for suffix in (b",0,0,]",b",0,0,{\"x\":1,\"\\u0078\":2}]",b",0,0,\"\\q\"]",
+                       b",0,0,01]",b",0,0,1e+]",b",0,0,\""+bytes([255])+b"\"]",
+                       b",0,0]true",b",0,0,["+b"["*128+b"0"+b"]"*128+b"]]"):
+            note=b"[1e9999"+suffix
+            record=struct.pack("<II",0,len(note))+note
+            path.write_bytes(archive([(0,record,record,1)]))
+            run("validate",path,ok=False)
+        print("native exact large-number lexical JSON fallback OK",flush=True)
         # Multiple blocks, global ordering, empty chart and truncation.
         first=b"".join(struct.pack("<II",0,len(n))+n for n in (b"[0,0,0]",b"[1,0,0]"))
         second=struct.pack("<II",1,7)+b"[2,1,0]"

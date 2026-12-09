@@ -334,3 +334,11 @@ Codec 24 uses one-byte column descriptors and inferred lengths to reduce
 header overhead. Numeric and entropy substreams are unchanged. The native
 encoder reframes existing candidates without recompressing their streams.
 See [COMPACT_DIRECTORY.md](../docs/COMPACT_DIRECTORY.md).
+
+
+The native JSON validator uses a bounded exact lexical fallback when an
+older RapidJSON reports a number-too-big error in numbers-as-strings mode.
+Numbers are validated as JSON tokens and never converted to binary64;
+UTF-8/string validation, duplicate keys, depth and node limits remain
+checked. Temporal arithmetic and integer schema fields retain their own
+resource and representability checks.
