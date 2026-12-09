@@ -13,11 +13,11 @@ template<class F> void reject(F f) {
 }
 int main(int argc,char** argv) {
     try {
-        check(argc==2,"expected fixture");
+        check(argc==2 || argc==3,"expected fixture and optional indexed fixture");
         ghx::StreamingOptions options;
         options.cache_bytes=8192; options.index_bytes=8192; options.workers=2;
         ghx::TemporalReader reader(argv[1],options);
-        check(reader.notes()==12 && reader.blocks()==4,"wrong index");
+        check(reader.notes()==12 && reader.blocks()==4 && reader.fully_verified(),"wrong index");
         reader.prefetch("-100","1000",2);
         auto before=reader.stats();
         check(before.decoded_blocks==2 && before.cached_blocks==2 &&
@@ -55,6 +55,16 @@ int main(int argc,char** argv) {
         reject([&]{ghx::TemporalReader limited(argv[1],options);});
         options.max_notes=12; options.workers=5;
         reject([&]{ghx::TemporalReader invalid(argv[1],options);});
+        if(argc==3) {
+            ghx::StreamingOptions indexed;
+            indexed.trust_embedded_index=true;
+            ghx::TemporalReader fast(argv[2],indexed);
+            check(!fast.fully_verified() && fast.notes()==12 && fast.stats().decoded_blocks==0,
+                  "trusted opening should not decode blocks or certify count");
+            check(fast.query("1.234567890123456789","1.234567890123456790")==2,"trusted exact query mismatch");
+            ghx::TemporalReader fallback(argv[1],indexed);
+            check(fallback.fully_verified(),"legacy archive must fall back to verified scan");
+        }
         std::cout<<"temporal index, exact decimals, cache and parallel prefetch OK\n";
         return 0;
     } catch(const std::exception& e) {std::cerr<<e.what()<<'\n'; return 1;}
