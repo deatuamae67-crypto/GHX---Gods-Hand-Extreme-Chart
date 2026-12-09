@@ -1,4 +1,4 @@
-# GHX1 — draft binary specification (v0.4)
+# GHX1 — draft binary specification (v0.5)
 
 Status: experimental; format identifier GHX1, version 1. Not yet approved by any record list. All integers in the container are unsigned little-endian. Offsets refer to physical byte positions. No implicit note generators, note-count multipliers, nested archives, or cross-block aliases exist in this version.
 
@@ -17,7 +17,7 @@ Block header (52 bytes): ASCII BLK1, u8 codec, three zero reserved bytes, u32 re
 
 Uncompressed block: concatenated records. Each record is u32 section index (zero-based), u32 JSON payload byte count, and exactly that many UTF-8 bytes encoding one JSON note array. No padding. Every declared record must be consumed and no unparsed bytes may remain. Section indices must be nondecreasing across blocks. A note must belong to a section with an explicit sectionNotes array in the manifest. The first three fields are numeric time, integer lane value, and numeric sustain length. Additional fields are preserved unchanged as JSON values.
 
-Codec IDs: 0 stored; 1 zlib-wrapped DEFLATE; 2 bzip2 stream; 3 XZ (LZMA2). Exactly one stream per block; concatenated streams and trailing bytes are invalid. The compressor may pick any supported codec per block, always preserving the decoded bytes. Extended codec IDs 4, 5 and 6 encode the predictive column transform defined below with DEFLATE, bzip2 and XZ respectively. Older v0.1 readers reject these new IDs; v0.2 readers also support all v0.1 files. Reference profiles fast (original stored/DEFLATE), legacy-max (original 0–3), balanced (0–2 and 4–5), max (0–6), v02-absolute (0–6 with additional compressor settings), v03-absolute (v02-absolute plus IDs 7–10), absolute (v03-absolute plus IDs 11–12). Codec settings are encoder policy, not format semantics.
+Codec IDs: 0 stored; 1 zlib-wrapped DEFLATE; 2 bzip2 stream; 3 XZ (LZMA2). Exactly one stream per block; concatenated streams and trailing bytes are invalid. The compressor may pick any supported codec per block, always preserving the decoded bytes. Extended codec IDs 4, 5 and 6 encode the predictive column transform defined below with DEFLATE, bzip2 and XZ respectively. Older v0.1 readers reject these new IDs; v0.2 readers also support all v0.1 files. Reference profiles fast (original stored/DEFLATE), legacy-max (original 0–3), balanced (0–2 and 4–5), max (0–6), v02-absolute (0–6 with additional compressor settings), v03-absolute (v02-absolute plus IDs 7–10), v04-absolute (v03-absolute plus IDs 11–12), absolute (v04-absolute plus IDs 13–15). Codec settings are encoder policy, not format semantics.
 
 Manifest object has keys chart (the JSON skeleton), blocks (array of physical block offsets), notes (integer total). Offsets must be contiguous and in ascending order, starting at 8 and ending at manifest offset after the final block. The header counts and manifest total are not proof of actual note count: validate decoded records and hashes. SHA-256 detects corruption, not authenticity.
 
@@ -76,3 +76,33 @@ Suffix dictionary intermediate representation: canonical unsigned LEB128 entry c
 Codec 12: contextual byte coding. Each byte belongs to context 16 for the first byte, otherwise the high nibble (0–15) of the immediately previous decoded byte. Payload: 17 consecutive entries in context order 0..16, each u8 method (0 stored, 1 static byte rANS as defined above), u32 decoded length, u32 stored length. Payloads follow in order. Decoded lengths sum to the known byte length; context 16 contains exactly one decoded byte. Stored lengths may be zero for empty stored streams, must not exceed decoded lengths, and must equal decoded lengths for method 0. Method 1 is allowed only for a valid nonempty rANS stream. Consume the next byte from the current context, append it to the output, then choose its high nibble as the next context. Require every context to be consumed exactly and no trailing data. This is a finite static conditional model, not adaptive PAQ/CMIX or a full 256-context order-1 model.
 
 The encoder retains all v0.3 candidates in the frozen v03-absolute profile. The v0.4 absolute additionally evaluates codec 12 on unfiltered data and codec 11 on predictive columns, testing supported subcodecs per column and a dictionary candidate on the suffix column. It retains the smallest complete payload, including all framing overhead. Existing files are unchanged; older decoders reject IDs 11–12. Optional Zstandard is required to decode a column that selects ID 7.
+
+
+## Adaptive arithmetic coding and compact columns (v0.5)
+
+Codec 13 is a binary range stream with a deterministic adaptive probability mixture. Codec 14 stores u32 filtered length followed by codec 13 of the v0.2 column representation; the inverse transformation restores the original records. Both sizes obey the existing 8 MiB limit. Codec 15 stores independent columns using a compact directory defined below. The outer raw length and SHA-256 are unchanged.
+
+### Probability model
+
+Each byte is coded MSB first. Maintain a 24-bit history h of the previous three decoded bytes (initially 0), and a prefix p initially 1 for each byte. After each bit b, p becomes 2p+b; after eight bits the byte is p-256, and h becomes ((h<<8)|byte) & 0xFFFFFF.
+
+Four predictor tables have sizes 256, 65536, 65536, 65536. Each entry stores a probability q of bit zero on scale 4096, initially 2048, and a confidence count c initially 0. Keys for each bit are:
+
+- k0 = p
+- k1 = ((h & 255)<<8) | p
+- k2 = (((h & 65535)*257) XOR (p*251)) & 65535
+- k3 = (((h & 65535)*40503) XOR ((h>>16)*509) XOR (p*257)) & 65535
+
+Predict P = clamp(floor(sum((1+c)*q)/sum(1+c)),1,4095). On actual bit b, target T=4095 for zero, 1 for one. Move each selected q toward T by ceil(abs(T-q)/32); increment c up to 15. The tables are independent even when numerical keys coincide. All operations are integer exact. This is a bounded confidence-weighted context mixture with hashed order-2 and order-3 predictors, not PAQ/CMIX.
+
+### Binary range stream
+
+Initialize unsigned 32-bit range R=0xffffffff, encoder low=0 (wider integer), cache=0 and pending=1. For each bit, B=(R>>12)*P. For zero R=B; for one low+=B and R-=B. While R<2^24, multiply R by 256 and perform ShiftLow. ShiftLow computes lo=low & 0xffffffff, carry=low>>32. If lo<0xff000000 or carry!=0, emit (cache+carry)&255 then pending-1 copies of (255+carry)&255; set cache=lo>>24 and pending=0. Increment pending and set low=(lo<<8)&0xffffffff. After the last bit perform ShiftLow five times.
+
+Decoder requires at least five bytes and first byte zero. Initialize code from bytes 1..4 in big-endian order, require code<R. For each bit calculate B as above. If code<B decode zero and R=B; else decode one, code-=B, R-=B. While R<2^24 multiply R and code by 256, adding the next encoded byte to code. Reject missing bytes or code>=R. Update model after each bit. Decode exactly the known byte length; require all encoded bytes consumed and code=0. The independent validator repeats the state machine separately.
+
+### Compact mixed-column directory (codec 15)
+
+Canonical unsigned LEB128 row count, then five entries in column order. Each entry consists of u8 flags, LEB128 original length, LEB128 intermediate length only when flags bit 7 is set, and LEB128 stored length. Without bit 7 the intermediate length equals original length. Stored column payloads follow in order. All existing codec 11 size/dictionary rules apply. Byte subcodec 13 (arithmetic) is additionally permitted by v0.5 readers in mixed columns. No recursively nested mixed payloads. Encoder emits subcodec 13 only inside codec 15. The fixed codec 11 directory remains supported and the v04-absolute profile generates only IDs 0–12.
+
+The new absolute profile retains all v04-absolute candidates and compares compact directories, independently chosen arithmetic column candidates, raw and filtered arithmetic. The pure-Python encoder currently only tries arithmetic for candidate streams at most 65536 bytes, to bound search cost; decoder supports the normal block limit. This threshold is encoder policy, not wire format. Selection compares full payload sizes. No absolute optimum is claimed. Older readers cannot decode IDs 13–15.
