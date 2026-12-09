@@ -574,7 +574,32 @@ def inverse_high_context(data,size):
     return bytes(out)
 
 
-def inverse_binary(data, expected, ieee=False, entropy=False, high_context=False, compact=False, patched=False, compact_header=False):
+def inverse_preset(data,n):
+    require(0<n<=8*1024**2 and 5<=len(data)<=8*1024**2 and data[0]<8,"invalid preset bounds")
+    model=data[0]
+    def frequency(b):
+        if model==6:return 1+3072*(b==0)+48*(b<16)
+        return 1+(15,1920,960,240,60,120,0,40)[model]*(
+            (True,b<2,b<4,b<16,b<64,b<16 or 128<=b<144,False,32<=b<128)[model])
+    slots=[]
+    for b in range(256):
+        f=frequency(b);slots.extend([(b,f,len(slots))]*f)
+    require(len(slots)==4096,"invalid preset table")
+    state=int.from_bytes(data[1:5],"little");pos=5
+    require(2**23<=state<2**31,"invalid preset state")
+    out=bytearray()
+    for _ in range(n):
+        low=state%4096
+        b,f,start=slots[low];out.append(b)
+        state=f*(state//4096)+low-start
+        while state<2**23:
+            require(pos<len(data),"truncated preset data")
+            state=state*256+data[pos];pos+=1
+    require(pos==len(data) and state==2**23,"invalid preset termination")
+    return bytes(out)
+
+
+def inverse_binary(data, expected, ieee=False, entropy=False, high_context=False, compact=False, patched=False, compact_header=False, preset=False):
     """Independent inverse of codec 16, with explicit bounded row tokens."""
     limit=8*1024**2
     pos=0
@@ -608,7 +633,7 @@ def inverse_binary(data, expected, ieee=False, entropy=False, high_context=False
             require(codec!=0 or length==stored,"invalid stored column length")
         else:mode,codec=take(2);length,stored=var(),var()
         require(mode in ((0,1,2,3) if entropy else (0,1,2) if ieee else (0,1)) and (not mode or 1<=i<=3) and
-                (codec in (0,1,2,3,7,9,12,13) or (codec==20 and high_context) or (codec==21 and compact)) and 0<stored<=length<=limit,
+                (codec in (0,1,2,3,7,9,12,13) or (codec==20 and high_context) or (codec==21 and compact) or (codec==26 and preset)) and 0<stored<=length<=limit,
                 "invalid binary directory")
         entries.append((mode,codec,length,stored))
 
@@ -695,7 +720,7 @@ def inverse_binary(data, expected, ieee=False, entropy=False, high_context=False
     columns=[]
     for mode,codec,n,stored in entries:
         payload=take(stored)
-        column=inverse_high_context(payload,n) if codec==20 else inverse_raw_lzma(payload,n) if codec==21 else decode(codec,payload,n)
+        column=inverse_high_context(payload,n) if codec==20 else inverse_raw_lzma(payload,n) if codec==21 else inverse_preset(payload,n) if codec==26 else decode(codec,payload,n)
         columns.append(inverse_entropy(column,rows,high_context,compact) if mode==3 else inverse_ieee(column,rows,patched) if mode==2 else numeric(column) if mode else column)
         require(24+sum(map(len,columns))<=limit,"expanded columns exceed limit")
     require(pos==len(data),"trailing binary directory data")
@@ -754,6 +779,7 @@ def decode(codec, data, n):
         size=int.from_bytes(data[1:5],"little")
         require(24<=size<=8*1024**2,"invalid filtered size")
         return inverse_columns(inverse_raw_lzma(data[5:],size),n)
+    if codec==26:return inverse_binary(data,n,True,True,True,True,True,True,True)
     if codec==25:return inverse_cross(data,n,True)
     if codec==24:return inverse_binary(data,n,True,True,True,True,True,True)
     if codec==23:return inverse_binary(data,n,True,True,True,True,True)

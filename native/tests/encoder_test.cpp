@@ -19,7 +19,7 @@ int main(int argc,char** argv) {
         std::ifstream in(argv[1],std::ios::binary);
         if(!in) throw std::runtime_error("cannot open raw fixture");
         std::string raw((std::istreambuf_iterator<char>(in)),{});
-        for(unsigned id=0;id<26;++id) {
+        for(unsigned id=0;id<27;++id) {
             auto packed=ghx::encode_block_as(id,raw);
             std::ofstream out(std::string(argv[2])+"/"+std::to_string(id)+".bin",std::ios::binary);
             out.write(packed.data(),static_cast<std::streamsize>(packed.size()));

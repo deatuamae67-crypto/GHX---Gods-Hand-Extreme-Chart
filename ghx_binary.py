@@ -247,7 +247,25 @@ def compact_directory(data):
     return bytes(head)+cur.take(len(data)-cur.pos)
 
 
-def decode(data,expected,unpack,expand_ieee=None,expand_entropy=None,context_decode=None,lzma_decode=None,patched=False,compact_header=False):
+def preset_directory(data,unpack,choose):
+    """Retain transforms; compare replacing ordinary byte streams by presets."""
+    cur=c.Cursor(data);count=cur.var();entries=[]
+    for _ in range(5):
+        mode,codec=cur.take(2);n=cur.var();stored=cur.var()
+        if mode>3 or codec>31 or not 0<stored<=n<=LIMIT:raise ValueError("invalid directory")
+        entries.append((mode,codec,n,stored))
+    head=bytearray();c.put(head,count);body=bytearray()
+    for mode,codec,n,stored in entries:
+        payload=cur.take(stored)
+        if codec in SUB and stored>5 and n<=262144:
+            candidate=choose(unpack(codec,payload,n),stored)
+            if candidate is not None:codec,payload=26,candidate
+        head.extend((mode,codec));c.put(head,n);c.put(head,len(payload));body+=payload
+    if not cur.done():raise ValueError("trailing directory data")
+    return compact_directory(bytes(head+body))
+
+
+def decode(data,expected,unpack,expand_ieee=None,expand_entropy=None,context_decode=None,lzma_decode=None,patched=False,compact_header=False,preset_decode=None):
     cur=c.Cursor(data);count=cur.var()
     if not 0<count<=expected//8:raise ValueError("invalid binary row count")
     entries=[]
@@ -261,13 +279,13 @@ def decode(data,expected,unpack,expand_ieee=None,expand_entropy=None,context_dec
                 if n==stored:raise ValueError("noncanonical compact length")
             else:n=stored
         else:mode,codec=cur.take(2);n=cur.var();stored=cur.var()
-        if mode not in ((0,1,2,3) if expand_entropy is not None else (0,1,2) if expand_ieee is not None else (0,1)) or (mode and i not in (1,2,3)) or (codec not in SUB and not (codec==20 and context_decode is not None) and not (codec==21 and lzma_decode is not None)) or not 0<stored<=n<=LIMIT or (compact_header and codec==0 and n!=stored):
+        if mode not in ((0,1,2,3) if expand_entropy is not None else (0,1,2) if expand_ieee is not None else (0,1)) or (mode and i not in (1,2,3)) or (codec not in SUB and not (codec==20 and context_decode is not None) and not (codec==21 and lzma_decode is not None) and not (codec==26 and preset_decode is not None)) or not 0<stored<=n<=LIMIT or (compact_header and codec==0 and n!=stored):
             raise ValueError("invalid binary entry")
         entries.append((mode,codec,n,stored))
     columns=[]
     for mode,codec,n,stored in entries:
         payload=cur.take(stored)
-        col=context_decode(payload,n) if codec==20 else lzma_decode(payload,n) if codec==21 else unpack(codec,payload,n)
+        col=context_decode(payload,n) if codec==20 else lzma_decode(payload,n) if codec==21 else preset_decode(payload,n) if codec==26 else unpack(codec,payload,n)
         columns.append(expand_entropy(col,count,unpack) if mode==3 else expand_ieee(col,count) if mode==2 else expand_numeric(col,count,patched) if mode else col)
         if 24+sum(map(len,columns))>LIMIT:raise ValueError("expanded columns exceed limit")
     if not cur.done():raise ValueError("trailing binary payload")

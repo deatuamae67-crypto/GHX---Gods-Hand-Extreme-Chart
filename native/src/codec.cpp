@@ -1,3 +1,4 @@
+#include "preset_model.hpp"
 #include "cross_model.hpp"
 #include "raw_lzma.hpp"
 #include "context_model.hpp"
@@ -470,7 +471,25 @@ S entropy_numeric(V data,U rows,bool high=false,bool compact=false) {
     }
     return out;
 }
-S binary_columns(V data,std::size_t n,unsigned max_mode=1,bool high=false,bool compact=false,bool patched=false,bool compact_header=false) {
+S preset_rans(V data,std::size_t n) {
+    Cursor c{data};auto model=c.byte();check(model<8,"unknown preset model");
+    struct Slot {unsigned symbol,freq,start;};
+    std::array<Slot,4096> slots{};unsigned start=0;
+    for(unsigned b=0;b<256;++b){
+        auto f=detail::preset_models()[model][b];
+        std::fill_n(slots.begin()+start,f,Slot{b,f,start});start+=f;
+    }
+    constexpr U low=1u<<23;U state=c.little(4);
+    check(start==4096 && state>=low && state<256*low,"invalid preset state");
+    S out(n,'\0');
+    for(auto& b:out){
+        unsigned index=unsigned(state&4095);auto slot=slots[index];b=char(slot.symbol);
+        state=U(slot.freq)*(state>>12)+index-slot.start;
+        while(state<low)state=(state<<8)|c.byte();
+    }
+    check(c.done() && state==low,"invalid preset termination");return out;
+}
+S binary_columns(V data,std::size_t n,unsigned max_mode=1,bool high=false,bool compact=false,bool patched=false,bool compact_header=false,bool preset=false) {
     Cursor c{data};U rows=c.var();
     check(rows>0 && rows<=n/8,"invalid binary row count");
     struct Entry {unsigned mode,codec;U length,stored;};
@@ -491,14 +510,14 @@ S binary_columns(V data,std::size_t n,unsigned max_mode=1,bool high=false,bool c
             if(same)e.length=e.stored;
             check((same || e.length!=e.stored) && (e.codec!=0 || e.length==e.stored),"noncanonical compact length");
         }else{e.mode=c.byte();e.codec=c.byte();e.length=c.var();e.stored=c.var();}
-        check(e.mode<=max_mode && (!e.mode || (i>=1 && i<=3)) && (subcodec(e.codec) || (high && e.codec==20) || (compact && e.codec==21)) &&
+        check(e.mode<=max_mode && (!e.mode || (i>=1 && i<=3)) && (subcodec(e.codec) || (high && e.codec==20) || (compact && e.codec==21) || (preset && e.codec==26)) &&
               e.stored>0 && e.stored<=e.length && e.length<=max_block,"invalid binary directory");
     }
     std::array<S,5> columns;std::array<V,5> views;U total=24;
     for(unsigned i=0;i<5;++i) {
         auto e=entries[i];
         auto payload=c.take(static_cast<std::size_t>(e.stored));
-        auto raw=e.codec==20?high_context(payload,static_cast<std::size_t>(e.length)):e.codec==21?raw_lzma(payload,static_cast<std::size_t>(e.length)):decode_block(e.codec,payload,static_cast<std::size_t>(e.length));
+        auto raw=e.codec==20?high_context(payload,static_cast<std::size_t>(e.length)):e.codec==21?raw_lzma(payload,static_cast<std::size_t>(e.length)):e.codec==26?preset_rans(payload,static_cast<std::size_t>(e.length)):decode_block(e.codec,payload,static_cast<std::size_t>(e.length));
         columns[i]=e.mode==3?entropy_numeric(raw,rows,high,compact):e.mode==2?ieee_numeric(raw,rows,patched):e.mode?binary_numeric(raw,rows,patched):std::move(raw);views[i]=columns[i];
         total+=columns[i].size();check(total<=max_block,"expanded binary columns exceed limit");
     }
@@ -545,6 +564,7 @@ std::string decode_block(unsigned codec,V data,std::size_t expected) {
         case 23: return binary_columns(data,expected,3,true,true,true);
         case 24: return binary_columns(data,expected,3,true,true,true,true);
         case 25: return cross_columns(data,expected,true);
+        case 26: return binary_columns(data,expected,3,true,true,true,true,true);
         case 11: case 15: return mixed(data,expected,codec==15);
         case 4: case 5: case 6: case 8: case 10: case 14: {
             Cursor c{data}; auto size=c.little(4);

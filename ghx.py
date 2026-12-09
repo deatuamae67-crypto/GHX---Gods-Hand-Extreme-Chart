@@ -23,6 +23,7 @@ import ghx_entropy
 import ghx_context
 import ghx_lzma
 import ghx_cross
+import ghx_preset
 import ghx_segment
 from ghx_limits import manifest_budget, DEFAULT_MANIFEST_BYTES, COMPRESSED_MANIFEST_MAX
 
@@ -219,7 +220,7 @@ def sections_of(chart):
     return sections
 
 
-PROFILES = ("fast", "balanced", "legacy-max", "max", "v02-absolute", "v03-absolute", "v04-absolute", "v11-absolute", "v12-absolute", "v13-absolute", "v14-absolute", "v20-absolute", "v21-absolute", "v22-absolute", "v23-absolute", "v25-absolute", "absolute")
+PROFILES = ("fast", "balanced", "legacy-max", "max", "v02-absolute", "v03-absolute", "v04-absolute", "v11-absolute", "v12-absolute", "v13-absolute", "v14-absolute", "v20-absolute", "v21-absolute", "v22-absolute", "v23-absolute", "v25-absolute", "v26-absolute", "absolute")
 
 
 def compress(raw, profile):
@@ -231,21 +232,37 @@ def compress(raw, profile):
         if (len(data), codec) < (len(best[1]), best[0]):
             best = (codec, data)
 
+    preset_cache={}
+    def choose_preset(data,upper):
+        if data not in preset_cache:
+            # Keep cache bounded; unlike the ordinary column cache this is
+            # an optional additional search, not a required transform.
+            if len(preset_cache)>=128:preset_cache.clear()
+            preset_cache[data]=ghx_preset.best(data,len(data)+1)
+        packed=preset_cache[data]
+        return packed if packed is not None and len(packed)<upper else None
+
     def offer_compact(data):
-        if profile not in ("v25-absolute","absolute"):return
+        if profile not in ("v25-absolute","v26-absolute","absolute"):return
         try:
             compact=ghx_binary.compact_directory(data)
             if len(compact)<len(best[1]) and decompress(24,compact,len(raw))==raw:offer(24,compact)
         except ValueError:
             pass  # do not discard an earlier valid candidate
+        if profile=="absolute":
+            try:
+                candidate=ghx_binary.preset_directory(data,decompress,choose_preset)
+                if len(candidate)<len(best[1]) and decompress(26,candidate,len(raw))==raw:offer(26,candidate)
+            except ValueError:
+                pass
 
     def try_codecs(data, shift=0, prefix=b""):
         offer(1+shift, prefix + zlib.compress(data, 1 if profile == "fast" else 9))
         if profile != "fast":
             offer(2+shift, prefix + bz2.compress(data, compresslevel=9))
-        if profile in ("legacy-max", "max", "v02-absolute", "v03-absolute", "v04-absolute", "v11-absolute", "v12-absolute", "v13-absolute", "v14-absolute", "v20-absolute", "v21-absolute", "v22-absolute", "v23-absolute", "v25-absolute", "absolute"):
+        if profile in ("legacy-max", "max", "v02-absolute", "v03-absolute", "v04-absolute", "v11-absolute", "v12-absolute", "v13-absolute", "v14-absolute", "v20-absolute", "v21-absolute", "v22-absolute", "v23-absolute", "v25-absolute", "v26-absolute", "absolute"):
             offer(3+shift, prefix + lzma.compress(data, format=lzma.FORMAT_XZ, preset=6))
-        if profile in ("v02-absolute", "v03-absolute", "v04-absolute", "v11-absolute", "v12-absolute", "v13-absolute", "v14-absolute", "v20-absolute", "v21-absolute", "v22-absolute", "v23-absolute", "v25-absolute", "absolute"):
+        if profile in ("v02-absolute", "v03-absolute", "v04-absolute", "v11-absolute", "v12-absolute", "v13-absolute", "v14-absolute", "v20-absolute", "v21-absolute", "v22-absolute", "v23-absolute", "v25-absolute", "v26-absolute", "absolute"):
             for strategy in (zlib.Z_FILTERED, zlib.Z_RLE, zlib.Z_HUFFMAN_ONLY):
                 obj = zlib.compressobj(9, zlib.DEFLATED, 15, 9, strategy)
                 offer(1+shift, prefix + obj.compress(data) + obj.flush())
@@ -255,7 +272,7 @@ def compress(raw, profile):
                 offer(3+shift, prefix + lzma.compress(data, format=lzma.FORMAT_XZ, preset=preset))
 
     def try_new(data, filtered=False):
-        if profile not in ("v03-absolute", "v04-absolute", "v11-absolute", "v12-absolute", "v13-absolute", "v14-absolute", "v20-absolute", "v21-absolute", "v22-absolute", "v23-absolute", "v25-absolute", "absolute"):
+        if profile not in ("v03-absolute", "v04-absolute", "v11-absolute", "v12-absolute", "v13-absolute", "v14-absolute", "v20-absolute", "v21-absolute", "v22-absolute", "v23-absolute", "v25-absolute", "v26-absolute", "absolute"):
             return
         prefix = struct.pack("<I", len(data)) if filtered else b""
         if zstd is not None:
@@ -299,27 +316,27 @@ def compress(raw, profile):
 
     try_codecs(raw)
     try_new(raw)
-    if profile in ("v04-absolute", "v11-absolute", "v12-absolute", "v13-absolute", "v14-absolute", "v20-absolute", "v21-absolute", "v22-absolute", "v23-absolute", "v25-absolute", "absolute"):
+    if profile in ("v04-absolute", "v11-absolute", "v12-absolute", "v13-absolute", "v14-absolute", "v20-absolute", "v21-absolute", "v22-absolute", "v23-absolute", "v25-absolute", "v26-absolute", "absolute"):
         offer(12, ghx_mixed.context_encode(raw))
-    if profile in ("v11-absolute", "v12-absolute", "v13-absolute", "v14-absolute", "v20-absolute", "v21-absolute", "v22-absolute", "v23-absolute", "v25-absolute", "absolute"):
+    if profile in ("v11-absolute", "v12-absolute", "v13-absolute", "v14-absolute", "v20-absolute", "v21-absolute", "v22-absolute", "v23-absolute", "v25-absolute", "v26-absolute", "absolute"):
         packed = arithmetic_candidate(raw)
         if packed is not None:
             offer(13, packed)
-    if profile in ("balanced", "max", "v02-absolute", "v03-absolute", "v04-absolute", "v11-absolute", "v12-absolute", "v13-absolute", "v14-absolute", "v20-absolute", "v21-absolute", "v22-absolute", "v23-absolute", "v25-absolute", "absolute"):
+    if profile in ("balanced", "max", "v02-absolute", "v03-absolute", "v04-absolute", "v11-absolute", "v12-absolute", "v13-absolute", "v14-absolute", "v20-absolute", "v21-absolute", "v22-absolute", "v23-absolute", "v25-absolute", "v26-absolute", "absolute"):
         filtered = ghx_columns.transform(raw)
         if len(filtered) <= MAX_BLOCK:
             try_codecs(filtered, shift=3, prefix=struct.pack("<I", len(filtered)))
             try_new(filtered, filtered=True)
-            if profile in ("v04-absolute", "v11-absolute", "v12-absolute", "v13-absolute", "v14-absolute", "v20-absolute", "v21-absolute", "v22-absolute", "v23-absolute", "v25-absolute", "absolute"):
+            if profile in ("v04-absolute", "v11-absolute", "v12-absolute", "v13-absolute", "v14-absolute", "v20-absolute", "v21-absolute", "v22-absolute", "v23-absolute", "v25-absolute", "v26-absolute", "absolute"):
                 mixed = ghx_mixed.encode(filtered, choose_column)
                 offer(11, mixed)
-                if profile in ("v11-absolute", "v12-absolute", "v13-absolute", "v14-absolute", "v20-absolute", "v21-absolute", "v22-absolute", "v23-absolute", "v25-absolute", "absolute"):
+                if profile in ("v11-absolute", "v12-absolute", "v13-absolute", "v14-absolute", "v20-absolute", "v21-absolute", "v22-absolute", "v23-absolute", "v25-absolute", "v26-absolute", "absolute"):
                     offer(15, ghx_mixed.compact(mixed))
                     offer(15, ghx_mixed.compact(ghx_mixed.encode(filtered, choose_advanced)))
                     packed = arithmetic_candidate(filtered)
                     if packed is not None:
                         offer(14, struct.pack("<I", len(filtered))+packed)
-    if profile in ("v12-absolute", "v13-absolute", "v14-absolute", "v20-absolute", "v21-absolute", "v22-absolute", "v23-absolute", "v25-absolute", "absolute"):
+    if profile in ("v12-absolute", "v13-absolute", "v14-absolute", "v20-absolute", "v21-absolute", "v22-absolute", "v23-absolute", "v25-absolute", "v26-absolute", "absolute"):
         try:
             candidate = ghx_binary.encode(raw, filtered, choose_column)
             offer_compact(candidate)
@@ -327,7 +344,7 @@ def compress(raw, profile):
                 offer(16, candidate)
         except ValueError:
             pass  # noncanonical or out-of-profile numeric tokens retain old codecs
-    if profile in ("v13-absolute", "v14-absolute", "v20-absolute", "v21-absolute", "v22-absolute", "v23-absolute", "v25-absolute", "absolute"):
+    if profile in ("v13-absolute", "v14-absolute", "v20-absolute", "v21-absolute", "v22-absolute", "v23-absolute", "v25-absolute", "v26-absolute", "absolute"):
         try:
             candidate = ghx_binary.encode(raw, filtered, choose_column, ghx_ieee.candidates)
             offer_compact(candidate)
@@ -335,7 +352,7 @@ def compress(raw, profile):
                 offer(17, candidate)
         except ValueError:
             pass
-    if profile in ("v14-absolute", "v20-absolute", "v21-absolute", "v22-absolute", "v23-absolute", "v25-absolute", "absolute"):
+    if profile in ("v14-absolute", "v20-absolute", "v21-absolute", "v22-absolute", "v23-absolute", "v25-absolute", "v26-absolute", "absolute"):
         try:
             candidate=ghx_binary.encode(raw,filtered,choose_column,ghx_ieee.candidates,
                                         lambda tokens:ghx_entropy.candidates(tokens,zstd))
@@ -345,7 +362,7 @@ def compress(raw, profile):
                 offer(18,candidate)
         except ValueError:
             pass
-    if profile in ("v20-absolute","v21-absolute","v22-absolute","v23-absolute","v25-absolute","absolute"):
+    if profile in ("v20-absolute","v21-absolute","v22-absolute","v23-absolute","v25-absolute","v26-absolute","absolute"):
         for mode in range(4):
             try:
                 candidate=ghx_cross.encode(raw,mode,choose_column)
@@ -353,7 +370,7 @@ def compress(raw, profile):
                     offer(19,candidate)
             except ValueError:
                 pass
-    if profile in ("v21-absolute","v22-absolute","v23-absolute","v25-absolute","absolute") and len(filtered)<=MAX_BLOCK:
+    if profile in ("v21-absolute","v22-absolute","v23-absolute","v25-absolute","v26-absolute","absolute") and len(filtered)<=MAX_BLOCK:
         cache={};plane_cache={}
         def encode_context_plane(data):
             if data not in plane_cache:plane_cache[data]=ghx_context.encode(data)
@@ -374,7 +391,7 @@ def compress(raw, profile):
                 offer(20,candidate)
         except ValueError:
             pass
-    if profile in ("v22-absolute","v23-absolute","v25-absolute","absolute"):
+    if profile in ("v22-absolute","v23-absolute","v25-absolute","v26-absolute","absolute"):
         offer(21,b"\0"+ghx_lzma.candidates(raw))
         if len(filtered)<=MAX_BLOCK:
             offer(21,b"\1"+struct.pack("<I",len(filtered))+ghx_lzma.candidates(filtered))
@@ -393,7 +410,7 @@ def compress(raw, profile):
                 if len(candidate)<len(best[1]) and decompress(22,candidate,len(raw))==raw:offer(22,candidate)
             except ValueError:
                 pass
-    if profile in ("v23-absolute","v25-absolute","absolute") and len(filtered)<=MAX_BLOCK:
+    if profile in ("v23-absolute","v25-absolute","v26-absolute","absolute") and len(filtered)<=MAX_BLOCK:
         try:
             candidate=ghx_binary.encode(raw,filtered,choose_lzma,
                 lambda tokens:ghx_ieee.candidates(tokens,True),
@@ -403,7 +420,7 @@ def compress(raw, profile):
             if len(candidate)<len(best[1]) and decompress(23,candidate,len(raw))==raw:offer(23,candidate)
         except ValueError:
             pass
-    if profile=="absolute":
+    if profile in ("v26-absolute","absolute"):
         # Search all suffix/previous-lane context combinations. 0..3
         # additionally test a larger lane-only hash table.
         for mode in range(16):
@@ -425,6 +442,10 @@ def decompress(codec, packed, size):
         n=struct.unpack_from("<I",packed,1)[0]
         if not 24<=n<=MAX_BLOCK:fail("invalid filtered LZMA2 size")
         return ghx_columns.restore(ghx_lzma.decode(packed[5:],n),size)
+    if codec == 26:
+        return ghx_binary.decode(packed,size,decompress,lambda d,n:ghx_ieee.expand(d,n,True),
+                   lambda d,n,u:ghx_entropy.expand(d,n,u,ghx_context.decode,ghx_lzma.decode),
+                   ghx_context.decode,ghx_lzma.decode,True,True,ghx_preset.decode)
     if codec == 25:
         return ghx_cross.decode(packed,size,decompress,True)
     if codec == 24:
