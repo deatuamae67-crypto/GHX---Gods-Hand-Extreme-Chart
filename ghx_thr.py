@@ -4,6 +4,7 @@ from decimal import Decimal
 import hashlib
 import json
 import math
+import lzma
 import os
 from pathlib import Path
 import struct
@@ -124,46 +125,51 @@ class ThrReader:
     def read(self,name,limit):
         require(name in self.entries,"missing THR entry: "+name)
         info=self.entries[name]
-        require(not info.flag_bits&1 and 0 <= info.file_size <= limit,
-                "encrypted or oversized THR entry")
-        if info.compress_type==93:
-            # Python <=3.13 lacks ZIP Zstandard. Use the already supported
-            # optional binding with bounded output and verified ZIP CRC.
+        require(not info.flag_bits&1 and 0 <= info.file_size <= limit and
+                0 <= info.compress_size <= limit+(1<<20),"encrypted or oversized THR entry")
+        require(info.compress_type in (0,8,14,93),"unsupported THR ZIP compression")
+        with open(self.zip.filename,"rb") as f:
+            f.seek(info.header_offset)
+            head=ghx.exact_read(f,30)
+            flags,method=struct.unpack_from("<HH",head,6)
+            require(head[:4]==b"PK\x03\x04" and method==info.compress_type and
+                    flags==info.flag_bits,"invalid ZIP local header")
+            names,extra=struct.unpack_from("<HH",head,26)
+            local_name=ghx.exact_read(f,names).decode("utf-8" if flags&2048 else "cp437")
+            require(local_name==info.orig_filename,"ZIP local name mismatch")
+            f.seek(extra,1)
+            require(f.tell()+info.compress_size<=self.zip.start_dir,
+                    "ZIP entry overlaps central directory")
+            packed=ghx.exact_read(f,info.compress_size)
+        n=info.file_size
+        if method==0:
+            data=packed
+        elif method==8:
+            decoder=zlib.decompressobj(-15)
+            data=decoder.decompress(packed,n+1)
+            require(decoder.eof and not decoder.unused_data and not decoder.unconsumed_tail,
+                    "invalid or oversized DEFLATE entry")
+        elif method==14:
+            require(len(packed)>=9 and struct.unpack_from("<H",packed,2)[0]==5,
+                    "invalid ZIP LZMA properties")
+            prop=packed[4]
+            dictionary=struct.unpack_from("<I",packed,5)[0]
+            require(prop<225 and dictionary<=128<<20,"unsupported LZMA properties")
+            lc=prop%9;lp=(prop//9)%5;pb=prop//45
+            require(lc+lp<=4,"unsupported LZMA context properties")
+            decoder=lzma.LZMADecompressor(format=lzma.FORMAT_RAW,filters=[
+                {"id":lzma.FILTER_LZMA1,"dict_size":max(4096,dictionary),"lc":lc,"lp":lp,"pb":pb}])
+            data=decoder.decompress(packed[9:],max_length=n+1)
+            require(not decoder.unused_data and (decoder.eof or
+                    (not flags&2 and decoder.needs_input)),"invalid LZMA stream termination")
+        else:
             require(ghx.zstd is not None,"install requirements-codecs.txt for THR Zstandard")
-            require(info.compress_size<=limit+(1<<20),"oversized Zstandard entry")
-            with open(self.zip.filename,"rb") as f:
-                f.seek(info.header_offset)
-                head=ghx.exact_read(f,30)
-                require(head[:4]==b"PK\x03\x04" and struct.unpack_from("<H",head,8)[0]==93,
-                        "invalid ZIP local header")
-                names,extra=struct.unpack_from("<HH",head,26)
-                f.seek(names+extra,1)
-                packed=ghx.exact_read(f,info.compress_size)
             params=ghx.zstd.get_frame_parameters(packed)
             require(params.window_size<=MAX_ENTRY and params.dict_id==0 and
-                    params.content_size==info.file_size,
-                    "unsupported Zstandard window/dictionary")
-            data=ghx.zstd.ZstdDecompressor().decompress(packed,max_output_size=info.file_size,
+                    params.content_size==n,"unsupported Zstandard frame parameters")
+            data=ghx.zstd.ZstdDecompressor().decompress(packed,max_output_size=n,
                                                         allow_extra_data=False)
-            require(len(data)==info.file_size and zlib.crc32(data)==info.CRC,"THR ZIP CRC mismatch")
-            return data
-        require(info.compress_type in (0,8,14),"unsupported THR ZIP compression")
-        # Reject LZMA dictionary bombs before the standard library allocates.
-        if info.compress_type==14:
-            with open(self.zip.filename,"rb") as f:
-                f.seek(info.header_offset)
-                head=ghx.exact_read(f,30)
-                require(head[:4]==b"PK\x03\x04" and struct.unpack_from("<H",head,8)[0]==14,
-                        "invalid ZIP LZMA header")
-                names,extra=struct.unpack_from("<HH",head,26)
-                f.seek(names+extra,1)
-                props=ghx.exact_read(f,9)
-                require(struct.unpack_from("<H",props,2)[0]==5 and props[4]<225 and
-                        struct.unpack_from("<I",props,5)[0]<=128<<20,"unsupported LZMA properties")
-        with self.zip.open(info) as f:
-            data=f.read(limit+1)
-            require(len(data)==info.file_size and len(data)<=limit and not f.read(1),
-                    "THR ZIP length mismatch")
+        require(len(data)==n and zlib.crc32(data)==info.CRC,"THR ZIP length/CRC mismatch")
         return data
 
     def open(self,part,max_notes):
@@ -436,7 +442,7 @@ def main():
            if a.command=="import" else export_thr(a.source,a.destination,a.notes_per_file,a.max_notes,
                                                    {"store":0,"deflate":8,"lzma":14}[a.method]))
         print(json.dumps({"actual_notes":n,"valid":True}))
-    except (ValueError,OSError,KeyError,TypeError,zipfile.BadZipFile,RuntimeError) as exc:
+    except (ValueError,OSError,KeyError,TypeError,zipfile.BadZipFile,RuntimeError,zlib.error,lzma.LZMAError) as exc:
         p.exit(1,"THR conversion failed: "+str(exc)+"\n")
 
 
