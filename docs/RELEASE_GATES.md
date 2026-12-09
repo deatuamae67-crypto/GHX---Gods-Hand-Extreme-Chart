@@ -173,3 +173,12 @@ and 5/7 files from the same fingerprinted source. Python/C++ conformance
 and release gates require actual successful CI results. Native training of
 an existing archive, global layout training search, real-chart evaluation
 and remaining security/scale gates are not closed by this change.
+
+## v0.31.1 — native archive-to-archive training
+
+Native `train` accepts revision 4/6 archives and writes revision 5/7
+candidates without changing note block boundaries or compressed section
+pages. Complete-file selection and independent fallback copies are
+implemented. Native global layout search with training, external corpus
+evidence and outstanding release gates remain open. Conformance depends
+on actual successful CI results.

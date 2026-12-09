@@ -99,6 +99,67 @@ def main():
         report=json.loads(run("pack",source,out,"--section-rows",1,"--force-trained"))
         assert report["revision"]==7 and validate_paged.validate(out)["actual_notes"]==0
         with paged.PagedReader(out) as r:assert r.manifest["models"]==[[16]*256]*5
-    print("Native trained codec, normalization, direct revisions 5/7 and full-file selection OK",flush=True)
+        # Existing archives: force a stored-block baseline so codec 27
+        # must actually be exercised, with page payloads copied verbatim.
+        from test_combined import stored_source, page_bytes
+        from test_section_pages import rewrite_root
+        for indexed in (False,True):
+            base=root/f"archive-{indexed}.ghx"
+            stored_source(source,base,indexed,3000)
+            target=root/f"archive-trained-{indexed}.ghx"
+            fingerprint=hashlib.sha256(base.read_bytes()).digest()
+            report=json.loads(run("train",base,target,"--force","--max-notes",3000))
+            assert report["revision"]==7 and report["actual_notes"]==3000
+            assert report["bytes"]==target.stat().st_size
+            assert validate_paged.validate(base)==validate_paged.validate(target)
+            assert run("records",base)==run("records",target)
+            assert hashlib.sha256(base.read_bytes()).digest()==fingerprint
+            with paged.PagedReader(base) as old,paged.PagedReader(target) as new:
+                assert old.chart==new.chart and old.block_count==new.block_count
+                assert old.indexed==new.indexed and old.page_rows==new.page_rows
+                assert any(new.block_payload(i)[0]==27 for i in range(new.block_count))
+                for i in range(new.block_count):
+                    old_block=old.block_payload(i);new_block=new.block_payload(i)
+                    if new_block[0]!=27:assert old_block==new_block
+                    assert old_block[1:4]==new_block[1:4]
+                for i in range(old.sections.pages):assert page_bytes(old,i)==page_bytes(new,i)
+            selected=root/f"archive-selected-{indexed}.ghx"
+            report=json.loads(run("train",base,selected))
+            winner=target if target.stat().st_size<base.stat().st_size else base
+            assert selected.read_bytes()==winner.read_bytes()
+            assert report["bytes"]==winner.stat().st_size
+            for mode in ("range","overlap"):
+                assert run(mode,base,0,500)==run(mode,target,0,500)
+            refused=root/f"archive-refused-{indexed}.ghx"
+            run("train",base,refused,"--max-notes",2999,ok=False)
+            assert not refused.exists()
+            run("train",target,refused,ok=False)
+            assert not refused.exists()
+            unchanged=target.read_bytes()
+            run("train",base,target,ok=False)
+            assert target.read_bytes()==unchanged
+            bad=root/f"archive-bad-{indexed}.ghx";bad.write_bytes(base.read_bytes())
+            rewrite_root(bad,lambda r:r.update(section_directory_sha256="0"*64))
+            run("train",bad,refused,ok=False)
+            assert not refused.exists()
+        # Revision 4 archive, including a noncanonical metadata spelling.
+        source.write_text('{"tag":1e9999,"song":{"notes":[{"sectionNotes":[[1,0,0],[1,0,0]]}]}}')
+        flat=root/"archive-flat.ghx";run("pack",source,flat,"--profile","fast","--page-rows",5,"--compact-blocks")
+        trained=root/"archive-flat-trained.ghx"
+        report=json.loads(run("train",flat,trained,"--force"))
+        assert report["revision"]==5 and run("records",flat)==run("records",trained)
+        assert validate_paged.validate(flat)==validate_paged.validate(trained)
+        source.write_text('{"song":{"notes":[]}}')
+        empty=root/"archive-empty.ghx";run("pack",source,empty,"--section-rows",1)
+        fallback=root/"archive-empty-fallback.ghx"
+        report=json.loads(run("train",empty,fallback))
+        assert report["revision"]==6 and fallback.read_bytes()==empty.read_bytes()
+        forced=root/"archive-empty-forced.ghx"
+        report=json.loads(run("train",empty,forced,"--force"))
+        assert report["revision"]==7 and validate_paged.validate(forced)["actual_notes"]==0
+        # Copying the fallback must not alias the original source inode.
+        fallback.write_bytes(b"changed")
+        assert run("validate",empty)
+    print("Native trained codec, normalization, direct and archive revisions 5/7 and full-file selection OK",flush=True)
 
 if __name__=="__main__":main()

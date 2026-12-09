@@ -87,3 +87,19 @@ the baseline, and training uses the baseline boundaries. Global layout
 search flags cannot be combined with training yet. Both temporary files
 must fit on disk. Native archive-to-archive lossless block/page relocation
 is not provided by this command. No new wire grammar is introduced.
+
+## Native archive-to-archive training (v0.31.1)
+
+    ghx-native train base.ghx optimized.ghx
+    ghx-native train base.ghx forced.ghx --force --max-notes 10000000
+
+Accepts revisions 4 and 6 only. Validates the complete source, trains on
+bounded decoded blocks, and tests codec 27 without changing block boundaries.
+Blocks for which the candidate is not smaller are copied in their original
+physical representation. Section page payloads and raw sizes are copied
+exactly; directory offsets and hashes are rebuilt. The exact root chart
+JSON value is retained, including numeric and escape spelling. Full record
+SHA-256, page bytes, root chart and layout are checked before publication.
+The input fingerprint is checked and fallback is an independent byte copy,
+not a hard link to the source. No JSON chart export or external interpreter
+is required. Source files must remain immutable. Existing outputs are refused.

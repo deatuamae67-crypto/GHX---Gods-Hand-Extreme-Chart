@@ -407,3 +407,6 @@ See [COMBINED.md](../docs/COMBINED.md). No new codec or change to earlier revisi
 `ghx-native pack chart.json best.ghx --train-models --section-rows 128 --profile absolute --workers 4`
 compares validated revision 6 and 7 files. Omit section rows to compare 4/5.
 `--force-trained` forces the trained candidate. See [combined layout](../docs/COMBINED.md).
+
+`ghx-native train base.ghx optimized.ghx [--force] [--max-notes N]`
+trains existing revision 4/6 files directly without JSON reconstruction.
