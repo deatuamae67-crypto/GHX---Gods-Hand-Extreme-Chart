@@ -114,3 +114,40 @@ is not thread-safe, and callbacks must not re-enter it. Keep the underlying
 archive immutable (including its path) for its lifetime. No sidecar or persisted
 temporal index is written; reopening requires another scan. Query callbacks
 are nontransactional on failure. Stats count post-index block decodes only.
+
+
+## Persistent temporal bounds (v0.8)
+
+Set `StreamingOptions::trust_embedded_index = true` only for a trusted,
+previously validated immutable revision-2 archive. This avoids initial block
+decompression; manifest parsing and index construction still take time.
+`TemporalReader::fully_verified()` is false in this mode and `notes()` is
+only the declared total. Revision-1 files fall back to verified scanning.
+With default options the reader recomputes all bounds, including endpoints,
+and compares them with any stored index before serving a query.
+
+```cpp
+ghx::StreamingOptions options;
+options.trust_embedded_index = true;
+ghx::TemporalReader chart("indexed.ghx", options);
+chart.prefetch("1000", "3000", 4, ghx::QueryMode::overlaps);
+chart.query("1000", "2000", visitor, 10000000, ghx::QueryMode::overlaps);
+```
+
+The optional overlap mode includes a positive sustain active at the start of
+the requested window. Notes whose sustain ends exactly at the start are
+excluded unless their start itself is in the window. Negative sustains are
+point events for seeking, without modifying their stored values. All endpoint
+arithmetic is exact and rejects additions requiring an alignment span over
+4096 decimal digits. The limit also applies to the v0.8 temporal reader for
+legacy archives; the ordinary raw-record Reader remains available for legacy
+inputs outside that temporal profile.
+
+The ordinary Reader checks archive framing and records but does not recompute
+embedded temporal bounds. Use the default TemporalReader, the CLI validate
+command, or the independent Python validator to fully verify those bounds.
+Trusted mode still checks each accessed block's hash, records and actual
+bounds. It cannot certify omitted blocks, global ordering or the global
+note count. Index strings are retained in the Reader's manifest-related
+memory, separately from the normalized temporal index budget. Total RSS
+remains higher than the cache/index budgets.
