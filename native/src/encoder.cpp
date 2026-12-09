@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <map>
 #include <stdexcept>
 #include <vector>
 #include <zlib.h>
@@ -147,6 +148,87 @@ S context(V input) {
     }
     return head+body;
 }
+S arithmetic(V data) {
+    std::array<std::vector<unsigned short>,4> prob;
+    std::array<std::vector<unsigned char>,4> count;
+    for(unsigned i=0;i<4;++i) {
+        auto n=i?65536:256;prob[i].assign(n,2048);count[i].assign(n,0);
+    }
+    U low=0,range=0xffffffffu,pending=1;unsigned cache=0,h=0;S out;
+    auto shift=[&]() {
+        U lo=low&0xffffffffu,carry=low>>32;
+        if(lo<0xff000000u || carry) {
+            out.push_back(char((cache+carry)&255));
+            out.append(static_cast<std::size_t>(pending-1),char((255+carry)&255));
+            cache=unsigned(lo>>24);pending=0;
+        }
+        ++pending;low=(lo<<8)&0xffffffffu;
+    };
+    for(unsigned char byte:data) {
+        unsigned prefix=1;
+        for(int pos=7;pos>=0;--pos) {
+            unsigned bit=(byte>>pos)&1;
+            std::array<unsigned,4> k{prefix,((h&255)<<8)|prefix,
+                (((h&65535)*257)^(prefix*251))&65535,
+                (((h&65535)*40503)^((h>>16)*509)^(prefix*257))&65535};
+            unsigned num=0,den=0;
+            for(unsigned i=0;i<4;++i) {unsigned w=1+count[i][k[i]];num+=w*prob[i][k[i]];den+=w;}
+            U cut=(range>>12)*std::clamp(num/den,1u,4095u);
+            if(bit) {low+=cut;range-=cut;} else range=cut;
+            while(range<(1u<<24)) {range<<=8;shift();}
+            int target=bit?1:4095;
+            for(unsigned i=0;i<4;++i) {
+                auto& q=prob[i][k[i]];int d=target-int(q);
+                if(d>0) q=static_cast<unsigned short>(q+(d+31)/32);
+                else if(d<0) q=static_cast<unsigned short>(q-(-d+31)/32);
+                auto& n=count[i][k[i]];if(n<15) ++n;
+            }
+            prefix=prefix*2+bit;
+        }
+        h=((h<<8)|byte)&0xffffff;
+    }
+    for(unsigned i=0;i<5;++i) shift();
+    return out;
+}
+S dictionary(V data,U count) {
+    std::vector<V> tails;
+    std::map<V,U> counts;
+    std::size_t pos=0;
+    for(U i=0;i<count;++i) {
+        U n=0;unsigned shift=0;
+        while(true) {
+            check(pos<data.size() && shift<=21,"bad suffix token");
+            unsigned b=static_cast<unsigned char>(data[pos++]);n|=U(b&127)<<shift;
+            if(b<128) break;
+            shift+=7;
+        }
+        check(n<=max_note && n<=data.size()-pos,"bad suffix length");
+        auto tail=data.substr(pos,static_cast<std::size_t>(n));pos+=static_cast<std::size_t>(n);
+        tails.push_back(tail);++counts[tail];
+    }
+    check(pos==data.size(),"trailing suffix tokens");
+    std::vector<V> ranked;
+    for(auto& pair:counts)
+        if(pair.second>1 && !pair.first.empty() && pair.first.size()<=65536) ranked.push_back(pair.first);
+    std::sort(ranked.begin(),ranked.end(),[&](V a,V b) {
+        auto x=a.size()*(counts.at(a)-1),y=b.size()*(counts.at(b)-1);
+        return x==y?a<b:x>y;
+    });
+    std::vector<V> entries;std::map<V,U> ids;std::size_t budget=65536;
+    for(auto tail:ranked) {
+        if(entries.size()==256) break;
+        if(tail.size()<=budget) {entries.push_back(tail);ids[tail]=entries.size();budget-=tail.size();}
+    }
+    if(entries.empty()) return {};
+    S out;var(out,entries.size());
+    for(auto tail:entries) blob(out,tail);
+    for(auto tail:tails) {
+        auto it=ids.find(tail);
+        if(it==ids.end()) {var(out,0);blob(out,tail);}
+        else var(out,it->second);
+    }
+    return out;
+}
 EncodedBlock choose(V data,CompressionProfile profile,bool advanced) {
     EncodedBlock best{0,S(data)};
     auto offer=[&](unsigned id,S payload) {
@@ -162,6 +244,7 @@ EncodedBlock choose(V data,CompressionProfile profile,bool advanced) {
         for(int level:{1,5}) offer(2,bzip(data,level));
         offer(3,xz(data,3));offer(3,xz(data,6|LZMA_PRESET_EXTREME));offer(7,zstd(data,3));
         if(advanced) offer(12,context(data));
+        if(data.size()<=65536) offer(13,arithmetic(data));
     }
     return best;
 }
@@ -170,8 +253,21 @@ S mixed(V filtered,CompressionProfile profile) {
     for(unsigned i=0;i<5;++i) {
         auto n=read32(filtered,4+4*i);
         check(n>0 && n<=filtered.size()-p,"invalid column length");
-        auto best=choose(filtered.substr(p,static_cast<std::size_t>(n)),profile,true);p+=static_cast<std::size_t>(n);
-        header.push_back(char(best.codec));var(header,n);var(header,best.payload.size());body+=best.payload;
+        auto raw=filtered.substr(p,static_cast<std::size_t>(n));p+=static_cast<std::size_t>(n);
+        auto best=choose(raw,profile,true);U intermediate=n;bool dict=false;
+        if(i==4) {
+            auto transformed=dictionary(raw,count);
+            if(!transformed.empty() && transformed.size()<=max_block) {
+                auto candidate=choose(transformed,profile,true);
+                S extra;var(extra,transformed.size());
+                if(candidate.payload.size()+extra.size()<best.payload.size()) {
+                    best=std::move(candidate);intermediate=transformed.size();dict=true;
+                }
+            }
+        }
+        header.push_back(char(best.codec|(dict?128:0)));var(header,n);
+        if(dict) var(header,intermediate);
+        var(header,best.payload.size());body+=best.payload;
     }
     check(p==filtered.size(),"invalid columns");return header+body;
 }
@@ -188,7 +284,7 @@ EncodedBlock encode_block(V raw,CompressionProfile profile) {
         if(!filtered.empty() && filtered.size()<=max_block &&
            decode_block(4,[&]{S p;le(p,filtered.size());p+=deflate_bytes(filtered,1);return p;}(),raw.size())==raw) {
             auto f=choose(filtered,profile,false);
-            if(f.codec==1 || f.codec==2 || f.codec==3 || f.codec==7 || f.codec==9) {
+            if(f.codec==1 || f.codec==2 || f.codec==3 || f.codec==7 || f.codec==9 || f.codec==13) {
                 S prefix;le(prefix,filtered.size());prefix+=f.payload;
                 offer(f.codec<=3?f.codec+3:f.codec+1,std::move(prefix));
             }
