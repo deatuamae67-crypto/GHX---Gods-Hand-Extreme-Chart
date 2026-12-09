@@ -34,3 +34,7 @@ encoder, independent validation, malformed-input tests and
 cross-platform conformance. Real-corpus and extreme-scale release
 gates remain independent. Passing this benchmark alone does not
 approve a new official codec.
+
+## Measured v0.51 results
+
+CI 48404087553 and reference suite 48404087437 passed. All ten native Absolute comparisons retained existing payloads. At 20k notes, ordinary compact Absolute sizes: identical 414, stacks 458, periodic 458, irregular 36535, skewed 503, correlated 2068 bytes. At 100k: identical 449, stacks 514, periodic 518, correlated 8174 bytes. No experimental tag is promoted. The next development instead improves production encoder throughput without modifying the wire format.

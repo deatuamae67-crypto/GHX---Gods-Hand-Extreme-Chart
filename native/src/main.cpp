@@ -35,7 +35,7 @@ void record(const ghx::NoteRecord& note) {
     if(!std::cout) throw std::runtime_error("output failed");
 }
 void usage() {
-    std::cerr << "Usage: ghx-native pack chart.json chart.ghx [--profile fast|balanced|max|v11-absolute|v12-absolute|v13-absolute|v14-absolute|v20-absolute|v21-absolute|v22-absolute|v23-absolute|v25-absolute|v26-absolute|v38-absolute|absolute] [--indexed] [--compressed-manifest] [--page-rows N | --optimize-layouts] [--compact-blocks | --optimize-headers] [--section-rows N | --section-targets N N ...] [--group-targets 16 64 256] [--train-models | --force-trained] [--adaptive-blocks | --optimize-segments] [--workers N] [--block-size N | --optimize-blocks N N ...] [--max-notes N]\n"
+    std::cerr << "Usage: ghx-native pack chart.json chart.ghx [--profile fast|balanced|max|v11-absolute|v12-absolute|v13-absolute|v14-absolute|v20-absolute|v21-absolute|v22-absolute|v23-absolute|v25-absolute|v26-absolute|v38-absolute|absolute] [--indexed] [--compressed-manifest] [--page-rows N | --optimize-layouts] [--compact-blocks | --optimize-headers] [--section-rows N | --section-targets N N ...] [--group-targets 16 64 256] [--train-models | --force-trained] [--adaptive-blocks | --optimize-segments] [--workers N] [--no-block-cache] [--block-size N | --optimize-blocks N N ...] [--max-notes N]\n"
               << "       ghx-native reframe-groups source.ghx target.ghx [--widths N N ...] [--force] [--max-notes N]\n"
               << "       ghx-native edit source.ghx target.ghx plan.json [--profile fast|balanced|max|absolute] [--block-size N] [--max-notes N] [--compressed-manifest]\n"
               << "       ghx-native embed-hierarchy|extract-hierarchy chart.ghx output.ghx [--max-notes N]\n"
@@ -206,6 +206,7 @@ int main(int argc,char** argv) {
                 }
                 else if(flag=="--optimize-headers") compare_headers=true;
                 else if(flag=="--compressed-manifest") options.compressed_manifest=true;
+                else if(flag=="--no-block-cache") options.reuse_identical_blocks=false;
                 else if(flag=="--adaptive-blocks") {if(compare_segments)throw std::runtime_error("conflicting segmentation options");options.adaptive_blocks=true;}
                 else if(flag=="--optimize-segments") {if(options.adaptive_blocks)throw std::runtime_error("conflicting segmentation options");compare_segments=true;}
                 else if(flag=="--optimize-layouts") {if(compare_layouts || options.page_rows)throw std::runtime_error("conflicting layouts");compare_layouts=true;}

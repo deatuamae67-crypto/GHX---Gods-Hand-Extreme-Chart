@@ -329,3 +329,7 @@ v0.49 context research and reference tests passed. Context added a 962-byte hypo
 ## v0.51 — unified entropy promotion gate
 
 v0.50 shared-model research passed, with hypothetical focused-baseline improvements on stacks, periodic and correlated inputs; no gain on 1,500-note Absolute. Unified research tag 34 charges dispatch overhead and compares all three research families and existing production against larger native Absolute files. No official codec promoted yet. See [UNIFIED_ENTROPY_RESEARCH.md](UNIFIED_ENTROPY_RESEARCH.md). CI pending.
+
+## v0.52 — exact-window production encoder cache
+
+v0.51 promotion gate and reference tests passed; all ten comparisons retained native Absolute. Tags 31–34 remain research-only. Python flat/paged and native writers now reuse exact consecutive input-window compression results, while writing every physical block in full. Independent output equivalence and worker-order tests added. See [WINDOW_CACHE.md](WINDOW_CACHE.md). CI pending; no wire-format change.

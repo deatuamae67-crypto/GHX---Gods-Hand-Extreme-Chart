@@ -590,7 +590,7 @@ def write_manifest(out, raw, compressed=False):
 
 
 def pack(source, destination, profile="balanced", block_size=1 << 20, indexed=False,
-         compressed_manifest=False, max_notes=DEFAULT_LIMIT, adaptive=False):
+         compressed_manifest=False, max_notes=DEFAULT_LIMIT, adaptive=False, reuse_identical_blocks=True):
     if profile not in PROFILES or not 1 <= block_size <= MAX_BLOCK:
         fail("invalid compression settings")
     if type(max_notes) is not int or not 0 <= max_notes < 2**64:
@@ -599,6 +599,7 @@ def pack(source, destination, profile="balanced", block_size=1 << 20, indexed=Fa
     offsets, raw = [], bytearray()
     temporal, bounds = [], ghx_index.Bounds()
     count = total = 0
+    window=ghx_segment.WindowCache(lambda d:compress(d,profile),adaptive,reuse_identical_blocks)
     with open(source, encoding="utf-8") as src, atomic_output(destination) as out:
         out.write(HEADER.pack(b"GHX1", 2 if indexed else 1))
 
@@ -607,7 +608,7 @@ def pack(source, destination, profile="balanced", block_size=1 << 20, indexed=Fa
             if not count:
                 return
             data = bytes(raw)
-            parts=ghx_segment.choose(data,count,lambda d:compress(d,profile),adaptive)
+            parts=window.choose(data,count)
             for part,rows,codec,stored in parts:
                 offsets.append(out.tell())
                 out.write(BLOCK.pack(b"BLK1",codec,b"\0"*3,rows,len(part),len(stored),digest(part)))

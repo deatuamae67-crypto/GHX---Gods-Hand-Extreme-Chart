@@ -336,7 +336,7 @@ def write_block(out,codec,rows,size,checksum,payload,compact=False):
 
 
 def pack(source,destination,profile="absolute",block_size=1<<20,page_rows=256,indexed=True,
-         max_notes=ghx.DEFAULT_LIMIT,adaptive=False,compact_blocks=False,section_rows=None):
+         max_notes=ghx.DEFAULT_LIMIT,adaptive=False,compact_blocks=False,section_rows=None,reuse_identical_blocks=True):
     """Write revision 3 directly; never build a complete flat block index."""
     if profile not in ghx.PROFILES or type(block_size) is not int or not 1<=block_size<=ghx.MAX_BLOCK:
         ghx.fail("invalid compression settings")
@@ -354,6 +354,7 @@ def pack(source,destination,profile="absolute",block_size=1<<20,page_rows=256,in
         candidate=Path(tmp)/"candidate.ghx"
         expected=hashlib.sha256();raw=bytearray();count=total=0
         bounds=ghx_index.Bounds()
+        window=ghx_segment.WindowCache(lambda d:ghx.compress(d,profile),adaptive,reuse_identical_blocks)
         with open(source,encoding="utf-8") as src,candidate.open("wb") as out, \
                 tempfile.TemporaryFile(dir=tmp) as pages,tempfile.TemporaryFile(dir=tmp) as entries, \
                 tempfile.TemporaryFile(dir=tmp) as section_pages,tempfile.TemporaryFile(dir=tmp) as section_entries:
@@ -364,7 +365,7 @@ def pack(source,destination,profile="absolute",block_size=1<<20,page_rows=256,in
                 nonlocal count,bounds
                 if not count:return
                 data=bytes(raw)
-                parts=ghx_segment.choose(data,count,lambda d:ghx.compress(d,profile),adaptive)
+                parts=window.choose(data,count)
                 for part,rows,codec,stored in parts:
                     entry=(bounds.values() if len(parts)==1 else ghx_segment.bounds(part,ghx.decode_json,ghx_index.Bounds)) if indexed else None
                     spool.append(out.tell(),entry)

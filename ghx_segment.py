@@ -58,3 +58,23 @@ def bounds(raw,decode_json,make_bounds):
         _,n=REC.unpack_from(raw,p);p+=8
         obj.add(decode_json(raw[p:p+n]));p+=n
     return obj.values()
+
+
+class WindowCache:
+    """One exact input window; no references or repetition opcodes in output.
+
+    The caller must keep the compressor and adaptive policy fixed for the
+    lifetime of this cache. Returned tuples and bytes are immutable.
+    """
+    def __init__(self,compress,adaptive=False,enabled=True):
+        self.compress=compress;self.adaptive=adaptive;self.enabled=enabled
+        self.raw=None;self.count=0;self.parts=()
+        self.hits=0;self.misses=0
+
+    def choose(self,raw,count):
+        if self.enabled and count==self.count and raw==self.raw:
+            self.hits+=1;return self.parts
+        self.misses+=1
+        parts=tuple(choose(raw,count,self.compress,self.adaptive))
+        if self.enabled:self.raw,self.count,self.parts=raw,count,parts
+        return parts
