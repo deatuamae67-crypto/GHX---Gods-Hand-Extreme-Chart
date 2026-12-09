@@ -59,9 +59,12 @@ struct OptimizationResult {
     unsigned revision=0;
     bool compressed_manifest=false;
     bool adaptive=false;
+    std::size_t section_rows=0;
+    std::uint64_t candidates=0;
 };
 // Compare full validated archives at a finite set of block targets.
 OptimizationResult optimize_json(const std::filesystem::path&, const std::filesystem::path&,
                                  WriterOptions, std::vector<std::size_t> block_sizes,
-                                 std::vector<std::size_t> page_targets={},bool compare_segments=false,bool compare_headers=false);
+                                 std::vector<std::size_t> page_targets={},bool compare_segments=false,bool compare_headers=false,
+                                 std::vector<std::size_t> section_targets={},bool train=false);
 }

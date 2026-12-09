@@ -35,7 +35,7 @@ void record(const ghx::NoteRecord& note) {
     if(!std::cout) throw std::runtime_error("output failed");
 }
 void usage() {
-    std::cerr << "Usage: ghx-native pack chart.json chart.ghx [--profile fast|balanced|max|v11-absolute|v12-absolute|v13-absolute|v14-absolute|v20-absolute|v21-absolute|v22-absolute|v23-absolute|v25-absolute|v26-absolute|absolute] [--indexed] [--compressed-manifest] [--page-rows N | --optimize-layouts] [--compact-blocks | --optimize-headers] [--section-rows N] [--train-models | --force-trained] [--adaptive-blocks | --optimize-segments] [--workers N] [--block-size N | --optimize-blocks N N ...] [--max-notes N]\n"
+    std::cerr << "Usage: ghx-native pack chart.json chart.ghx [--profile fast|balanced|max|v11-absolute|v12-absolute|v13-absolute|v14-absolute|v20-absolute|v21-absolute|v22-absolute|v23-absolute|v25-absolute|v26-absolute|absolute] [--indexed] [--compressed-manifest] [--page-rows N | --optimize-layouts] [--compact-blocks | --optimize-headers] [--section-rows N | --section-targets N N ...] [--train-models | --force-trained] [--adaptive-blocks | --optimize-segments] [--workers N] [--block-size N | --optimize-blocks N N ...] [--max-notes N]\n"
               << "       ghx-native train source.ghx target.ghx [--force] [--max-notes N]\n"
               << "       ghx-native validate|records|inspect chart.ghx [--max-notes N]\n"
               << "       ghx-native block chart.ghx INDEX [--max-notes N]\n"
@@ -68,7 +68,7 @@ int main(int argc,char** argv) {
         if(command=="pack") {
             if(argc<4) throw std::runtime_error("missing output file");
             ghx::WriterOptions options;
-            std::vector<std::size_t> targets;
+            std::vector<std::size_t> targets,section_targets;
             bool explicit_size=false,compare_layouts=false,compare_segments=false,compare_headers=false,train=false,force_train=false;
             for(int i=4;i<argc;) {
                 std::string_view flag=argv[i++];
@@ -83,6 +83,15 @@ int main(int argc,char** argv) {
                 else if(flag=="--adaptive-blocks") {if(compare_segments)throw std::runtime_error("conflicting segmentation options");options.adaptive_blocks=true;}
                 else if(flag=="--optimize-segments") {if(options.adaptive_blocks)throw std::runtime_error("conflicting segmentation options");compare_segments=true;}
                 else if(flag=="--optimize-layouts") {if(compare_layouts || options.page_rows)throw std::runtime_error("conflicting layouts");compare_layouts=true;}
+                else if(flag=="--section-targets"){
+                    if(!section_targets.empty() || options.section_rows)throw std::runtime_error("conflicting section options");
+                    while(i<argc && std::string_view(argv[i]).substr(0,2)!="--"){
+                        auto n=number(argv[i++]);
+                        if(!n || n>4096 || section_targets.size()>=8)throw std::runtime_error("invalid section target");
+                        section_targets.push_back(static_cast<std::size_t>(n));
+                    }
+                    if(section_targets.empty())throw std::runtime_error("missing section targets");
+                }
                 else if(flag=="--optimize-blocks") {
                     if(!targets.empty() || explicit_size) throw std::runtime_error("conflicting block options");
                     while(i<argc && std::string_view(argv[i]).substr(0,2)!="--") {
@@ -127,15 +136,15 @@ int main(int argc,char** argv) {
                         options.page_rows=static_cast<std::size_t>(n);
                     } else if(flag=="--section-rows") {
                         auto n=number(value);
-                        if(options.section_rows || n<1 || n>4096)throw std::runtime_error("invalid section rows");
+                        if(options.section_rows || !section_targets.empty() || n<1 || n>4096)throw std::runtime_error("invalid section rows");
                         options.section_rows=static_cast<std::size_t>(n);
                     } else if(flag=="--max-notes") options.max_notes=number(value);
                     else throw std::runtime_error("unknown pack option");
                 }
             }
-            if(train){
-                if(!targets.empty() || compare_layouts || compare_segments || compare_headers)
-                    throw std::runtime_error("training requires one explicit layout");
+            const bool search=!targets.empty() || compare_layouts || compare_segments || compare_headers || !section_targets.empty();
+            if(force_train && search)throw std::runtime_error("forced training requires one explicit layout");
+            if(train && !search){
                 options.compact_blocks=true;if(!options.page_rows)options.page_rows=256;
                 auto result=ghx::pack_trained_json(argv[2],argv[3],options,force_train);
                 std::cout << "{\"actual_notes\":" << result.notes
@@ -150,16 +159,18 @@ int main(int argc,char** argv) {
                 options.compact_blocks=true;
                 if(!options.page_rows)options.page_rows=256;
             }
+            if((train || !section_targets.empty()) && !options.page_rows && !compare_layouts)options.page_rows=256;
             if(compare_headers && (options.compact_blocks || (!options.page_rows && !compare_layouts)))throw std::runtime_error("header search requires paged layout candidates");
             if(options.compact_blocks && (!options.page_rows || compare_layouts))throw std::runtime_error("compact blocks require explicit page rows");
-            if(!targets.empty() || compare_layouts || compare_segments || compare_headers) {
+            if(search) {
                 if(targets.empty())targets.push_back(options.block_size);
                 auto layouts=compare_layouts?std::vector<std::size_t>{0,64,256,1024}:std::vector<std::size_t>{};
-                auto result=ghx::optimize_json(argv[2],argv[3],options,targets,layouts,compare_segments,compare_headers);
+                auto result=ghx::optimize_json(argv[2],argv[3],options,targets,layouts,compare_segments,compare_headers,section_targets,train);
                 std::cout << "{\"actual_notes\":" << result.notes
                           << ",\"block_size\":" << result.block_size
                           << ",\"bytes\":" << result.bytes << ",\"revision\":" << result.revision
-                          << ",\"page_rows\":" << result.page_rows << ",\"adaptive\":" << (result.adaptive?"true":"false") << ",\"valid\":true}\n";
+                          << ",\"page_rows\":" << result.page_rows << ",\"section_rows\":" << result.section_rows
+                          << ",\"candidates\":" << result.candidates << ",\"adaptive\":" << (result.adaptive?"true":"false") << ",\"valid\":true}\n";
                 return 0;
             }
             auto n=ghx::pack_json(argv[2],argv[3],options);
