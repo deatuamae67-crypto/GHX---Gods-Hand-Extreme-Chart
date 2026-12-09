@@ -26,8 +26,9 @@ def train(source,destination,max_notes=ghx.DEFAULT_LIMIT,force=False):
     original=fingerprint(source);report=validate_paged.validate(source,max_notes)
     counts=[[0]*256 for _ in range(5)]
     with paged.PagedReader(source) as r:
-        if r.revision not in (4,6):ghx.fail("training requires revision 4 or 6 input")
-        target_revision=7 if r.revision==6 else 5
+        if r.base_revision not in (4,6):ghx.fail("training requires untrained base revision 4 or 6")
+        group_width=r.grouped.width if r.grouped else 0
+        target_revision=8 if group_width else r.base_revision+1
         for i in range(r.block_count):
             codec,n,size,digest,payload=r.block_payload(i)
             raw=r.decode_payload(codec,payload,size)
@@ -53,10 +54,10 @@ def train(source,destination,max_notes=ghx.DEFAULT_LIMIT,force=False):
                     except ValueError:pass
                     spool.append(out.tell(),[str(x) for x in r.temporal[i]] if r.indexed else None)
                     paged.write_block(out,codec,n,size,digest,payload,True)
-                spool.finish(out,r.root_chart,r.total,SectionCopy(r.sections) if r.revision==6 else None);out.flush();os.fsync(out.fileno())
+                spool.finish(out,r.root_chart,r.total,SectionCopy(r.sections) if r.base_revision==6 else None,group_width);out.flush();os.fsync(out.fileno())
             if validate_paged.validate(candidate,max_notes)!=report:ghx.fail("trained archive verification failed")
             with paged.PagedReader(candidate) as check:
-                if ghx.encode_json(check.root_chart)!=ghx.encode_json(r.root_chart):ghx.fail("trained chart metadata mismatch")
+                if check.base_revision!=r.base_revision+1 or (check.grouped.width if check.grouped else 0)!=group_width or ghx.encode_json(check.root_chart)!=ghx.encode_json(r.root_chart):ghx.fail("trained chart metadata mismatch")
             if fingerprint(source)!=original:ghx.fail("source changed")
             before=source.stat().st_size;after=candidate.stat().st_size
             selected=force or after<before

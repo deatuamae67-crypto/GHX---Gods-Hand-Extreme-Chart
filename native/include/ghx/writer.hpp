@@ -17,6 +17,7 @@ struct WriterOptions {
     bool compact_blocks=false; // revision 4, requires page_rows>0
     std::size_t section_rows=0; // revision 6, requires compact_blocks and page_rows
     std::shared_ptr<const ModelBank> models; // explicit immutable bank: revisions 5/7
+    std::size_t directory_groups=0; // 0 or 16/64/256; compact paged revision 8
 };
 // Writes to a fresh binary stream. Caller owns publication/rollback and must
 // discard output on failure. finish() takes a Psych JSON skeleton (empty

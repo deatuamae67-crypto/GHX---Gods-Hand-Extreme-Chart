@@ -261,18 +261,18 @@ EditResult edit_archive(const std::filesystem::path& source,const std::filesyste
     Temp temp(destination);auto candidate=temp.dir/"edited.ghx";EditResult result;
     {
         Reader old(source);
-        check(old.revision()!=8,"convert grouped archive to base revision before editing");
         {
             std::ofstream out(candidate,std::ios::binary);check(bool(out),"cannot create edited archive");
             result=write_edited_archive(old,out,plan,options);
             out.close();check(bool(out),"cannot close edited archive");
         }
         Reader edited(candidate);RecordDigest actual;
-        check(edited.revision()==old.revision() && edited.indexed()==old.indexed() &&
+        check(edited.revision()==old.revision() && edited.base_revision()==old.base_revision() &&
+              edited.directory_group_width()==old.directory_group_width() && edited.indexed()==old.indexed() &&
               edited.directory_page_rows()==old.directory_page_rows() &&
               edited.section_page_rows()==old.section_page_rows() && edited.sections()==old.sections() &&
               edited.chart_json()==old.chart_json(),"edited layout or metadata mismatch");
-        if(old.revision()==5 || old.revision()==7)check(old.model_bank()==edited.model_bank(),"edited model bank mismatch");
+        if(old.base_revision()==5 || old.base_revision()==7)check(old.model_bank()==edited.model_bank(),"edited model bank mismatch");
         check(edited.visit_all([&](const NoteRecord& n){actual.add(n.section,n.json);},options.max_notes)==result.actual_notes &&
               actual.finish()==result.record_sha256,"edited ordered record digest mismatch");
         if(edited.revision()==2){
@@ -325,10 +325,11 @@ TrainingResult train_archive(const std::filesystem::path& source,const std::file
     check(!std::filesystem::exists(destination),"destination already exists");
     const auto fingerprint=source_digest(source);
     Temp temp(destination);auto candidate=temp.dir/"trained.ghx";
-    U count;unsigned revision;
+    U count;unsigned revision,target_revision;
     {
-        Reader old(source);revision=old.revision();
-        check(revision==4 || revision==6,"training requires revision 4 or 6");
+        Reader old(source);revision=old.revision();auto base=old.base_revision();
+        check(base==4 || base==6,"training requires untrained base revision 4 or 6");
+        target_revision=revision==8?8:base+1;
         RecordDigest expected,actual;
         count=old.visit_all([&](const NoteRecord& n){expected.add(n.section,n.json);},limit);
         {
@@ -338,7 +339,8 @@ TrainingResult train_archive(const std::filesystem::path& source,const std::file
             out.close();check(bool(out),"cannot close trained candidate");
         }
         Reader trained(candidate);
-        check(trained.revision()==revision+1 && trained.blocks()==old.blocks() &&
+        check(trained.revision()==target_revision && trained.base_revision()==base+1 &&
+              trained.directory_group_width()==old.directory_group_width() && trained.blocks()==old.blocks() &&
               trained.indexed()==old.indexed() && trained.directory_page_rows()==old.directory_page_rows() &&
               trained.chart_json()==old.chart_json(),"trained root or layout mismatch");
         check(trained.visit_all([&](const NoteRecord& n){actual.add(n.section,n.json);},limit)==count &&
@@ -359,7 +361,7 @@ TrainingResult train_archive(const std::filesystem::path& source,const std::file
         check(source_digest(copy)==fingerprint,"source copy changed");
         std::filesystem::create_hard_link(copy,destination);
     }else std::filesystem::create_hard_link(candidate,destination);
-    return {count,before,after,selected?after:before,selected?revision+1:revision};
+    return {count,before,after,selected?after:before,selected?target_revision:revision};
 }
 OptimizationResult optimize_json(const std::filesystem::path& source,const std::filesystem::path& destination,
                                  WriterOptions options,std::vector<std::size_t> sizes,std::vector<std::size_t> page_targets,

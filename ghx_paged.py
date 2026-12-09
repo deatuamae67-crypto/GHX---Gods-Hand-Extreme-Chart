@@ -284,31 +284,46 @@ class PageSpool:
         self.pages.write(stored)
         self.pending.clear();self.pending_bytes=2;self.first=None
 
-    def finish(self,out,chart,total,sections=None):
+    def finish(self,out,chart,total,sections=None,group_width=0):
         if sections is not None and not self.compact_blocks:ghx.fail("section pages require compact blocks")
+        if group_width and (not self.compact_blocks or group_width not in (16,64,256)):ghx.fail("invalid grouped spool layout")
         self.flush()
         block_end=out.tell()
         self.pages.seek(0)
         for data in iter(lambda:self.pages.read(1<<20),b""):out.write(data)
         directory=out.tell();h=hashlib.sha256()
         self.entries.seek(0)
-        while True:
-            entry=self.entries.read(ENTRY.size)
-            if not entry:break
-            pos,first,stored_len,raw_len,checksum=ENTRY.unpack(entry)
-            entry=ENTRY.pack(pos+block_end,first,stored_len,raw_len,checksum)
-            h.update(entry);out.write(entry)
+        if group_width:
+            from ghx_grouped import write_directory
+            spool=self
+            class Entries:
+                page_count=(spool.blocks+spool.page_rows-1)//spool.page_rows
+                def entry(self,i):
+                    spool.entries.seek(i*ENTRY.size)
+                    pos,first,stored_len,raw_len,checksum=ENTRY.unpack(ghx.exact_read(spool.entries,ENTRY.size))
+                    return pos+block_end,first,stored_len,raw_len,checksum
+            directory_digest=write_directory(Entries(),out,group_width)
+        else:
+            while True:
+                entry=self.entries.read(ENTRY.size)
+                if not entry:break
+                pos,first,stored_len,raw_len,checksum=ENTRY.unpack(entry)
+                entry=ENTRY.pack(pos+block_end,first,stored_len,raw_len,checksum)
+                h.update(entry);out.write(entry)
+            directory_digest=h.hexdigest()
         metadata={"chart":chart,"notes":total,"blocks":self.blocks,
             "page_rows":self.page_rows,"block_end":block_end,"directory":directory,
-            "directory_sha256":h.hexdigest(),"indexed":self.indexed}
+            "directory_sha256":directory_digest,"indexed":self.indexed}
         if self.models is not None:metadata["models"]=self.models
         if sections is not None:
             if ghx.sections_of(chart):ghx.fail("section-paged root notes must be empty")
             metadata.update(sections.finish(out))
+        base_revision=7 if sections is not None and self.models is not None else 6 if sections is not None else 5 if self.models is not None else 4 if self.compact_blocks else 3
+        if group_width:metadata.update(base_revision=base_revision,directory_groups=group_width)
         root=ghx.encode_json(metadata).encode("utf-8")
         if len(root)>ghx.manifest_budget():ghx.fail("root exceeds metadata budget")
         stored=envelope(root);offset=out.tell();out.write(stored)
-        out.write(ghx.FOOTER.pack(b"GHP7" if sections is not None and self.models is not None else b"GHP6" if sections is not None else b"GHP5" if self.models is not None else b"GHP4" if self.compact_blocks else b"GHP3",offset,len(stored),ghx.digest(stored)))
+        out.write(ghx.FOOTER.pack(b"GHP8" if group_width else b"GHP"+str(base_revision).encode("ascii"),offset,len(stored),ghx.digest(stored)))
 
 
 def write_block(out,codec,rows,size,checksum,payload,compact=False):
