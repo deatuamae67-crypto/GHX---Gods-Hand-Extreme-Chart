@@ -184,12 +184,12 @@ def main():
                 assert run("overlap",target,20,100)==wanted
                 if indexed:assert run("range",target,20,100,"--trusted-index")==wanted
                 directory=reader.sections.directory
-                reader.file.seek(directory+19*48)
+                reader.file.seek(directory)
                 unused_page=struct.unpack("<Q",reader.file.read(8))[0]
             run("section-page",target,20,ok=False)
             run("validate",target,"--max-notes",n-1,ok=False)
             original=target.read_bytes()
-            # Last page contains no note-bearing sections. Full validation
+            # First page contains no note-bearing sections. Full validation
             # must reject it even if no record ever refers to it.
             for offset in (unused_page,directory,len(original)-1):
                 bad=bytearray(original);bad[offset]^=1;target.write_bytes(bad)
