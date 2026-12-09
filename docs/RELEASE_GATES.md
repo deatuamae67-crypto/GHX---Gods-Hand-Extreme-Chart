@@ -301,3 +301,5 @@ Security run 48379608014 at b590d7d passed: 1,073 three-way codec comparisons, 2
 ## v0.45 — standalone distribution preparation
 
 Python wheel/sdist metadata, unified all-revision streaming export/validation and CMake installation/versioning. The corrected revision 8 exact layout enumeration passed Linux/Windows (48380305359). Package smoke tests, dependency inventories and license review remain release gates. No project license is assigned by this change.
+
+Added deterministic ZIP assembly, dependency inventory, Windows runtime DLL collection and out-of-checkout installed wheel/native bundle smoke workflow. Actual workflow results pending. Linux uses system libraries, Windows bundles the UCRT64 non-system dependencies. No final release yet.

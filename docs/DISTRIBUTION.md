@@ -43,3 +43,5 @@ input bytes, not bit-identical binaries across independent compiler or
 dependency versions. Build metadata and dependency inventories accompany
 the artifacts. The wheel is tested after installation in a separate
 environment and outside the repository. No public release is created.
+
+The `GHX standalone distribution snapshot` workflow produces wheel/sdist and native ZIPs, verifies SHA-256 manifests, repeats ZIP assembly, installs the wheel outside the checkout and exercises nine commands, all eight ordinary revisions, GHXH, duplicate notes, exact values and rollback. Linux ZIPs use system shared libraries; Windows ZIPs resolve non-system DLL imports recursively. The CI snapshot is not a licensed public release; no PyPI publication or GitHub release is performed.

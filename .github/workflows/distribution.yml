@@ -1,0 +1,90 @@
+name: GHX standalone distribution snapshot
+on:
+  push:
+    paths:
+      - 'pyproject.toml'
+      - 'MANIFEST.in'
+      - 'ghx_tool.py'
+      - 'tools/package_native.py'
+      - 'tests/distribution_smoke.py'
+      - 'native/CMakeLists.txt'
+      - '.github/workflows/distribution.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install build==1.2.2.post1 setuptools==80.9.0 wheel==0.45.1
+      - run: python -m build --no-isolation
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update && sudo apt-get install -y cmake ninja-build zlib1g-dev libbz2-dev liblzma-dev libzstd-dev libssl-dev rapidjson-dev
+          cmake -S native -B build/native -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/native
+          cmake --install build/native --prefix stage
+          dpkg-query -W > build-inventory.txt
+          c++ --version >> build-inventory.txt
+          python tools/package_native.py stage dist/ghx-native-0.45.0-linux-x64.zip --commit "$GITHUB_SHA" --inventory build-inventory.txt
+      - if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-zlib
+            mingw-w64-ucrt-x86_64-bzip2
+            mingw-w64-ucrt-x86_64-xz
+            mingw-w64-ucrt-x86_64-zstd
+            mingw-w64-ucrt-x86_64-openssl
+            mingw-w64-ucrt-x86_64-rapidjson
+      - if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: |
+          cmake -S native -B build/native -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/native
+          cmake --install build/native --prefix stage
+          pacman -Q > build-inventory.txt
+          g++ --version >> build-inventory.txt
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $line = Get-Content build/native/CMakeCache.txt | Where-Object { $_ -match '^CMAKE_CXX_COMPILER:[^=]+=' } | Select-Object -First 1
+          $prefix = Split-Path (($line -split '=', 2)[1]) -Parent
+          python tools/package_native.py stage dist/ghx-native-0.45.0-windows-x64.zip --commit $env:GITHUB_SHA --dll-dir $prefix --objdump (Join-Path $prefix objdump.exe) --inventory build-inventory.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify extraction and install wheel
+        shell: pwsh
+        run: |
+          $zip = (Get-ChildItem dist/ghx-native-*.zip | Select-Object -First 1).FullName
+          python -c "from pathlib import Path; from tools.package_native import verify_extract; import sys; verify_extract(Path(sys.argv[1]), Path('installed-native'))" $zip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $venv = Join-Path ([System.IO.Path]::GetTempPath()) ("ghx-venv-" + [guid]::NewGuid().ToString())
+          python -m venv $venv
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $wheel = (Get-ChildItem dist/*.whl | Select-Object -First 1).FullName
+          $py = if ($IsWindows) { Join-Path $venv Scripts/python.exe } else { Join-Path $venv bin/python }
+          & $py -m pip install $wheel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $native = if ($IsWindows) { "installed-native/bin/ghx-native.exe" } else { "installed-native/bin/ghx-native" }
+          & $py -I tests/distribution_smoke.py --native $native --checkout .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ghx-development-0.45.0-${{ matrix.os }}
+          path: |
+            dist/
+            build-inventory.txt
