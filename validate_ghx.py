@@ -164,7 +164,111 @@ def inverse_zstd(data, n):
     return result
 
 
+def inverse_context(data, n):
+    require(0 < n <= 8*1024**2 and len(data) >= 153, "bad context framing")
+    entries = [struct.unpack_from("<BII", data, 9*i) for i in range(17)]
+    require(sum(e[1] for e in entries) == n and entries[16][1] == 1
+            and 153+sum(e[2] for e in entries) == len(data), "bad context sizes")
+    streams, pos = [], 153
+    for codec, size, stored in entries:
+        require(codec in (0, 1) and stored <= size and
+                (codec != 0 or stored == size), "bad context entry")
+        payload = data[pos:pos+stored]
+        pos += stored
+        streams.append(iter(payload if codec == 0 else inverse_rans(payload, size)))
+    context = 16
+    result = bytearray(n)
+    for i in range(n):
+        b = next(streams[context], None)
+        require(b is not None, "context exhausted")
+        result[i] = b
+        context = b//16
+    require(all(next(s, None) is None for s in streams), "unused context bytes")
+    return bytes(result)
+
+
+def inverse_dictionary(data, count, n):
+    require(0 < count <= n <= 8*1024**2, "bad dictionary bounds")
+    pos = 0
+
+    def var():
+        nonlocal pos
+        value = 0
+        for i in range(10):
+            require(pos < len(data), "short dictionary varint")
+            b = data[pos]
+            pos += 1
+            require(i < 9 or b <= 1, "oversized varint")
+            value += (b & 127) << (7*i)
+            if b < 128:
+                require(i == 0 or b != 0, "noncanonical varint")
+                return value
+        raise ValueError("unterminated varint")
+
+    def blob():
+        nonlocal pos
+        size = var()
+        require(size <= 1024**2 and pos+size <= len(data), "bad suffix size")
+        result = data[pos:pos+size]
+        pos += size
+        return result
+
+    def put_length(result, length):
+        while length >= 128:
+            result.append(128+(length % 128))
+            length //= 128
+        result.append(length)
+
+    k = var()
+    require(1 <= k <= 256, "bad dictionary size")
+    entries = []
+    total = 0
+    for _ in range(k):
+        tail = blob()
+        total += len(tail)
+        require(tail[:1] == b"," and total <= 65536 and tail not in entries, "bad suffix entry")
+        entries.append(tail)
+    out = bytearray()
+    for _ in range(count):
+        symbol = var()
+        require(symbol <= k, "bad suffix ID")
+        tail = entries[symbol-1] if symbol else blob()
+        require(not tail or tail[0] == 44, "bad literal suffix")
+        token = bytearray()
+        put_length(token, len(tail))
+        require(len(out)+len(token)+len(tail) <= n, "suffix output exceeds limit")
+        out.extend(token)
+        out.extend(tail)
+    require(pos == len(data) and len(out) == n, "suffix count or size mismatch")
+    return bytes(out)
+
+
+def inverse_mixed(data, n):
+    require(0 < n <= 8*1024**2 and len(data) >= 69, "bad mixed header")
+    rows = int.from_bytes(data[:4], "little")
+    entries = [struct.unpack_from("<BIII", data, 4+13*i) for i in range(5)]
+    require(0 < rows <= n//8 and 24+sum(e[1] for e in entries) <= 8*1024**2
+            and 69+sum(e[3] for e in entries) == len(data), "bad mixed sizes")
+    columns, pos = [], 69
+    for i, (flags, raw, intermediate, stored) in enumerate(entries):
+        codec, dictionary = flags & 127, bool(flags & 128)
+        require(codec in (0, 1, 2, 3, 7, 9, 12) and rows <= raw <= 8*1024**2
+                and 0 < stored <= intermediate <= 8*1024**2
+                and (not dictionary or i == 4) and (dictionary or raw == intermediate),
+                "bad mixed entry")
+        payload = decode(codec, data[pos:pos+stored], intermediate)
+        pos += stored
+        columns.append(inverse_dictionary(payload, rows, raw) if dictionary else payload)
+    return inverse_columns(struct.pack("<6I", rows, *(len(c) for c in columns)) +
+                           b"".join(columns), n)
+
+
 def decode(codec, data, n):
+    require(0 < n <= 8*1024**2, "bad decoded size")
+    if codec == 11:
+        return inverse_mixed(data, n)
+    if codec == 12:
+        return inverse_context(data, n)
     if codec in (8, 10):
         require(len(data) > 4, "truncated filtered payload")
         filtered_size = int.from_bytes(data[:4], "little")
