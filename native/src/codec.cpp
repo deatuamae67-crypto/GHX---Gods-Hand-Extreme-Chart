@@ -1,3 +1,4 @@
+#include "raw_lzma.hpp"
 #include "context_model.hpp"
 #include "ghx/codec.hpp"
 #include "ieee.hpp"
@@ -55,6 +56,19 @@ I add(I a,I b) {
     check(!(b>0 && a>std::numeric_limits<I>::max()-b) &&
           !(b<0 && a<std::numeric_limits<I>::min()-b),"signed overflow");
     return a+b;
+}
+S raw_lzma(V data,std::size_t n) {
+    check(n>0 && n<=max_block && !data.empty() && data.size()<=max_block,"invalid raw LZMA2 bounds");
+    lzma_options_lzma opts{};
+    check(!lzma_lzma_preset(&opts,6),"invalid LZMA2 preset");
+    opts.dict_size=detail::raw_dictionary(n);
+    lzma_filter filters[]={{LZMA_FILTER_LZMA2,&opts},{LZMA_VLI_UNKNOWN,nullptr}};
+    S out(n+1,'\0');std::size_t ip=0,op=0;
+    auto r=lzma_raw_buffer_decode(filters,nullptr,
+        reinterpret_cast<const std::uint8_t*>(data.data()),&ip,data.size(),
+        reinterpret_cast<std::uint8_t*>(out.data()),&op,out.size());
+    check(r==LZMA_OK && ip==data.size() && op==n,"invalid raw LZMA2 termination");
+    out.resize(n);return out;
 }
 S standard(unsigned codec,V data,std::size_t n) {
     S out(n+1,'\0');
@@ -394,7 +408,7 @@ S ieee_numeric(V data,U rows) {
     }
     check(c.done(),"trailing IEEE column");return out;
 }
-S entropy_numeric(V data,U rows,bool high=false) {
+S entropy_numeric(V data,U rows,bool high=false,bool compact=false) {
     Cursor c{data};
     unsigned style=c.byte(),predictor=c.byte(),shift=c.byte(),planes=c.byte();
     check(style<=1 && predictor<=5 && shift<=63 && planes<=(71-shift)/8,"invalid entropy header");
@@ -403,10 +417,10 @@ S entropy_numeric(V data,U rows,bool high=false) {
         unsigned w=c.byte();if(!w)continue;
         check(w<=8,"invalid entropy plane width");
         unsigned codec=c.byte();U stored=c.var(),n=(rows*w+7)/8;
-        check((codec==0 || codec==1 || codec==7 || codec==9 || codec==12 || (high && codec==20)) && stored>0 && stored<=n && n<=max_block,
+        check((codec==0 || codec==1 || codec==7 || codec==9 || codec==12 || (high && codec==20) || (compact && codec==21)) && stored>0 && stored<=n && n<=max_block,
               "invalid entropy plane framing");
         auto payload=c.take(std::size_t(stored));
-        auto raw=codec==20?high_context(payload,std::size_t(n)):decode_block(codec,payload,std::size_t(n));
+        auto raw=codec==20?high_context(payload,std::size_t(n)):codec==21?raw_lzma(payload,std::size_t(n)):decode_block(codec,payload,std::size_t(n));
         unsigned acc=0,used=0;std::size_t j=0;
         for(auto& r:residual) {
             while(used<w){acc|=unsigned(static_cast<unsigned char>(raw[j++]))<<used;used+=8;}
@@ -430,22 +444,22 @@ S entropy_numeric(V data,U rows,bool high=false) {
     }
     return out;
 }
-S binary_columns(V data,std::size_t n,unsigned max_mode=1,bool high=false) {
+S binary_columns(V data,std::size_t n,unsigned max_mode=1,bool high=false,bool compact=false) {
     Cursor c{data};U rows=c.var();
     check(rows>0 && rows<=n/8,"invalid binary row count");
     struct Entry {unsigned mode,codec;U length,stored;};
     std::array<Entry,5> entries{};
     for(unsigned i=0;i<5;++i) {
         auto& e=entries[i];e.mode=c.byte();e.codec=c.byte();e.length=c.var();e.stored=c.var();
-        check(e.mode<=max_mode && (!e.mode || (i>=1 && i<=3)) && (subcodec(e.codec) || (high && e.codec==20)) &&
+        check(e.mode<=max_mode && (!e.mode || (i>=1 && i<=3)) && (subcodec(e.codec) || (high && e.codec==20) || (compact && e.codec==21)) &&
               e.stored>0 && e.stored<=e.length && e.length<=max_block,"invalid binary directory");
     }
     std::array<S,5> columns;std::array<V,5> views;U total=24;
     for(unsigned i=0;i<5;++i) {
         auto e=entries[i];
         auto payload=c.take(static_cast<std::size_t>(e.stored));
-        auto raw=e.codec==20?high_context(payload,static_cast<std::size_t>(e.length)):decode_block(e.codec,payload,static_cast<std::size_t>(e.length));
-        columns[i]=e.mode==3?entropy_numeric(raw,rows,high):e.mode==2?ieee_numeric(raw,rows):e.mode?binary_numeric(raw,rows):std::move(raw);views[i]=columns[i];
+        auto raw=e.codec==20?high_context(payload,static_cast<std::size_t>(e.length)):e.codec==21?raw_lzma(payload,static_cast<std::size_t>(e.length)):decode_block(e.codec,payload,static_cast<std::size_t>(e.length));
+        columns[i]=e.mode==3?entropy_numeric(raw,rows,high,compact):e.mode==2?ieee_numeric(raw,rows):e.mode?binary_numeric(raw,rows):std::move(raw);views[i]=columns[i];
         total+=columns[i].size();check(total<=max_block,"expanded binary columns exceed limit");
     }
     check(c.done(),"trailing binary directory");return restore(rows,views,n);
@@ -480,6 +494,14 @@ std::string decode_block(unsigned codec,V data,std::size_t expected) {
         case 18: return binary_columns(data,expected,3);
         case 19: return cross_columns(data,expected);
         case 20: return binary_columns(data,expected,3,true);
+        case 21: {
+            Cursor c{data};auto mode=c.byte();
+            if(mode==0)return raw_lzma(c.take(data.size()-c.pos),expected);
+            check(mode==1,"invalid raw LZMA2 mode");
+            auto size=c.little(4);check(size>=24 && size<=max_block,"invalid filtered LZMA2 size");
+            return restore_filtered(raw_lzma(c.take(data.size()-c.pos),std::size_t(size)),expected);
+        }
+        case 22: return binary_columns(data,expected,3,true,true);
         case 11: case 15: return mixed(data,expected,codec==15);
         case 4: case 5: case 6: case 8: case 10: case 14: {
             Cursor c{data}; auto size=c.little(4);

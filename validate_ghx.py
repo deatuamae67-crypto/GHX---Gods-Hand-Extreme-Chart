@@ -389,7 +389,7 @@ def ieee_text(word,style):
     return (sign+digits[:point]+"."+digits[point:]).encode()
 
 
-def inverse_entropy(data,rows,high=False):
+def inverse_entropy(data,rows,high=False,compact=False):
     """Independent plane inverse, using integer-only IEEE rendering."""
     pos=0
     mask=2**64-1
@@ -416,9 +416,9 @@ def inverse_entropy(data,rows,high=False):
         if w==0:continue
         require(w<=8,"invalid plane width")
         codec=read(1)[0];stored=var();n=(rows*w+7)//8
-        require((codec in (0,1,7,9,12) or (high and codec==20)) and 0<stored<=n<=8*1024**2,"invalid plane framing")
+        require((codec in (0,1,7,9,12) or (high and codec==20) or (compact and codec==21)) and 0<stored<=n<=8*1024**2,"invalid plane framing")
         payload=read(stored)
-        raw=inverse_high_context(payload,n) if codec==20 else decode(codec,payload,n)
+        raw=inverse_high_context(payload,n) if codec==20 else inverse_raw_lzma(payload,n) if codec==21 else decode(codec,payload,n)
         acc=used=j=0
         for i in range(rows):
             while used<w:
@@ -536,7 +536,7 @@ def inverse_high_context(data,size):
     return bytes(out)
 
 
-def inverse_binary(data, expected, ieee=False, entropy=False, high_context=False):
+def inverse_binary(data, expected, ieee=False, entropy=False, high_context=False, compact=False):
     """Independent inverse of codec 16, with explicit bounded row tokens."""
     limit=8*1024**2
     pos=0
@@ -560,7 +560,7 @@ def inverse_binary(data, expected, ieee=False, entropy=False, high_context=False
     for i in range(5):
         mode,codec=take(2);length,stored=var(),var()
         require(mode in ((0,1,2,3) if entropy else (0,1,2) if ieee else (0,1)) and (not mode or 1<=i<=3) and
-                (codec in (0,1,2,3,7,9,12,13) or (codec==20 and high_context)) and 0<stored<=length<=limit,
+                (codec in (0,1,2,3,7,9,12,13) or (codec==20 and high_context) or (codec==21 and compact)) and 0<stored<=length<=limit,
                 "invalid binary directory")
         entries.append((mode,codec,length,stored))
 
@@ -646,8 +646,8 @@ def inverse_binary(data, expected, ieee=False, entropy=False, high_context=False
     columns=[]
     for mode,codec,n,stored in entries:
         payload=take(stored)
-        column=inverse_high_context(payload,n) if codec==20 else decode(codec,payload,n)
-        columns.append(inverse_entropy(column,rows,high_context) if mode==3 else inverse_ieee(column,rows) if mode==2 else numeric(column) if mode else column)
+        column=inverse_high_context(payload,n) if codec==20 else inverse_raw_lzma(payload,n) if codec==21 else decode(codec,payload,n)
+        columns.append(inverse_entropy(column,rows,high_context,compact) if mode==3 else inverse_ieee(column,rows) if mode==2 else numeric(column) if mode else column)
         require(24+sum(map(len,columns))<=limit,"expanded columns exceed limit")
     require(pos==len(data),"trailing binary directory data")
     return inverse_columns(struct.pack("<6I",rows,*map(len,columns))+b"".join(columns),expected)
@@ -683,7 +683,29 @@ def inverse_cross(data,expected):
     return inverse_columns(struct.pack("<6I",rows,*map(len,columns))+b"".join(columns),expected,mode)
 
 
+def inverse_raw_lzma(data,n):
+    require(0<n<=8*1024**2 and 0<len(data)<=8*1024**2,"invalid raw LZMA2 bounds")
+    d=4096
+    while d<n:d*=2
+    try:
+        stream=lzma.LZMADecompressor(format=lzma.FORMAT_RAW,
+                    filters=[dict(id=lzma.FILTER_LZMA2,dict_size=d)])
+        decoded=stream.decompress(data,max_length=n+1)
+    except lzma.LZMAError as error:
+        raise ValueError("invalid raw LZMA2 data") from error
+    require(len(decoded)==n and stream.eof and not stream.unused_data,"invalid raw LZMA2 termination")
+    return decoded
+
+
 def decode(codec, data, n):
+    if codec==21:
+        require(bool(data),"missing raw LZMA2 mode")
+        if data[0]==0:return inverse_raw_lzma(data[1:],n)
+        require(data[0]==1 and len(data)>5,"invalid raw LZMA2 mode")
+        size=int.from_bytes(data[1:5],"little")
+        require(24<=size<=8*1024**2,"invalid filtered size")
+        return inverse_columns(inverse_raw_lzma(data[5:],size),n)
+    if codec==22:return inverse_binary(data,n,True,True,True,True)
     if codec == 20:
         return inverse_binary(data,n,True,True,True)
     if codec == 19:

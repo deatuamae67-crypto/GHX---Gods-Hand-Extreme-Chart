@@ -1,3 +1,4 @@
+#include "raw_lzma.hpp"
 #include "context_model.hpp"
 #include "ghx/encoder.hpp"
 #include "ieee.hpp"
@@ -113,6 +114,25 @@ S xz(V input,std::uint32_t preset) {
         reinterpret_cast<const std::uint8_t*>(input.data()),input.size(),
         reinterpret_cast<std::uint8_t*>(out.data()),&n,out.size());
     check(r==LZMA_OK,"XZ compression failed");out.resize(n);return out;
+}
+S raw_lzma(V input,std::uint32_t preset) {
+    lzma_options_lzma opts{};check(!lzma_lzma_preset(&opts,preset),"invalid raw LZMA2 preset");
+    opts.dict_size=detail::raw_dictionary(input.size());
+    lzma_filter filters[]={{LZMA_FILTER_LZMA2,&opts},{LZMA_VLI_UNKNOWN,nullptr}};
+    S out(lzma_stream_buffer_bound(input.size()),'\0');std::size_t n=0;
+    auto r=lzma_raw_buffer_encode(filters,nullptr,
+        reinterpret_cast<const std::uint8_t*>(input.data()),input.size(),
+        reinterpret_cast<std::uint8_t*>(out.data()),&n,out.size());
+    if(r==LZMA_BUF_ERROR)return {};
+    check(r==LZMA_OK,"raw LZMA2 compression failed");out.resize(n);return out;
+}
+S compact_lzma(V input) {
+    S best;
+    for(std::uint32_t p:{3u,6u,6u|LZMA_PRESET_EXTREME}){
+        auto candidate=raw_lzma(input,p);
+        if(!candidate.empty() && (best.empty() || candidate.size()<best.size()))best=std::move(candidate);
+    }
+    return best;
 }
 S zstd(V input,int level) {
     S out(ZSTD_compressBound(input.size()),'\0');
@@ -273,7 +293,7 @@ EncodedBlock choose(V data,CompressionProfile profile,bool advanced,bool allow_s
         if(!payload.empty() && ((!allow_stored && best.codec==0) || payload.size()<best.payload.size() ||
            (payload.size()==best.payload.size() && id<best.codec))) best={id,std::move(payload)};
     };
-    bool fast=profile==CompressionProfile::fast, absolute=profile==CompressionProfile::absolute || profile==CompressionProfile::v20_absolute || profile==CompressionProfile::v11_absolute || profile==CompressionProfile::v12_absolute || (profile==CompressionProfile::v13_absolute || profile==CompressionProfile::v14_absolute);
+    bool fast=profile==CompressionProfile::fast, absolute=profile==CompressionProfile::absolute || profile==CompressionProfile::v20_absolute || profile==CompressionProfile::v21_absolute || profile==CompressionProfile::v11_absolute || profile==CompressionProfile::v12_absolute || (profile==CompressionProfile::v13_absolute || profile==CompressionProfile::v14_absolute);
     offer(1,deflate_bytes(data,fast?1:9));
     if(!fast) {offer(2,bzip(data,9));offer(7,zstd(data,9));}
     if(profile==CompressionProfile::maximum || absolute) {offer(3,xz(data,6));offer(7,zstd(data,19));offer(9,rans(data));}
@@ -462,7 +482,7 @@ std::vector<S> ieee_candidates(const std::vector<V>& tokens) {
     }
     return result;
 }
-S entropy_plane(V plane,bool high=false) {
+S entropy_plane(V plane,bool high=false,bool compact=false) {
     unsigned width=0;for(unsigned char b:plane)width=std::max(width,bit_width(b));
     if(!width)return S(1,'\0');
     S best;
@@ -470,7 +490,7 @@ S entropy_plane(V plane,bool high=false) {
         S raw;
         if(w==8)raw=plane;
         else {BinaryBits bits{raw};for(unsigned char b:plane)bits.put(b,w);bits.finish();}
-        std::array<std::pair<unsigned,S>,6> candidates{{{0,raw},{1,deflate_bytes(raw,9)},{7,zstd(raw,9)},{9,rans(raw)},{12,raw.size()>=512?context(raw):S{}},{20,high && raw.size()>=32 && raw.size()<=4096?high_context(raw):S{}}}};
+        std::array<std::pair<unsigned,S>,7> candidates{{{0,raw},{1,deflate_bytes(raw,9)},{7,zstd(raw,9)},{9,rans(raw)},{12,raw.size()>=512?context(raw):S{}},{20,high && raw.size()>=32 && raw.size()<=4096?high_context(raw):S{}},{21,compact && raw.size()>=32?compact_lzma(raw):S{}}}};
         for(auto& item:candidates) {
             if(item.second.empty())continue;
             S entry;entry.push_back(char(w));entry.push_back(char(item.first));var(entry,item.second.size());entry+=item.second;
@@ -479,7 +499,7 @@ S entropy_plane(V plane,bool high=false) {
     }
     return best;
 }
-std::vector<S> entropy_candidates(const std::vector<V>& tokens,bool high=false) {
+std::vector<S> entropy_candidates(const std::vector<V>& tokens,bool high=false,bool compact=false) {
     std::vector<U> values;unsigned styles=3;
     for(auto token:tokens) {
         if(token.empty() || token.size()>1100)return {};
@@ -510,19 +530,20 @@ std::vector<S> entropy_candidates(const std::vector<V>& tokens,bool high=false) 
         for(unsigned p=0;p<planes;++p) {
             S plane;plane.reserve(res.size());
             for(auto r:res)plane.push_back(char((r>>(shift+8*p))&255));
-            out+=entropy_plane(plane,high);
+            out+=entropy_plane(plane,high,compact);
         }
         if(out.size()<=max_block)result.push_back(std::move(out));
     }
     return result;
 }
-S binary_encode(V raw,V filtered,unsigned max_mode=1,bool high=false) {
+S binary_encode(V raw,V filtered,unsigned max_mode=1,bool high=false,bool compact=false) {
     auto choose_high=[&](V input,CompressionProfile profile,bool advanced){
         auto best=choose(input,profile,advanced);
         if(high && input.size()>=32 && input.size()<=16384){
             auto packed=high_context(input);
             if(packed.size()<best.payload.size())best={20,std::move(packed)};
         }
+        if(compact){auto packed=compact_lzma(input);if(!packed.empty() && packed.size()<best.payload.size())best={21,std::move(packed)};}
         return best;
     };
     std::array<std::vector<V>,3> tokens;
@@ -573,7 +594,7 @@ S binary_encode(V raw,V filtered,unsigned max_mode=1,bool high=false) {
             }
         }
         if(max_mode>=3 && i>=1 && i<=3) {
-            for(auto& candidate:entropy_candidates(tokens[i-1],high)) {
+            for(auto& candidate:entropy_candidates(tokens[i-1],high,compact)) {
                 if(candidate.size()<best.payload.size()) {
                     mode=3;length=candidate.size();best={0,std::move(candidate)};
                 }
@@ -614,22 +635,22 @@ EncodedBlock encode_block(V raw,CompressionProfile profile) {
                 S prefix;le(prefix,filtered.size());prefix+=f.payload;
                 offer(f.codec<=3?f.codec+3:f.codec+1,std::move(prefix));
             }
-            if(profile==CompressionProfile::absolute || profile==CompressionProfile::v20_absolute || profile==CompressionProfile::v11_absolute || profile==CompressionProfile::v12_absolute || (profile==CompressionProfile::v13_absolute || profile==CompressionProfile::v14_absolute)) offer(15,mixed(filtered,profile));
-            if(profile==CompressionProfile::absolute || profile==CompressionProfile::v20_absolute || profile==CompressionProfile::v12_absolute || (profile==CompressionProfile::v13_absolute || profile==CompressionProfile::v14_absolute)) {
+            if(profile==CompressionProfile::absolute || profile==CompressionProfile::v20_absolute || profile==CompressionProfile::v21_absolute || profile==CompressionProfile::v11_absolute || profile==CompressionProfile::v12_absolute || (profile==CompressionProfile::v13_absolute || profile==CompressionProfile::v14_absolute)) offer(15,mixed(filtered,profile));
+            if(profile==CompressionProfile::absolute || profile==CompressionProfile::v20_absolute || profile==CompressionProfile::v21_absolute || profile==CompressionProfile::v12_absolute || (profile==CompressionProfile::v13_absolute || profile==CompressionProfile::v14_absolute)) {
                 auto candidate=binary_encode(raw,filtered);
                 if(candidate.size()<best.payload.size()) {
                     try {if(decode_block(16,candidate,raw.size())==raw) offer(16,std::move(candidate));}
                     catch(const std::runtime_error&) {} // expanded transform exceeds a wire bound
                 }
             }
-            if(profile==CompressionProfile::absolute || profile==CompressionProfile::v20_absolute || (profile==CompressionProfile::v13_absolute || profile==CompressionProfile::v14_absolute)) {
+            if(profile==CompressionProfile::absolute || profile==CompressionProfile::v20_absolute || profile==CompressionProfile::v21_absolute || (profile==CompressionProfile::v13_absolute || profile==CompressionProfile::v14_absolute)) {
                 auto candidate=binary_encode(raw,filtered,2);
                 if(candidate.size()<best.payload.size()) {
                     try {if(decode_block(17,candidate,raw.size())==raw) offer(17,std::move(candidate));}
                     catch(const std::runtime_error&) {} // retain prior candidates
                 }
             }
-            if(profile==CompressionProfile::absolute || profile==CompressionProfile::v20_absolute || profile==CompressionProfile::v14_absolute) {
+            if(profile==CompressionProfile::absolute || profile==CompressionProfile::v20_absolute || profile==CompressionProfile::v21_absolute || profile==CompressionProfile::v14_absolute) {
                 auto candidate=binary_encode(raw,filtered,3);
                 if(candidate.size()<best.payload.size()) {
                     try {if(decode_block(18,candidate,raw.size())==raw) offer(18,std::move(candidate));}
@@ -638,19 +659,33 @@ EncodedBlock encode_block(V raw,CompressionProfile profile) {
             }
         }
     }
-    if(profile==CompressionProfile::absolute || profile==CompressionProfile::v20_absolute)for(unsigned mode=0;mode<4;++mode) {
+    if(profile==CompressionProfile::absolute || profile==CompressionProfile::v20_absolute || profile==CompressionProfile::v21_absolute)for(unsigned mode=0;mode<4;++mode) {
         auto candidate=cross_encode(raw,mode);
         if(!candidate.empty() && candidate.size()<best.payload.size()) {
             try {if(decode_block(19,candidate,raw.size())==raw) offer(19,std::move(candidate));}
             catch(const std::runtime_error&) {}
         }
     }
-    if(profile==CompressionProfile::absolute) {
+    if(profile==CompressionProfile::absolute || profile==CompressionProfile::v21_absolute) {
         auto filtered=filter(raw);
         if(!filtered.empty() && filtered.size()<=max_block){
             auto candidate=binary_encode(raw,filtered,3,true);
             if(candidate.size()<best.payload.size()){
                 try {if(decode_block(20,candidate,raw.size())==raw)offer(20,std::move(candidate));}
+                catch(const std::runtime_error&) {}
+            }
+        }
+    }
+    if(profile==CompressionProfile::absolute) {
+        auto packed=compact_lzma(raw);
+        if(!packed.empty())offer(21,S(1,'\0')+packed);
+        auto filtered=filter(raw);
+        if(!filtered.empty() && filtered.size()<=max_block){
+            packed=compact_lzma(filtered);
+            if(!packed.empty()){S payload(1,'\1');le(payload,filtered.size());payload+=packed;offer(21,std::move(payload));}
+            auto candidate=binary_encode(raw,filtered,3,true,true);
+            if(candidate.size()<best.payload.size()){
+                try {if(decode_block(22,candidate,raw.size())==raw)offer(22,std::move(candidate));}
                 catch(const std::runtime_error&) {}
             }
         }
@@ -674,11 +709,13 @@ std::string encode_block_as(unsigned codec,V raw) {
         }
     };
     S result;
-    if(codec==19) result=cross_encode(raw,1);
-    else if(codec==11 || codec==15 || codec==16 || codec==17 || codec==18 || codec==20 || (codec>=4 && codec<=6) || codec==8 || codec==10 || codec==14) {
+    if(codec==21)result=S(1,'\0')+compact_lzma(raw);
+    else if(codec==19) result=cross_encode(raw,1);
+    else if(codec==11 || codec==15 || codec==16 || codec==17 || codec==18 || codec==20 || codec==22 || (codec>=4 && codec<=6) || codec==8 || codec==10 || codec==14) {
         auto filtered=filter(raw);
         check(!filtered.empty() && filtered.size()<=max_block,"unavailable column transform");
-        if(codec==20) result=binary_encode(raw,filtered,3,true);
+        if(codec==22)result=binary_encode(raw,filtered,3,true,true);
+        else if(codec==20) result=binary_encode(raw,filtered,3,true);
         else if(codec>=16 && codec<=18) result=binary_encode(raw,filtered,codec-15);
         else if(codec==11 || codec==15) result=mixed(filtered,CompressionProfile::absolute,codec==15);
         else {
