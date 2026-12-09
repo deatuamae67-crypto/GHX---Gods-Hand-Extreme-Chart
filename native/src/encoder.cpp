@@ -1,4 +1,5 @@
 #include "preset_model.hpp"
+#include "predictor_model.hpp"
 #include "cross_model.hpp"
 #include "raw_lzma.hpp"
 #include "context_model.hpp"
@@ -698,6 +699,96 @@ S binary_encode(V raw,V filtered,unsigned max_mode=1,bool high=false,bool compac
     }
     return header+body;
 }
+bool predictor_token(V token,unsigned& scale,I& value){
+    if(token.empty() || token.size()>32)return false;
+    bool neg=token.front()=='-';std::size_t start=neg?1:0;
+    if(start>=token.size())return false;
+    value=0;scale=0;bool fraction=false;
+    for(std::size_t j=start;j<token.size();++j){
+        char ch=token[j];
+        if(ch=='.' && !fraction && j>start && j+1<token.size()){fraction=true;continue;}
+        if(!digit(ch) || (j==start+1 && token[start]=='0' && !fraction) ||
+           value>(I(detail::coefficient_limit)-(ch-'0'))/10)return false;
+        value=value*10+ch-'0';if(fraction && ++scale>12)return false;
+    }
+    if(neg && !value)return false;
+    if(neg)value=-value;return true;
+}
+S predictor_stream(const std::vector<std::array<V,3>>& rows,unsigned field,unsigned mode){
+    bool conditioned=(mode>=5 && mode<=9)||mode==11,adaptive=mode>=10;
+    std::array<detail::History,208> state{};S out(1,char(mode));
+    for(std::size_t start=0;start<rows.size();start+=128){
+        std::array<S,5> options;std::array<bool,5> valid{{true,true,true,true,true}};
+        unsigned first=adaptive?0:mode%5,last=adaptive?4:first;
+        for(std::size_t i=start;i<std::min(start+128,rows.size());++i){
+            auto token=rows[i][field];unsigned scale=0;I value=0;
+            if(!predictor_token(token,scale,value)){
+                for(unsigned o=first;o<=last;++o)if(valid[o]){options[o].push_back(13);blob(options[o],token);}
+                continue;
+            }
+            auto& history=state[detail::context(rows[i][1],scale,conditioned)];
+            for(unsigned o=first;o<=last;++o)if(valid[o]){
+                U res;
+                if(!detail::residual(value,history.predict(o),res)){valid[o]=false;continue;}
+                options[o].push_back(char(scale));var(options[o],res);
+            }
+            history.push(value);
+        }
+        unsigned best=5;
+        for(unsigned o=first;o<=last;++o)if(valid[o] && (best==5 || options[o].size()<options[best].size()))best=o;
+        if(best==5)return {};
+        if(adaptive)out.push_back(char(best));
+        if(options[best].size()>max_block-out.size())return {};
+        out+=options[best];
+    }
+    return out;
+}
+S predictor_descriptor(V data,unsigned codec,V payload){
+    S result(1,char(codec));var(result,data.size());var(result,payload.size());return result;
+}
+struct PredictorChoice {S descriptor,payload;std::size_t raw=0;};
+PredictorChoice predictor_choose(V data){
+    PredictorChoice best{predictor_descriptor(data,0,data),S(data),data.size()};
+    auto offer=[&](unsigned codec,S payload){
+        if(payload.empty() || payload.size()>data.size())return;
+        auto head=predictor_descriptor(data,codec,payload);
+        if(head.size()+payload.size()<best.descriptor.size()+best.payload.size())best={std::move(head),std::move(payload),data.size()};
+    };
+    offer(1,deflate_bytes(data,9));offer(2,bzip(data,9));offer(3,xz(data,6));return best;
+}
+S predictor_encode(V raw){
+    std::vector<std::array<V,3>> rows;S section,tail;std::size_t p=0;I previous=0;
+    while(p<raw.size()){
+        auto sec=read32(raw,p),n=read32(raw,p+4);p+=8;
+        check(n>0 && n<=max_note && n<=raw.size()-p,"invalid raw record");
+        V note=raw.substr(p,static_cast<std::size_t>(n));p+=static_cast<std::size_t>(n);
+        if(note.front()!='[' || note.back()!=']')return {};
+        note.remove_prefix(1);note.remove_suffix(1);
+        auto a=note.find(',');if(a==V::npos)return {};
+        auto b=note.find(',',a+1);if(b==V::npos)return {};
+        auto c=note.find(',',b+1);
+        rows.push_back({note.substr(0,a),note.substr(a+1,b-a-1),note.substr(b+1,c==V::npos?V::npos:c-b-1)});
+        var(section,zig(I(sec)-previous));previous=I(sec);
+        blob(tail,c==V::npos?V{}:note.substr(c));
+    }
+    if(rows.empty())return {};
+    std::array<PredictorChoice,5> cols;
+    cols[0]=predictor_choose(section);cols[4]=predictor_choose(tail);
+    for(unsigned field=0;field<3;++field){
+        auto& best=cols[field+1];
+        for(unsigned mode=0;mode<12;++mode){
+            if(field==1 && mode>=5 && mode!=10)continue;
+            auto data=predictor_stream(rows,field,mode);if(data.empty())continue;
+            auto candidate=predictor_choose(data);
+            if(best.payload.empty() || candidate.descriptor.size()+candidate.payload.size()<best.descriptor.size()+best.payload.size())best=std::move(candidate);
+        }
+        if(best.payload.empty())return {};
+    }
+    S head,body;var(head,rows.size());std::size_t total=0;
+    for(auto& col:cols){total+=col.raw;if(total>max_block)return {};head+=col.descriptor;body+=col.payload;}
+    if(head.size()+body.size()>max_block)return {};
+    return head+body;
+}
 S cross_encode(V raw,unsigned mode,bool extended=false) {
     auto filtered=filter(raw,int(mode),extended);
     if(filtered.empty() || filtered.size()>max_block)return {};
@@ -809,6 +900,8 @@ std::string encode_trained(V raw,const ModelBank& models){
 }
 EncodedBlock encode_block(V raw,CompressionProfile profile) {
     check(!raw.empty() && raw.size()<=max_block,"invalid raw block size");
+    const bool higher=profile==CompressionProfile::absolute;
+    if(profile==CompressionProfile::v38_absolute)profile=CompressionProfile::absolute;
     auto best=choose(raw,profile,true);
     auto offer=[&](unsigned id,S payload) {
         if(!payload.empty() && (payload.size()<best.payload.size() ||
@@ -913,6 +1006,11 @@ EncodedBlock encode_block(V raw,CompressionProfile profile) {
             catch(const std::runtime_error&){}
         }
     }
+    if(higher){
+        try{auto candidate=predictor_encode(raw);
+            if(!candidate.empty() && candidate.size()<best.payload.size() && decode_block(30,candidate,raw.size())==raw)offer(30,std::move(candidate));
+        }catch(const std::runtime_error&){}
+    }
     check(decode_block(best.codec,best.payload,raw.size())==raw,"native encoder roundtrip mismatch");
     return best;
 }
@@ -935,6 +1033,7 @@ std::string encode_block_as(unsigned codec,V raw) {
     if(codec==21)result=S(1,'\0')+compact_lzma(raw);
     else if(codec==19) result=cross_encode(raw,1);
     else if(codec==25) result=cross_encode(raw,13,true);
+    else if(codec==30) result=predictor_encode(raw);
     else if(codec==11 || codec==15 || codec==16 || codec==17 || codec==18 || codec==20 || codec==22 || codec==23 || codec==24 || codec==26 || (codec>=4 && codec<=6) || codec==8 || codec==10 || codec==14) {
         auto filtered=filter(raw);
         check(!filtered.empty() && filtered.size()<=max_block,"unavailable column transform");
