@@ -5,6 +5,7 @@ on:
       - 'ghx*.py'
       - 'tests/test_segment.py'
       - 'segment_benchmark.py'
+      - 'segment_ieee_benchmark.py'
       - '.github/workflows/segment.yml'
   workflow_dispatch:
 permissions:
@@ -23,3 +24,4 @@ jobs:
       - run: python -m pip install -r requirements-codecs.txt
       - run: python -m unittest discover -s tests -p test_segment.py -v
       - run: python segment_benchmark.py --notes 20000
+      - run: python segment_ieee_benchmark.py

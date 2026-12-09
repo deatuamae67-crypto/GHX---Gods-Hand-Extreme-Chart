@@ -41,10 +41,18 @@ Result encode(S raw,U rows,WriterOptions options) {
 std::vector<Result> segment(V raw,U rows,WriterOptions options,unsigned depth=2) {
     std::vector<Result> whole;whole.push_back(encode(S(raw),rows,options));
     if(!options.adaptive_blocks || !depth || raw.size()<2048)return whole;
-    std::size_t p=0,cut=0,distance=std::numeric_limits<std::size_t>::max();U count=0,left=0;
+    std::size_t p=0,cut=0,section_cut=0,distance=std::numeric_limits<std::size_t>::max(),section_distance=distance;
+    U count=0,left=0,section_left=0,previous=0;
     while(p<raw.size()) {
         check(raw.size()-p>=8,"truncated segmentation record");
-        U n=0;for(unsigned i=0;i<4;++i)n|=U(static_cast<unsigned char>(raw[p+4+i]))<<(8*i);
+        U n=0,section=0;
+        for(unsigned i=0;i<4;++i){n|=U(static_cast<unsigned char>(raw[p+4+i]))<<(8*i);
+            section|=U(static_cast<unsigned char>(raw[p+i]))<<(8*i);}
+        if(count && section!=previous && p>=1024 && raw.size()-p>=1024){
+            auto d=p*2>raw.size()?p*2-raw.size():raw.size()-p*2;
+            if(d<section_distance){section_distance=d;section_cut=p;section_left=count;}
+        }
+        previous=section;
         check(n && n<=raw.size()-p-8,"invalid segmentation record");
         p+=8+static_cast<std::size_t>(n);++count;
         if(p>=1024 && raw.size()-p>=1024) {
@@ -54,14 +62,21 @@ std::vector<Result> segment(V raw,U rows,WriterOptions options,unsigned depth=2)
     }
     check(count==rows,"segmentation count mismatch");
     if(!cut)return whole;
-    auto a=segment(raw.substr(0,cut),left,options,depth-1);
-    auto b=segment(raw.substr(cut),rows-left,options,depth-1);
-    std::size_t cost=0;
-    for(const auto& r:a)cost+=r.bytes.size()+64;
-    for(const auto& r:b)cost+=r.bytes.size()+64;
-    if(cost>=whole.front().bytes.size()+64)return whole;
-    for(auto& r:b)a.push_back(std::move(r));
-    return a;
+    std::size_t best_cost=whole.front().bytes.size()+64;
+    auto try_cut=[&](std::size_t at,U n){
+        auto a=segment(raw.substr(0,at),n,options,depth-1);
+        auto b=segment(raw.substr(at),rows-n,options,depth-1);
+        std::size_t cost=0;
+        for(const auto& r:a)cost+=r.bytes.size()+64;
+        for(const auto& r:b)cost+=r.bytes.size()+64;
+        if(cost>=best_cost)return;
+        best_cost=cost;
+        for(auto& r:b)a.push_back(std::move(r));
+        whole=std::move(a);
+    };
+    try_cut(cut,left);
+    if(depth==2 && section_cut && section_cut!=cut)try_cut(section_cut,section_left);
+    return whole;
 }
 // Keep only a smaller compressed envelope; avoid compressBound-sized
 // allocations and platform-dependent 32-bit zlib aggregate counters.

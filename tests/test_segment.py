@@ -57,6 +57,17 @@ class SegmentationTests(unittest.TestCase):
         self.assertIsNone(ghx_segment.split(record))
         self.assertEqual(ghx_segment.split(raw),(len(raw)//2,512))
 
+    def test_section_boundary_alternative(self):
+        note=b"[1,0,0]"
+        raw=b"".join(struct.pack("<II",int(i>=100),len(note))+note for i in range(512))
+        self.assertEqual(ghx_segment.split_candidates(raw),[(256*15,256),(100*15,100)])
+        calls=[]
+        def compress(data):
+            calls.append(data);return 0,data
+        ghx_segment.choose(raw,512,compress,True)
+        self.assertLessEqual(len(calls),13)
+        self.assertGreater(len(calls),7)
+
     def test_roundtrip_and_whole_file_minimum(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);src=root/"src.json";fixture(src)

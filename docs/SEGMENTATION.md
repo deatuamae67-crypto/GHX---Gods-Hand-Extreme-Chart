@@ -8,9 +8,10 @@ rather than guessing the compressibility of note distributions.
 The existing block target is a maximum window target (one valid record
 larger than the target remains indivisible). Within each completed window,
 the optional adaptive search considers the record boundary nearest the
-raw-byte midpoint. Both children must contain at least 1024 raw bytes.
-The search recurses to depth two, trying at most seven encodings of
-subwindows and producing at most four blocks per window. On ties, the
+raw-byte midpoint. It also tests the nearest distinct section transition at the root of the search.
+Both children must contain at least 1024 raw bytes. The midpoint search
+recurses to depth two, trying at most thirteen encodings of subwindows
+and producing at most four blocks per window. On ties, the
 unsplit block wins. The estimated cost of a candidate is its exact stored
 payload length plus 52 bytes per BLK1 header plus a 64-byte per-block
 allowance for directory/index overhead. This allowance is a heuristic:
@@ -67,3 +68,7 @@ and decoded record hashes for both flat indexed and paged archives.
 It does not prove a gain on arbitrary charts. The fixture is not a real
 record-list chart, and no external submission or engine integration
 takes place. New entropy models are separate future work.
+
+The targeted `segment_ieee_benchmark.py` tests a section with exact IEEE
+binary64 decimal values followed by a section of ordinary decimals, using
+Absolute. It measures the effect of allowing separate numeric transforms.
