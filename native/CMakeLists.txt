@@ -25,3 +25,6 @@ else()
 endif()
 add_executable(ghx-native src/main.cpp)
 target_link_libraries(ghx-native PRIVATE ghx_native)
+
+add_executable(ghx-temporal-test tests/temporal_test.cpp)
+target_link_libraries(ghx-temporal-test PRIVATE ghx_native)
