@@ -18,6 +18,7 @@ import ghx_rans
 import ghx_mixed
 import ghx_arithmetic
 import ghx_binary
+from test_binary import make_rows, forced
 
 
 def archive(blocks, total=None):
@@ -106,6 +107,14 @@ def main():
                     path.write_bytes(archive([(codec,raw,bad,500)]))
                     run("validate",path,ok=False)
             print("native codec",codec,"OK",flush=True)
+        # Force each binary prediction and entropy mode on mixed scales.
+        tokens=[b"0",b"0.125",b"-1.25",b"-1.000",b"1.50"]*51+[b"0.000"]
+        binary_raw=make_rows(tokens)
+        for numeric in ghx_binary.numeric_candidates(tokens):
+            packed=forced(binary_raw,numeric)
+            path.write_bytes(archive([(16,binary_raw,packed,len(tokens))]))
+            assert run("records",path)==binary_raw
+            print("native binary predictor",numeric[2],"method",numeric[3],"OK",flush=True)
         # Multiple blocks, global ordering, empty chart and truncation.
         first=b"".join(struct.pack("<II",0,len(n))+n for n in (b"[0,0,0]",b"[1,0,0]"))
         second=struct.pack("<II",1,7)+b"[2,1,0]"
