@@ -17,6 +17,7 @@ import ghx_columns
 import ghx_rans
 import ghx_mixed
 import ghx_arithmetic
+import ghx_binary
 
 
 def archive(blocks, total=None):
@@ -66,7 +67,8 @@ def codecs(raw):
             (7,zstd(raw)),(8,prefix+zstd(f)),(9,ghx_rans.encode(raw)),
             (10,prefix+ghx_rans.encode(f)),(11,dictionary_mixed),
             (12,ghx_mixed.context_encode(raw)),(13,ghx_arithmetic.encode(raw)),
-            (14,prefix+ghx_arithmetic.encode(f)),(15,ghx_mixed.compact(mixed))]
+            (14,prefix+ghx_arithmetic.encode(f)),(15,ghx_mixed.compact(mixed)),
+            (16,ghx_binary.encode(raw,f,lambda d:min([(0,d),(1,zlib.compress(d))],key=lambda x:len(x[1]))))]
 
 
 def main():
@@ -125,7 +127,7 @@ def main():
         # Real encoder output, including identical duplicates and exact decimals.
         src=Path(tmp)/"source.json"
         src.write_text('{"song":{"notes":[{"sectionNotes":[[1.234567890123456789,0,0],[1.234567890123456789,0,0],[2,1,0,"x"]]}]}}',encoding="utf-8")
-        for profile in ("legacy-max","v02-absolute","v03-absolute","v04-absolute","absolute"):
+        for profile in ("legacy-max","v02-absolute","v03-absolute","v04-absolute","v11-absolute","absolute"):
             ghx.pack(src,path,profile,32)
             expected=bytearray()
             with ghx.Reader(path) as reader:
