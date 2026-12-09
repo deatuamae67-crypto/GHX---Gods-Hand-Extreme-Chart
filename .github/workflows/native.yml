@@ -33,6 +33,8 @@ on:
       - 'patched_benchmark.py'
       - 'validate_paged.py'
       - 'tests/test_compact_blocks.py'
+      - 'tests/test_multifield.py'
+      - 'multifield_benchmark.py'
       - 'compact_blocks_benchmark.py'
       - '.github/workflows/native.yml'
   pull_request:
@@ -67,6 +69,8 @@ jobs:
         run: python patched_benchmark.py --notes 2000 --native build/native/ghx-native
       - name: Compact directory benchmark
         run: python compact_directory_benchmark.py --notes 2000 --native build/native/ghx-native
+      - name: Multi-field context benchmark
+        run: python multifield_benchmark.py --notes 2000 --native build/native/ghx-native
       - name: Large manifest boundary (65 MiB, Python and C++)
         run: PYTHONPATH=. python tests/large_manifest_conformance.py --native build/native/ghx-native
       - name: Bounded streaming scale regression (250000 explicit notes)

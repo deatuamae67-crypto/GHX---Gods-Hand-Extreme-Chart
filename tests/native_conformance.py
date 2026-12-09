@@ -143,6 +143,17 @@ def main():
             path.write_bytes(archive([(19,raw,packed,500)]))
             assert run("records",path)==raw
             print("native cross-field mode",mode,"OK",flush=True)
+        from test_multifield import exotic,choose as multi_choose
+        for record_bytes,count in ((raw,500),(exotic(),120)):
+            for mode in range(16):
+                packed=ghx_cross.encode(record_bytes,mode,multi_choose,True)
+                path.write_bytes(archive([(25,record_bytes,packed,count)]))
+                assert run("records",path)==record_bytes
+                assert json.loads(run("validate",path))["actual_notes"]==count
+                for bad in (packed[:-1],packed+b"\0",bytes([16])+packed[1:]):
+                    path.write_bytes(archive([(25,record_bytes,bad,count)]))
+                    run("validate",path,ok=False)
+        print("native codec 25 all 16 modes, exact literals and invalid framing OK",flush=True)
         from test_patched import fixtures as patch_fixtures
         for record_bytes,payload in patch_fixtures():
             count=ghx_columns.Cursor(payload).var()
