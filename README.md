@@ -323,3 +323,22 @@ work. See [manifest budgets](docs/MANIFEST_BUDGET.md).
 
 External record-list evaluation is deferred until the standalone
 format is complete. Engine integration remains deferred.
+
+
+## Experimental paged directory (v0.18 development)
+
+A separate Python revision 3 implementation preserves all existing note
+blocks and codecs while paging the block directory and exact temporal bounds.
+Direct packing spools pages and directory entries to temporary disk instead
+of building a flat manifest index. Pages choose between JSON and differential
+binary representations (PGD1), with optional DEFLATE. The root has a 64-bit
+expanded length. The reader caches a bounded number of pages, but still
+loads the chart skeleton and scans directory entries when opening.
+
+See [PAGED.md](docs/PAGED.md) for wire details, commands and limitations.
+This is experimental and optional; revision 1/2 remains the stable format.
+Native revision 3 support, hierarchical temporal querying, section metadata
+paging and large real-chart validation are outstanding. The format's
+primary goal remains maximum practical lossless compression with every
+individual note preserved. Engine integration and external record-list
+evaluation remain deferred until standalone completion.
