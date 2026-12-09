@@ -421,7 +421,7 @@ def restore(source,destination,max_notes=ghx.DEFAULT_LIMIT,compressed_manifest=T
     import validate_ghx
     ghx.distinct(source,destination);dest=Path(destination)
     if dest.exists() or dest.is_symlink():ghx.fail("destination exists")
-    n=validate_paged.validate(source,max_notes)["actual_notes"]
+    source_report=validate_paged.validate(source,max_notes);n=source_report["actual_notes"]
     with PagedReader(source) as reader, tempfile.TemporaryDirectory(prefix=".ghx-unpage-",dir=dest.parent) as tmp:
         meta={"chart":reader.chart,"notes":n,"blocks":[]}
         if reader.indexed:meta["temporal"]=[[str(x) for x in row] for row in reader.temporal]
@@ -439,6 +439,16 @@ def restore(source,destination,max_notes=ghx.DEFAULT_LIMIT,compressed_manifest=T
             ghx.write_manifest(out,ghx.encode_json(meta).encode("utf-8"),compressed_manifest)
             out.flush();os.fsync(out.fileno())
         if validate_ghx.validate(candidate,max_notes)["actual_notes"]!=n:ghx.fail("restore validation failed")
+        ordered=hashlib.sha256()
+        with ghx.Reader(candidate) as restored:
+            if ghx.encode_json(restored.chart)!=ghx.encode_json(reader.chart):
+                ghx.fail("restore metadata mismatch")
+            for i in range(len(restored.offsets)):
+                codec,count,size,checksum,payload=restored.block_payload(i)
+                raw=restored.decode_payload(codec,payload,size)
+                if ghx.digest(raw)!=checksum:ghx.fail("restored block hash mismatch")
+                ordered.update(raw)
+        if ordered.hexdigest()!=source_report["record_sha256"]:ghx.fail("restored record digest mismatch")
         os.link(candidate,dest)
     return n
 

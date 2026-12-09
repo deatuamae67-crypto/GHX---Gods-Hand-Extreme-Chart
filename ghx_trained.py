@@ -42,15 +42,23 @@ def decode_stream(data,size,f):
     table=struct.pack("<H",256)+b"".join(struct.pack("<BH",b,n) for b,n in enumerate(f))
     return r.decode(table+data,size)
 
-def encode(raw,models):
-    rows,streams=columns(raw);head=bytearray();body=bytearray();c.put(head,rows)
+def encode_columns(rows,streams,models):
+    """Choose by complete descriptor+payload size, not payload size alone."""
+    head=bytearray();body=bytearray();c.put(head,rows)
     for data,f in zip(streams,models):
-        codec,payload=min(((0,data),(1,zlib.compress(data,9)),(27,encode_stream(data,f))),
-                          key=lambda x:(len(x[1]),x[0]))
-        head.append(codec);c.put(head,len(data))
-        if codec:c.put(head,len(payload))
-        body+=payload
+        candidates=[]
+        for codec,payload in ((0,data),(1,zlib.compress(data,9)),(27,encode_stream(data,f))):
+            if len(payload)>len(data):continue
+            descriptor=bytearray((codec,));c.put(descriptor,len(data))
+            if codec:c.put(descriptor,len(payload))
+            candidates.append((len(descriptor)+len(payload),codec,descriptor,payload))
+        _,_,descriptor,payload=min(candidates,key=lambda x:(x[0],x[1]))
+        head+=descriptor;body+=payload
     return bytes(head+body)
+
+def encode(raw,models):
+    rows,streams=columns(raw)
+    return encode_columns(rows,streams,models)
 
 def decode(data,expected,models,unpack):
     cur=c.Cursor(data);rows=cur.var();entries=[];total=24

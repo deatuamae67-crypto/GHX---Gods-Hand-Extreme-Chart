@@ -103,7 +103,10 @@ def validate(path,max_notes=10_000_000):
         models=root.get("models")
         if revision==5:
             require(type(models) is list and len(models)==5,"invalid model bank")
-            for f in models:require(type(f) is list and len(f)==256 and all(type(x) is int and 1<=x<=4096 for x in f) and sum(f)==4096,"invalid trained frequencies")
+            for frequencies in models:
+                require(type(frequencies) is list and len(frequencies)==256 and
+                        all(type(x) is int and 1<=x<=4096 for x in frequencies) and
+                        sum(frequencies)==4096,"invalid trained frequencies")
         chart=root["chart"]
         require(type(chart) is dict and type(chart.get("song")) is dict,"invalid chart")
         sections=chart["song"].get("notes")

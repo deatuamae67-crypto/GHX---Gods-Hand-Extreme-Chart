@@ -3,6 +3,8 @@ on:
   push:
     paths:
       - 'ghx_trained.py'
+      - 'validate_paged.py'
+      - 'ghx_paged.py'
       - 'train_models.py'
       - 'tests/test_trained.py'
       - 'trained_benchmark.py'
@@ -13,6 +15,7 @@ permissions:
 jobs:
   focused:
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
