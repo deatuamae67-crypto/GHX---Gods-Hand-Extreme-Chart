@@ -1,5 +1,6 @@
 #include "ghx/writer.hpp"
 #include "ghx/temporal.hpp"
+#include "limits.hpp"
 #include <openssl/sha.h>
 #include <zlib.h>
 #include <deque>
@@ -12,7 +13,6 @@ namespace {
 using U=std::uint64_t;
 using S=std::string;
 using V=std::string_view;
-constexpr std::size_t max_meta=64u<<20;
 void check(bool b,const char* msg) { if(!b) throw std::runtime_error(msg); }
 void le(S& out,U n,unsigned bytes=4) {
     for(unsigned i=0;i<bytes;++i) out.push_back(char((n>>(8*i))&255));
@@ -36,7 +36,8 @@ Result encode(S raw,U rows,WriterOptions options) {
     return result;
 }
 void append_bounded(S& dst,V value) {
-    check(value.size()<=max_meta-dst.size(),"manifest exceeds limit");dst.append(value);
+    auto max_meta=limits::manifest_bytes();
+    check(dst.size()<=max_meta && value.size()<=max_meta-dst.size(),"manifest exceeds limit");dst.append(value);
 }
 }
 struct Writer::Impl {
@@ -104,7 +105,7 @@ U Writer::finish(V skeleton) {
     auto& p=*impl_;
     check(!p.finished && !p.failed,"writer is closed");
     try {
-        check(!skeleton.empty() && skeleton.size()<=max_meta,"invalid skeleton length");
+        check(!skeleton.empty() && skeleton.size()<=limits::manifest_bytes(),"invalid skeleton length");
         p.flush();while(!p.pending.empty()) p.drain();
         S meta="{\"chart\":";
         append_bounded(meta,skeleton);
@@ -115,7 +116,8 @@ U Writer::finish(V skeleton) {
         }
         append_bounded(meta,"}");
         S footer="GHXE";
-        if(p.options.compressed_manifest) {
+        if(p.options.compressed_manifest && meta.size()<=0xffffffffULL &&
+           meta.size()<=std::numeric_limits<uLong>::max()/2) {
             S candidate;le(candidate,meta.size());
             uLongf length=compressBound(static_cast<uLong>(meta.size()));
             candidate.resize(4+length);

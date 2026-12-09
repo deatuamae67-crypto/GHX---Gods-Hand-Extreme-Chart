@@ -221,7 +221,7 @@ def edit(source, destination, plan, profile="absolute", block_size=1<<20,
                 if reader.revision == 2:
                     meta["temporal"] = temporal
                 encoded = ghx.encode_json(meta).encode("utf-8")
-                if len(encoded) > ghx.MAX_META:
+                if len(encoded) > ghx.manifest_budget():
                     ghx.fail("manifest exceeds limit")
                 ghx.write_manifest(out,encoded,compressed_manifest)
                 out.flush()

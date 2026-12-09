@@ -21,6 +21,7 @@ import ghx_binary
 import ghx_ieee
 import ghx_entropy
 import ghx_cross
+from ghx_limits import manifest_budget, DEFAULT_MANIFEST_BYTES, COMPRESSED_MANIFEST_MAX
 
 try:
     import zstandard as zstd
@@ -33,7 +34,7 @@ FOOTER = struct.Struct("<4sQQ32s")
 RECORD = struct.Struct("<II")
 MAX_BLOCK = 8 << 20
 MAX_NOTE = 1 << 20
-MAX_META = 64 << 20
+MAX_META = DEFAULT_MANIFEST_BYTES  # legacy name: default resource budget, not wire maximum
 DEFAULT_LIMIT = 10_000_000
 
 
@@ -96,10 +97,10 @@ class JSONStream:
         self.pos = 0
         self.eof = False
 
-    def fill(self):
+    def fill(self, size=65536):
         self.buf = self.buf[self.pos:]
         self.pos = 0
-        chunk = self.source.read(65536)
+        chunk = self.source.read(size)
         self.buf += chunk
         self.eof = not chunk
 
@@ -118,7 +119,8 @@ class JSONStream:
             fail("expected JSON token " + char)
         self.pos += 1
 
-    def value(self, limit=MAX_META):
+    def value(self, limit=None):
+        if limit is None:limit=manifest_budget()
         if not self.peek():
             fail("unexpected end of JSON")
         while True:
@@ -135,7 +137,8 @@ class JSONStream:
                 pass
             if self.eof or len(self.buf) - self.pos > limit:
                 fail("invalid or oversized JSON value")
-            self.fill()
+            # Geometric reads avoid quadratic reparsing of very large metadata values.
+            self.fill(min(max(65536,len(self.buf)-self.pos),limit+1-(len(self.buf)-self.pos)))
 
     def object(self, member):
         self.expect("{")
@@ -441,10 +444,10 @@ def distinct(source, destination):
 
 def write_manifest(out, raw, compressed=False):
     """Write the existing GHXE/GHXZ envelope, selecting compression only if smaller."""
-    if not 0 < len(raw) <= MAX_META:
+    if not 0 < len(raw) <= manifest_budget():
         fail("manifest exceeds limit")
     tag = b"GHXE"
-    if compressed:
+    if compressed and len(raw)<=COMPRESSED_MANIFEST_MAX:
         candidate = struct.pack("<I", len(raw)) + zlib.compress(raw, 9)
         if len(candidate) < len(raw):
             raw, tag = candidate, b"GHXZ"
@@ -585,7 +588,7 @@ class Reader:
             fail("truncated GHX")
         f.seek(-FOOTER.size, os.SEEK_END)
         magic, start, length, checksum = FOOTER.unpack(exact_read(f, FOOTER.size))
-        if (magic not in (b"GHXE",b"GHXZ") or start < HEADER.size or not 0 < length <= MAX_META
+        if (magic not in (b"GHXE",b"GHXZ") or start < HEADER.size or not 0 < length <= manifest_budget()
                 or start + length + FOOTER.size != size):
             fail("invalid manifest location")
         f.seek(start)
@@ -760,7 +763,7 @@ def add_index(source, destination, limit=DEFAULT_LIMIT, compressed_manifest=Fals
             fail("actual note count differs from manifest")
         meta={"chart":reader.chart,"blocks":reader.offsets,"notes":total,"temporal":temporal}
         manifest=encode_json(meta).encode("utf-8")
-        if len(manifest)>MAX_META:
+        if len(manifest)>manifest_budget():
             fail("manifest exceeds limit")
         with atomic_output(destination) as out:
             out.write(HEADER.pack(b"GHX1",2))
@@ -778,7 +781,7 @@ def expand_manifest(stored):
     if len(stored)<=4:
         fail("truncated compressed manifest")
     n=struct.unpack_from("<I",stored)[0]
-    if not 0<n<=MAX_META:
+    if not 0<n<=manifest_budget():
         fail("invalid expanded manifest size")
     stream=zlib.decompressobj()
     raw=stream.decompress(stored[4:],n+1)
@@ -797,10 +800,11 @@ def repack_manifest(source,destination,plain=False,max_notes=DEFAULT_LIMIT):
     with Reader(source) as reader:
         # Validate source, then copy and validate destination independently.
         n=validate_ghx.validate(source,max_notes)["actual_notes"]
-        reader.file.seek(reader.end)
-        stored=reader.file.read(MAX_META+FOOTER.size+1)
-        if len(stored)<=FOOTER.size or len(stored)>MAX_META+FOOTER.size:
+        length=reader.file.seek(0,os.SEEK_END)-reader.end-FOOTER.size
+        if not 0<length<=manifest_budget():
             fail("invalid manifest envelope")
+        reader.file.seek(reader.end)
+        stored=exact_read(reader.file,length+FOOTER.size)
         payload,footer=stored[:-FOOTER.size],stored[-FOOTER.size:]
         tag,offset,length,checksum=FOOTER.unpack(footer)
         if offset!=reader.end or length!=len(payload) or digest(payload)!=checksum or tag not in (b"GHXE",b"GHXZ"):
@@ -808,7 +812,8 @@ def repack_manifest(source,destination,plain=False,max_notes=DEFAULT_LIMIT):
         raw=expand_manifest(payload) if tag==b"GHXZ" else payload
         if decode_json(raw)!=reader.manifest:
             fail("source manifest changed")
-        compressed=struct.pack("<I",len(raw))+zlib.compress(raw,9)
+        compressed=(struct.pack("<I",len(raw))+zlib.compress(raw,9)
+                    if not plain and len(raw)<=COMPRESSED_MANIFEST_MAX else raw)
         use=not plain and len(compressed)<len(raw)
         result=compressed if use else raw
         with tempfile.TemporaryDirectory(prefix=".ghx-meta-",dir=dest.parent) as tmp:

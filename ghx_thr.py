@@ -180,7 +180,7 @@ class ThrReader:
         require(len(self.entries)==len(infos),"duplicate THR ZIP names")
         metas=[n for n in self.entries if "/" not in n and n.lower().endswith("-metadata.json")]
         require(len(metas)==1,"expected exactly one THR metadata entry")
-        meta=ghx.decode_json(self.read(metas[0],ghx.MAX_META))
+        meta=ghx.decode_json(self.read(metas[0],ghx.manifest_budget()))
         tbl=meta["tbl"]
         require(type(tbl) is dict and tbl.get("format")==1 and tbl.get("minReader",1)==1,
                 "unsupported TBL revision")
@@ -219,7 +219,7 @@ class ThrReader:
             events=[n for n in self.entries if "/" not in n and n.lower().endswith("-events.json")]
             require(len(events)<=1,"ambiguous THR events")
             if events:
-                ev=ghx.decode_json(self.read(events[0],ghx.MAX_META))["song"]["events"]
+                ev=ghx.decode_json(self.read(events[0],ghx.manifest_budget()))["song"]["events"]
                 require("events" not in self.song or self.song["events"]==ev,"conflicting event lists")
                 self.song["events"]=ev
         raw,count,first,_=parse_table(self.read(self.prefix+"sections.bin",32+MAX_SECTIONS*40),
@@ -323,7 +323,7 @@ def import_thr(source,destination,part=0,profile="absolute",block_size=1<<20,ind
                 meta={"chart":reader.chart,"blocks":offsets,"notes":total}
                 if indexed:meta["temporal"]=temporal
                 manifest=ghx.encode_json(meta).encode()
-                require(len(manifest)<=ghx.MAX_META,"GHX manifest exceeds limit")
+                require(len(manifest)<=ghx.manifest_budget(),"GHX manifest exceeds limit")
                 ghx.write_manifest(out,manifest,compressed_manifest)
             require(validate_ghx.validate(path,max_notes)["actual_notes"]==total,"GHX validation failed")
             from ghx_edit import raw_block

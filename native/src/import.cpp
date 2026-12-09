@@ -1,5 +1,6 @@
 #include "ghx/writer.hpp"
 #include "ghx/temporal.hpp"
+#include "limits.hpp"
 #include <rapidjson/document.h>
 #include <algorithm>
 #include <chrono>
@@ -17,7 +18,6 @@ namespace {
 using S=std::string;
 using V=std::string_view;
 using U=std::uint64_t;
-constexpr std::size_t meta_limit=64u<<20;
 void check(bool b,const char* msg) {if(!b) throw std::runtime_error(msg);}
 void append(S& out,V value,std::size_t limit) {
     check(out.size()<=limit && value.size()<=limit-out.size(),"JSON value exceeds limit");out.append(value);
@@ -26,6 +26,7 @@ bool ws(int c) {return c==' ' || c=='\n' || c=='\r' || c=='\t';}
 class Parser {
     std::istream& in;
     Writer& writer;
+    const std::size_t meta_limit=limits::manifest_bytes();
     int peek() {while(ws(in.peek())) in.get();return in.peek();}
     void expect(char c) {check(peek()==c,"unexpected JSON token");in.get();}
     void ch(S& out,char c,std::size_t limit) {check(out.size()<limit,"JSON value exceeds limit");out.push_back(c);}

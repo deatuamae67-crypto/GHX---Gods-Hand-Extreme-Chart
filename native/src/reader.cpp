@@ -1,5 +1,6 @@
 #include "ghx/reader.hpp"
 #include "ghx/codec.hpp"
+#include "limits.hpp"
 #include <rapidjson/reader.h>
 #include <rapidjson/memorystream.h>
 #include <openssl/sha.h>
@@ -53,9 +54,9 @@ struct Handler : rapidjson::BaseReaderHandler<rapidjson::UTF8<>,Handler> {
     std::vector<Frame> stack;
     Node root;
     bool got_root=false;
-    std::size_t nodes=0;
+    std::size_t nodes=0,max_nodes=4000000;
     bool put(Node node) {
-        if(++nodes>4000000) return false;
+        if(nodes>=max_nodes || ++nodes>max_nodes) return false;
         if(stack.empty()) {
             if(got_root) return false;
             root=std::move(node); got_root=true; return true;
@@ -97,10 +98,10 @@ struct Handler : rapidjson::BaseReaderHandler<rapidjson::UTF8<>,Handler> {
     bool EndObject(rapidjson::SizeType) { return end(Node::Object); }
     bool EndArray(rapidjson::SizeType) { return end(Node::Array); }
 };
-Node parse(V data) {
+Node parse(V data,std::size_t node_budget=4000000) {
     check(data.find('\0')==V::npos,"embedded NUL in JSON");
     rapidjson::MemoryStream stream(data.data(),data.size());
-    rapidjson::Reader reader; Handler h;
+    rapidjson::Reader reader; Handler h;h.max_nodes=node_budget;
     constexpr unsigned flags=rapidjson::kParseNumbersAsStringsFlag |
         rapidjson::kParseValidateEncodingFlag | rapidjson::kParseIterativeFlag;
     check(bool(reader.Parse<flags>(stream,h)) && stream.Tell()==data.size() &&
@@ -136,27 +137,40 @@ Reader::Reader(const std::filesystem::path& path):file_(path,std::ios::binary) {
     check(tag=="GHXE" || tag=="GHXZ","invalid GHX footer");
     manifest_offset_=le(footer,4,8); U length=le(footer,12,8);
     check(manifest_offset_>=8 && manifest_offset_<=size-52 && length>0 &&
-          length<=(64u<<20) && length==size-52-manifest_offset_,"invalid manifest bounds");
+          length<=limits::manifest_bytes() && length==size-52-manifest_offset_,"invalid manifest bounds");
     seek(file_,manifest_offset_); manifest_=read(file_,static_cast<std::size_t>(length));
     hash(manifest_,V(footer).substr(20,32));
     if(tag=="GHXZ") {
         check(manifest_.size()>4,"truncated compressed manifest");
         auto n=le(manifest_,0,4);
-        check(n>0 && n<=(64u<<20),"invalid expanded manifest size");
+        check(n>0 && n<=limits::manifest_bytes(),"invalid expanded manifest size");
         std::string raw(std::size_t(n)+1,'\0');
         z_stream z{};
         check(inflateInit(&z)==Z_OK,"manifest zlib init failed");
-        z.next_in=reinterpret_cast<Bytef*>(manifest_.data()+4);
-        z.avail_in=static_cast<uInt>(manifest_.size()-4);
-        z.next_out=reinterpret_cast<Bytef*>(raw.data());
-        z.avail_out=static_cast<uInt>(raw.size());
-        auto r=inflate(&z,Z_FINISH);
-        bool ok=r==Z_STREAM_END && z.avail_in==0 && z.total_out==n;
+        // zlib's uInt and total_out may be 32-bit; use chunked accounting.
+        std::size_t input=4,output=0;
+        int r=Z_OK;
+        while(r==Z_OK) {
+            if(!z.avail_in && input<manifest_.size()) {
+                auto k=std::min<std::size_t>(1u<<20,manifest_.size()-input);
+                z.next_in=reinterpret_cast<Bytef*>(manifest_.data()+input);
+                z.avail_in=static_cast<uInt>(k);input+=k;
+            }
+            if(output>=raw.size())break;
+            auto k=std::min<std::size_t>(1u<<20,raw.size()-output);
+            z.next_out=reinterpret_cast<Bytef*>(raw.data()+output);
+            z.avail_out=static_cast<uInt>(k);
+            auto before=z.avail_in;
+            r=inflate(&z,Z_NO_FLUSH);
+            auto made=k-z.avail_out;output+=made;
+            if(r==Z_OK && !made && before==z.avail_in)break;
+        }
+        bool ok=r==Z_STREAM_END && z.avail_in==0 && input==manifest_.size() && output==n;
         inflateEnd(&z);
         check(ok,"invalid compressed manifest");
         raw.resize(std::size_t(n));manifest_=std::move(raw);
     }
-    auto root=parse(manifest_);
+    auto root=parse(manifest_,limits::manifest_nodes());
     check(root.type==Node::Object && root.object.size()==(revision_==2?4u:3u),"invalid manifest schema");
     total_=unsigned_number(root.at("notes"));
     const auto& blocks=root.at("blocks");
