@@ -4,7 +4,7 @@ Experimental standalone lossless FNF chart container for [God's Hand of Principa
 
 **Every note exists. Every note counts once. Every note is preserved.**
 
-GHX1 v0.11 preserves one explicit serialized note record per original note, including identical duplicates and ordering. Generic compression exploits byte redundancy. The chart schema contains no note multipliers, count-as-N notes, or procedural generators. GHX is not yet a format approved by any record list.
+GHX1 v0.12 preserves one explicit serialized note record per original note, including identical duplicates and ordering. Generic compression exploits byte redundancy. The chart schema contains no note multipliers, count-as-N notes, or procedural generators. GHX is not yet a format approved by any record list.
 
 ## Quick start (Python 3.10+; optional Zstandard dependency)
 
@@ -34,7 +34,7 @@ Profiles:
 | `v04-absolute` | v0.3 Absolute plus independent column codecs, suffix dictionaries and contextual byte coding |
 | `absolute` | v0.4 Absolute plus adaptive range coding and compact mixed-column directories |
 
-Per block the encoder retains the smallest complete payload, including filter framing. At identical block boundaries max cannot exceed legacy-max in payload size and absolute cannot exceed max. Use `--block-size` to choose a raw target up to 8388608 bytes. v0.11 Python readers open v0.1–v0.5 files; old readers cannot open new codec IDs. Use legacy-max for v0.1, v02-absolute for v0.2 v03-absolute for v0.3, or v04-absolute for v0.4 compatibility. Zstandard is optional for encoding; decoding IDs 7–8 or a mixed column selecting ID 7 requires it. No claim is made that GHX always beats THR or achieves a mathematical compression optimum.
+Per block the encoder retains the smallest complete payload, including filter framing. At identical block boundaries max cannot exceed legacy-max in payload size and absolute cannot exceed max. Use `--block-size` to choose a raw target up to 8388608 bytes. v0.12 Python readers open v0.1–v0.5 files; old readers cannot open new codec IDs. Use legacy-max for v0.1, v02-absolute for v0.2 v03-absolute for v0.3, or v04-absolute for v0.4 compatibility. Zstandard is optional for encoding; decoding IDs 7–8 or a mixed column selecting ID 7 requires it. No claim is made that GHX always beats THR or achieves a mathematical compression optimum.
 
 ## Implemented
 
@@ -59,7 +59,7 @@ Per block the encoder retains the smallest complete payload, including filter fr
 - Benchmark CLI with measured byte counts, bits per note and timings.
 - C++17 native reader and decoder for codec IDs 0–15; see [native runtime](native/README.md).
 - Native cross-language conformance workflow.
-- Native incremental writer, all 16 encoder IDs, four adaptive profiles, bounded parallel compression and optional embedded index.
+- Native incremental writer, all 17 encoder IDs, four adaptive profiles, bounded parallel compression and optional embedded index.
 - Exact-decimal temporal index, LRU decoded-block cache and bounded parallel look-ahead.
 
 See [GHX1 format specification](docs/GHX1.md). JSON whitespace and number spellings may change; the chart's values and ordered note records are preserved.
@@ -86,9 +86,9 @@ python ghx.py pack song.json song.ghx --profile absolute --optimize-blocks 26214
 
 This performs multiple full source scans and keeps the smallest complete validated file. Keep the source unchanged. The search is finite and can be slow. The pure-Python arithmetic search currently tests streams up to 65536 bytes, to bound search cost. Brotli, PAQ/CMIX, more sophisticated adaptive models and native optimization remain future experiments; no claim of beating THR is made.
 
-## Native runtime v0.11
+## Native runtime v0.12
 
-Revision 1 is unchanged from v0.5. Optional container revision 2 adds persistent temporal bounds; the block codecs are unchanged. The native runtime reads GHX files block-by-block and exposes exact JSON note records without converting timestamp values to floating point. A separate native C++17 compressor supports all sixteen codec IDs, bounded parallel block compression and incremental Psych JSON import. Exact start-time seeking, a bounded LRU cache and explicit parallel prefetch are implemented in the native API. Persistent indexing and sustain-overlap queries are implemented. A transactional Python block editor and native block-target optimizer are now available. Engine integration remains outstanding. Native counts use uint64 and the parser has explicit depth/node bounds; the Python reference is the authority for exceptional JSON inputs.
+Revision 1 is unchanged from v0.5. Optional container revision 2 adds persistent temporal bounds; the block codecs are unchanged. The native runtime reads GHX files block-by-block and exposes exact JSON note records without converting timestamp values to floating point. A separate native C++17 compressor supports all seventeen codec IDs, bounded parallel block compression and incremental Psych JSON import. Exact start-time seeking, a bounded LRU cache and explicit parallel prefetch are implemented in the native API. Persistent indexing and sustain-overlap queries are implemented. A transactional Python block editor and native block-target optimizer are now available. Engine integration remains outstanding. Native counts use uint64 and the parser has explicit depth/node bounds; the Python reference is the authority for exceptional JSON inputs.
 
 
 ## Persistent temporal index (v0.8)
@@ -181,3 +181,34 @@ fields, and unsupported section/root metadata. The converter does not support
 THR Haxe extras.bin, legacy timed sections or arbitrary THR extensions. It
 does not reconstruct an identical original ZIP archive, nor imply external
 record-list acceptance. The native C++ engine integration is still pending.
+
+
+## Binary predictive columns (v0.12)
+
+Codec 16 adds an exact integer-grid representation for suitable numeric
+columns, independently selected against the previous decimal predictor.
+The common decimal scale and greatest common divisor are factored out;
+zero-, first-, second-order and XOR predictions produce unsigned residuals.
+Chunks of up to 128 residuals use adaptive bit packing, Golomb–Rice or
+byte planes. Original decimal spelling is restored, including trailing zeros.
+Arbitrary precision, scientific-notation and negative-zero tokens retain the
+existing lossless column fallback. No float conversion or quantization occurs.
+
+```sh
+python ghx.py pack chart.json chart.ghx --profile absolute
+python ghx.py pack chart.json legacy.ghx --profile v11-absolute
+ghx-native pack chart.json chart.ghx --profile absolute --workers 4
+python thr_benchmark.py --notes 20000
+```
+
+The Python and C++ Absolute profiles retain their previous candidates;
+v11-absolute freezes the previous search in each implementation. Codec 16
+is optional and selected only when its complete payload is smaller and
+roundtrips exactly. Old readers do not support codec 16; use v11-absolute
+for compatibility. Candidate selection is heuristic, not globally optimal.
+See [codec 16 specification](docs/BINARY.md).
+
+A 20,000-note synthetic irregular fixture fell from 60,553 bytes (v0.11)
+to 42,251 bytes (v0.12), compared with THR LZMA 48,831 bytes. The GHX
+v0.12 also remained smaller on the regular, dense and typed fixtures.
+These measured results are not a universal compression guarantee.
