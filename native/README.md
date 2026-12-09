@@ -198,7 +198,7 @@ atomic no-overwrite hard link to a new path. Hard-link support is required.
 No expanded JSON is written to disk. At most four block jobs run concurrently;
 results are emitted in original block order. Each codec can allocate additional
 scratch space (notably XZ); total memory is not bounded by the block size alone.
-There is no native full-file block-size search yet. The default 10 million note
+Native full-file block-size search is available in v0.10 (see below). The default 10 million note
 budget may be increased explicitly. The native runtime is not yet a Gods Hand
 plugin.
 
@@ -206,3 +206,24 @@ plugin.
 PYTHONPATH=. python tests/native_writer_conformance.py build/native/ghx-native build/native/ghx-encoder-test
 python native_pack_benchmark.py build/native/ghx-native --notes 20000
 ~~~
+
+
+## v0.10 full-container search and editor interoperability
+
+```sh
+ghx-native pack chart.json best.ghx --profile absolute --workers 4 --indexed --optimize-blocks 262144 1048576 4194304 8388608
+```
+
+The optimizer accepts at most 16 targets (1 byte through 8 MiB); actual records
+may exceed a tiny target, within the wire-format block bound. It validates each
+candidate through the existing native pack path, fingerprints the source before
+search and after each candidate, then publishes only the smallest complete
+archive. The JSON result includes block_size, bytes and actual_notes. It uses
+the same no-overwrite hard-link publication as the writer. Input must remain
+immutable; SHA-256 checks are not a filesystem lock. Candidate compression is
+sequential across targets, parallel within each candidate.
+
+The Python ghx_edit.py editor can read and modify archives created by the native
+writer. The C++ reader reads its output without format changes. Native editing
+API, direct THR conversion, crash-resumable transactions and engine integration
+are future work.
