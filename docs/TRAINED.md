@@ -86,3 +86,9 @@ a conformance fixture, not evidence of improvement over Absolute.
 The native conformance suite exercises revision 5 Python-generated
 archives. A real-chart corpus, larger-scale experiments, native
 training, metadata scalability and release audit remain outstanding.
+
+## v0.28.1 corrections and research
+
+See [REGIONAL_RESEARCH.md](REGIONAL_RESEARCH.md) for the validator correction,
+exact restoration verification, and the bounded multi-bank cost study.
+No new wire revision is introduced by this experiment.
