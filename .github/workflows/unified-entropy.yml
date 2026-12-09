@@ -1,0 +1,26 @@
+name: GHX unified entropy promotion gate
+on:
+  push:
+    paths:
+      - 'unified_entropy_*.py'
+      - 'tests/test_unified_entropy.py'
+      - '.github/workflows/unified-entropy.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  research:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zlib1g-dev libbz2-dev liblzma-dev libzstd-dev libssl-dev rapidjson-dev
+      - run: python -m pip install -r requirements-codecs.txt
+      - run: cmake -S native -B build/native -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build/native
+      - run: python -m unittest discover -s tests -p test_unified_entropy.py -v
+      - run: python unified_entropy_benchmark.py --native build/native/ghx-native --notes 20000 --block-targets 8388608
+      - run: python unified_entropy_benchmark.py --native build/native/ghx-native --notes 100000 --block-targets 8388608 --no-context --cases identical stacks periodic correlated

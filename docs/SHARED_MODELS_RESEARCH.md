@@ -43,3 +43,7 @@ baseline; 20,000 notes with high precision order-zero group search.
 Six synthetic distributions; no claim of real corpus or trillion-note
 performance. No engine integration. Native codec integration requires
 demonstrated gains, security and interoperability validation.
+
+## Measured v0.50 results
+
+CI 48401437274 passed. At 20,000 notes, focused / separate / shared / joint hypothetical bytes: identical 467/467/467/467; stacks 574/573/516/516; periodic 574/564/513/513; irregular 45795/45795/45795/45795; skewed 573/573/573/573; correlated 2973/2837/2784/2732. No gain against the 1,500-note grouped Absolute baselines. A unified promotion gate now compares all families against native Absolute at larger sizes; see [UNIFIED_ENTROPY_RESEARCH.md](UNIFIED_ENTROPY_RESEARCH.md).

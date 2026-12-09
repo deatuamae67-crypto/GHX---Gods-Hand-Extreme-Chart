@@ -325,3 +325,7 @@ v0.48 high precision research passed; hypothetical gains on 100k focused fixture
 ## v0.50 — shared models and cross-column prediction
 
 v0.49 context research and reference tests passed. Context added a 962-byte hypothetical gain in the 20k irregular case; other reductions came from order-zero. New research tag 33 tests all 52 partitions of five columns and existing fixed/lane-conditioned predictor streams, with independent group inverse and complete cost accounting. See [SHARED_MODELS_RESEARCH.md](SHARED_MODELS_RESEARCH.md). CI pending; no official format change.
+
+## v0.51 — unified entropy promotion gate
+
+v0.50 shared-model research passed, with hypothetical focused-baseline improvements on stacks, periodic and correlated inputs; no gain on 1,500-note Absolute. Unified research tag 34 charges dispatch overhead and compares all three research families and existing production against larger native Absolute files. No official codec promoted yet. See [UNIFIED_ENTROPY_RESEARCH.md](UNIFIED_ENTROPY_RESEARCH.md). CI pending.
