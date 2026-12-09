@@ -229,10 +229,10 @@ S dictionary(V data,U count) {
     }
     return out;
 }
-EncodedBlock choose(V data,CompressionProfile profile,bool advanced) {
+EncodedBlock choose(V data,CompressionProfile profile,bool advanced,bool allow_stored=true,bool allow_arithmetic=true) {
     EncodedBlock best{0,S(data)};
     auto offer=[&](unsigned id,S payload) {
-        if(!payload.empty() && (payload.size()<best.payload.size() ||
+        if(!payload.empty() && ((!allow_stored && best.codec==0) || payload.size()<best.payload.size() ||
            (payload.size()==best.payload.size() && id<best.codec))) best={id,std::move(payload)};
     };
     bool fast=profile==CompressionProfile::fast, absolute=profile==CompressionProfile::absolute;
@@ -244,7 +244,7 @@ EncodedBlock choose(V data,CompressionProfile profile,bool advanced) {
         for(int level:{1,5}) offer(2,bzip(data,level));
         offer(3,xz(data,3));offer(3,xz(data,6|LZMA_PRESET_EXTREME));offer(7,zstd(data,3));
         if(advanced) offer(12,context(data));
-        if(data.size()<=65536) offer(13,arithmetic(data));
+        if(allow_arithmetic && data.size()<=65536) offer(13,arithmetic(data));
     }
     return best;
 }
@@ -256,11 +256,11 @@ S mixed(V filtered,CompressionProfile profile,bool compact=true) {
         auto n=read32(filtered,4+4*i);
         check(n>0 && n<=filtered.size()-p,"invalid column length");
         auto raw=filtered.substr(p,static_cast<std::size_t>(n));p+=static_cast<std::size_t>(n);
-        auto best=choose(raw,profile,true);U intermediate=n;bool dict=false;
+        auto best=choose(raw,profile,true,true,compact);U intermediate=n;bool dict=false;
         if(i==4) {
             auto transformed=dictionary(raw,count);
             if(!transformed.empty() && transformed.size()<=max_block) {
-                auto candidate=choose(transformed,profile,true);
+                auto candidate=choose(transformed,profile,true,true,compact);
                 S extra;var(extra,transformed.size());
                 if(candidate.payload.size()+extra.size()<best.payload.size()) {
                     best=std::move(candidate);intermediate=transformed.size();dict=true;
@@ -288,7 +288,7 @@ EncodedBlock encode_block(V raw,CompressionProfile profile) {
     if(profile!=CompressionProfile::fast) {
         auto filtered=filter(raw);
         if(!filtered.empty() && filtered.size()<=max_block) {
-            auto f=choose(filtered,profile,false);
+            auto f=choose(filtered,profile,false,false);
             if(f.codec==1 || f.codec==2 || f.codec==3 || f.codec==7 || f.codec==9 || f.codec==13) {
                 S prefix;le(prefix,filtered.size());prefix+=f.payload;
                 offer(f.codec<=3?f.codec+3:f.codec+1,std::move(prefix));
