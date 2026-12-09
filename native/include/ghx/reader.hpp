@@ -15,6 +15,8 @@ struct NoteRecord {
     // Exact decoded JSON array, valid only during the callback.
     std::string_view json;
 };
+// Validate a single JSON note array without numeric rounding.
+void validate_note_json(std::string_view);
 using NoteVisitor = std::function<void(const NoteRecord&)>;
 inline constexpr std::uint64_t default_note_budget = 10000000;
 class Reader {
