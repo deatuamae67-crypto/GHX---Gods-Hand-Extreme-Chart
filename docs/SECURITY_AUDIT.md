@@ -39,3 +39,22 @@ outside the small fuzz envelope, third-party library internals, Windows
 sanitizer coverage, long-running resource exhaustion, archive parser
 coverage-guided fuzzing and arbitrary model banks remain further work.
 External record acceptance and engine integration remain out of scope.
+
+## v0.44 — model banks and containers
+
+The native codec 27 entry point now validates every frequency of all five
+rows even if the payload selects no rANS columns. This aligns the public
+API with Python and the independent decoder. Two additional libFuzzer
+targets consume explicit banks or whole containers. The bank format is
+u32 expanded length, five 256-entry u16 rows, then codec 27 payload;
+the harness rejects successful decoding with any invalid bank. The
+container selector covers GHX, GHXH, GHX/GHXI pairs and GHX with recomputed
+root SHA-256 (when the footer extent is valid). The latter permits deeper
+parser coverage without bypassing production integrity checks. Only the
+full validation paths are exercised, never trust an unverified index.
+Both campaigns request 25,000 executions with bounded input and RSS.
+Synthetic seeds cover all eight revisions, valid and malformed model
+banks, and indexed hierarchy envelopes. Deterministic resource tests
+cover excessive expansion, root budget, malformed JSON and recursion.
+These are bounded tests, not proof of safe behavior for arbitrarily large
+adversarial inputs. The previous fuzz campaign is still pending.

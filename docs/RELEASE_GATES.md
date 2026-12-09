@@ -279,3 +279,11 @@ The v0.41 million-note grouped scale job passed: source 15,450,434 bytes,
 trained GHX 2,805,746 bytes, matching ordered record digests in Python/C++.
 Peak Python harness RSS 30,048,256 bytes excludes child processes.
 Security campaign results pending; no blanket certification.
+
+## v0.44 — deeper fuzzing
+
+Native model-bank validation applies to all five rows, regardless of
+selected subcodec. Added model-bank and full-container ASan/UBSan
+libFuzzer targets with deterministic resource rejection tests. The
+v0.42 15 sparse positioning cases and 16 MiB dense test passed; physical
+4/64 GiB scale remains untested. New campaigns require completed CI.
