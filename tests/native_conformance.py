@@ -98,6 +98,11 @@ def main():
             broken[8+20]^=1
             path.write_bytes(broken)
             run("validate",path,ok=False)
+            # Keep raw checksum valid while corrupting the compressed framing.
+            for bad in (packed[:-1], packed+b"\0"):
+                if bad:
+                    path.write_bytes(archive([(codec,raw,bad,500)]))
+                    run("validate",path,ok=False)
             print("native codec",codec,"OK",flush=True)
         # Multiple blocks, global ordering, empty chart and truncation.
         first=b"".join(struct.pack("<II",0,len(n))+n for n in (b"[0,0,0]",b"[1,0,0]"))
@@ -108,6 +113,11 @@ def main():
         run("block",path,2,ok=False)
         path.write_bytes(archive([(0,second,second,1),(0,first,first,2)]))
         run("validate",path,ok=False)
+        # Correct hashes must not make malformed JSON or fabricated records valid.
+        for note in (b"[1,0]", b"[1,1.5,0]", b"[1,0,0,{\"x\":1,\"x\":2}]", b"[NaN,0,0]"):
+            record=struct.pack("<II",0,len(note))+note
+            path.write_bytes(archive([(0,record,record,1)]))
+            run("validate",path,ok=False)
         path.write_bytes(archive([]))
         assert json.loads(run("validate",path))["actual_notes"]==0
         path.write_bytes(path.read_bytes()[:-1])
