@@ -146,3 +146,11 @@ See [cross-field prediction and manifest envelope](CROSS.md). The optional GHXZ 
 ## v0.17 manifest resource policy
 
 See [MANIFEST_BUDGET.md](MANIFEST_BUDGET.md). No wire format changes: GHXE length is u64; GHXZ expanded length is u32. Resource budgets are not intrinsic wire-format maxima.
+
+
+## Codec 20 (v0.21)
+
+See [CONTEXT.md](CONTEXT.md). The binary column directory extends codec
+18 with local higher-order context subcodec 20. Prior directories do
+not accept that subcodec. Existing container revisions and note semantics
+are unchanged; v20-absolute selects previous block codecs.

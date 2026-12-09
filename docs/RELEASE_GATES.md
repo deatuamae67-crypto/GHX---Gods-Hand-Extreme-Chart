@@ -66,3 +66,9 @@ minimum, is selected. External evaluation and engine integration remain deferred
 v0.20 adds adaptive block segmentation and finite fixed/adaptive full-file
 comparison. This is an encoder improvement only, not a new codec or a
 closure of the real-chart, security, native editor or scale release gates.
+
+
+v0.21 introduces codec 20 and keeps v20-absolute as the preceding codec
+search. All 21 codec IDs require cross-language conformance before the
+standalone release. A compression improvement on targeted synthetic
+fixtures is not a substitute for real-chart comparisons or audit.

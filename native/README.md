@@ -302,3 +302,11 @@ WriterOptions::adaptive_blocks enables bounded record-aligned subdivision.
 The optimize_json API accepts compare_segments to compare fixed/adaptive
 whole files. CLI flags are --adaptive-blocks and --optimize-segments.
 See [SEGMENTATION.md](../docs/SEGMENTATION.md). No wire changes.
+
+
+## v0.21 higher-order context model
+
+Native codec 20 supports local range-coded context substreams in binary
+columns and IEEE residual planes. v20-absolute preserves the preceding
+codec search. See [CONTEXT.md](../docs/CONTEXT.md) for exact integer
+probabilities, state limits and compatibility. No new dependencies.

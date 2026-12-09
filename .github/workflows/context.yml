@@ -3,6 +3,7 @@ on:
   push:
     paths:
       - 'ghx_context.py'
+      - 'ghx_entropy.py'
       - 'ghx_binary.py'
       - 'ghx.py'
       - 'validate_ghx.py'
