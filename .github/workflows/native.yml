@@ -52,10 +52,9 @@ jobs:
       - run: python -m pip install -r requirements-codecs.txt
       - shell: pwsh
         run: |
-          $compiler = (Select-String -Path build/native/CMakeCache.txt -Pattern '^CMAKE_CXX_COMPILER:FILEPATH=(.+)
-          $env:PYTHONPATH = "."
-          python tests/native_conformance.py build/native/ghx-native.exe
-).Matches[0].Groups[1].Value
+          $line = Get-Content build/native/CMakeCache.txt | Where-Object { $_ -match '^CMAKE_CXX_COMPILER:[^=]+=' } | Select-Object -First 1
+          if (-not $line) { throw "Compiler path unavailable" }
+          $compiler = ($line -split '=', 2)[1]
           if (-not (Test-Path $compiler)) { throw "Compiler path unavailable: $compiler" }
           $env:PATH = (Split-Path $compiler -Parent) + ";" + $env:PATH
           $env:PYTHONPATH = "."
