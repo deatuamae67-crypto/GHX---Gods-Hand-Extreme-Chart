@@ -1,6 +1,7 @@
 #include "ghx/reader.hpp"
 #include "ghx/temporal.hpp"
 #include "ghx/writer.hpp"
+#include "ghx/checkpoint.hpp"
 #include <charconv>
 #include <iostream>
 #include <limits>
@@ -81,6 +82,7 @@ void record(const ghx::NoteRecord& note) {
 }
 void usage() {
     std::cerr << "Usage: ghx-native pack chart.json chart.ghx [--profile fast|balanced|max|v11-absolute|v12-absolute|v13-absolute|v14-absolute|v20-absolute|v21-absolute|v22-absolute|v23-absolute|v25-absolute|v26-absolute|v38-absolute|absolute] [--indexed] [--compressed-manifest] [--page-rows N | --optimize-layouts] [--compact-blocks | --optimize-headers] [--section-rows N | --section-targets N N ...] [--group-targets 16 64 256] [--train-models | --force-trained] [--adaptive-blocks | --optimize-segments] [--workers N] [--no-block-cache] [--checkpoint PATH] [--stage PATH] [--stop-after-blocks N] [--block-size N | --optimize-blocks N N ...] [--max-notes N]\n"
+              << "       ghx-native checkpoint-verify|checkpoint-recover|checkpoint-commit WORKSPACE\n"
               << "       ghx-native serve-prefix-chunks [same encoding options as encode-prefix-chunk]\n"
               << "       ghx-native encode-prefix-chunk records.bin frames.bin rows.bin [--profile PROFILE] [--indexed] [--compact-blocks] [--adaptive-blocks] [--workers N] [--block-size N] [--max-notes N]\n"
               << "       ghx-native reframe-groups source.ghx target.ghx [--widths N N ...] [--force] [--max-notes N]\n"
@@ -105,6 +107,16 @@ int main(int argc,char** argv) {
         if(argc==2 && std::string_view(argv[1])=="--help"){usage();return 0;}
         if(argc<3) { usage(); return 2; }
         std::string_view command=argv[1];
+        if(command=="checkpoint-verify" || command=="checkpoint-recover" || command=="checkpoint-commit"){
+            if(argc!=3)throw std::runtime_error("expected checkpoint workspace");
+            auto result=command=="checkpoint-commit"?ghx::commit_prefix_workspace(argv[2]):
+                ghx::recover_prefix_workspace(argv[2],command=="checkpoint-recover");
+            std::cout << "{\"chunks\":" << result.chunks << ",\"notes\":" << result.notes
+                      << ",\"blocks\":" << result.blocks << ",\"files\":" << result.files
+                      << ",\"verified_bytes\":" << result.verified_bytes << ",\"tail_bytes\":" << result.discarded_bytes
+                      << ",\"repaired\":" << (command=="checkpoint-recover"?"true":"false")
+                      << ",\"valid\":true}\n";return 0;
+        }
         if(command=="encode-prefix-chunk" || command=="serve-prefix-chunks"){
             const bool serve=command=="serve-prefix-chunks";
             bool persistent_workers=true;

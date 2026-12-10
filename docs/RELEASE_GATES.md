@@ -393,3 +393,7 @@ v0.65 five workflows passed, benchmark archives identical on Windows/Linux. Pipe
 ## v0.67 — eliminate redundant stage scans
 
 v0.66 native/reference passed; separate section scale CI failed before compilation because apt could not locate dependencies on the runner. Pinned that workflow to Ubuntu 24.04; rerun pending. Pool benchmark 24 requests/17406 notes gave 14.3% Windows and 14.1% Linux reduction vs async at four workers, exact response identity. Added authenticated bounded chunk snapshots, eliminated redundant Stage pre-scan in full index verification, fused final stage/record hashing with transactional replay. Final independent GHX and source fingerprint checks preserved. CI pending; fully native checkpoint manager remains open. See [PREFIX_RESUME.md](PREFIX_RESUME.md).
+
+## v0.68 — native workspace transaction primitives
+
+v0.67 resume, adaptive and native section scale workflows passed (Ubuntu 24.04 correction confirmed); native/reference still running at inspection. Added native checkpoint verify/recover/commit with schema-1/2 state parsing, all-stream validation before rollback, monotone prepared-state transaction and platform sync/replace. Tests cover real Python workspaces and independent archive completion. See [NATIVE_CHECKPOINT.md](NATIVE_CHECKPOINT.md). CI pending; full native indexed compression orchestration and larger performance benchmarks remain open. No GHX wire change.
