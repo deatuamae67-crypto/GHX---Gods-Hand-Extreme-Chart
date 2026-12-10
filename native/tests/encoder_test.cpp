@@ -74,6 +74,20 @@ int main(int argc,char** argv) {
             out.close();if(!out)throw std::runtime_error("training fixture write failed");
             return 0;
         }
+        if(argc==5 && std::string(argv[1])=="--absolute-compare"){
+            std::ifstream in(argv[2],std::ios::binary);
+            if(!in)throw std::runtime_error("cannot open absolute fixture");
+            std::string raw((std::istreambuf_iterator<char>(in)),{});
+            auto write=[](const char* path,const ghx::EncodedBlock& block){
+                std::ofstream out(path,std::ios::binary);out.put(static_cast<char>(block.codec));
+                out.write(block.payload.data(),static_cast<std::streamsize>(block.payload.size()));
+                out.close();if(!out)throw std::runtime_error("absolute output write failed");
+            };
+            auto previous=ghx::encode_block_baseline(raw,ghx::CompressionProfile::absolute);
+            auto tuned=ghx::encode_block(raw,ghx::CompressionProfile::absolute);
+            if(tuned.payload.size()>previous.payload.size())throw std::runtime_error("absolute regression");
+            write(argv[3],previous);write(argv[4],tuned);return 0;
+        }
         if(argc==5 && std::string(argv[1])=="--encode"){
             std::ifstream in(argv[3],std::ios::binary);
             if(!in)throw std::runtime_error("cannot open raw fixture");

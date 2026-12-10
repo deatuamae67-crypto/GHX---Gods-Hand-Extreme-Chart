@@ -26,3 +26,7 @@ files and Python memory excluded. Free space precheck is an estimate.
 No timing threshold. Complete report only after both outputs verify.
 Process termination is not a storage power-loss simulation.
 No certification of 10M or 100M before successful runs. CI pending.
+
+## Measured v0.75 automatic 1M result
+
+Run 48661300335 succeeded (Linux, mixed, fast, four workers, 1 MiB targets). Source 16227360 bytes; direct rev6 5719670; resumed rev6 5719061 (5.719061 B/note); GXST 28230686; GXSI 2454. Sampled native peak RSS 30552064 bytes; sampled workspace logical peak 89862225 bytes. Direct pack 1.482179 s; independent Python validation 9.078796 s. Stage killed 0.307778 s, resumed 1.504689 s; checkpoint init 0.496811 s; packing killed 1.309718 s, resumed 2.142848 s; finalize 1.404662 s; final independent validation 8.922258 s. Both kills recovered 340955 notes / 9 chunks. Exact ordered SHA-256 4529e6ae6cf7bce1605937ea71c3b576047eff2afefc8140c5cc936bf38f3770. Single synthetic observation; 10M/100M not run.

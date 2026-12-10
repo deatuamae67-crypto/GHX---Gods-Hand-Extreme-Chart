@@ -425,3 +425,7 @@ v0.73 all three workflows passed. Added opt-in GXSJ v1 private workspace for sta
 ## v0.75 — end-to-end native scale and process termination
 
 v0.74 native section workflow passed; native/reference in progress at inspection. Added native_pipeline_scale.py, direct/staged rev6 comparison, actual child termination and checkpoint recovery during staging and packing, independent ordered digest validation, sampled child RSS and logical disk footprint, phase timings and JSON report. Dedicated Ubuntu CI defaults to 1M; manual 10M/100M options, not certified yet. See [NATIVE_PIPELINE_SCALE.md](NATIVE_PIPELINE_SCALE.md). No wire change. CI pending.
+
+## v0.76 — native Absolute parameter search
+
+v0.75 1M real process kill/recovery benchmark succeeded: resumed 5719061 B, 5.719061 B/note, sampled native RSS 30552064 B, exact ordered digest; see NATIVE_PIPELINE_SCALE.md. v0.74 sections passed, other workflows in progress at inspection. Native Absolute adds bounded existing-wire Zstd and raw LZMA2 parameter candidates; baseline preserved for fixed-block comparisons. Native/Python independent inverse and whole single-block archive parity tests added. CI pending, no measured tuning gain yet. 10M/100M still unexecuted. No GHX wire change.

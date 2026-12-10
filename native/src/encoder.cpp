@@ -121,9 +121,10 @@ S xz(V input,std::uint32_t preset) {
         reinterpret_cast<std::uint8_t*>(out.data()),&n,out.size());
     check(r==LZMA_OK,"XZ compression failed");out.resize(n);return out;
 }
-S raw_lzma(V input,std::uint32_t preset) {
+S raw_lzma(V input,std::uint32_t preset,int lc=-1,unsigned lp=0,unsigned pb=2) {
     lzma_options_lzma opts{};check(!lzma_lzma_preset(&opts,preset),"invalid raw LZMA2 preset");
     opts.dict_size=detail::raw_dictionary(input.size());
+    if(lc>=0){opts.lc=static_cast<unsigned>(lc);opts.lp=lp;opts.pb=pb;}
     lzma_filter filters[]={{LZMA_FILTER_LZMA2,&opts},{LZMA_VLI_UNKNOWN,nullptr}};
     S out(lzma_stream_buffer_bound(input.size()),'\0');std::size_t n=0;
     auto r=lzma_raw_buffer_encode(filters,nullptr,
@@ -898,7 +899,7 @@ std::string encode_trained(V raw,const ModelBank& models){
     catch(const std::runtime_error&){return {};}
     return head;
 }
-EncodedBlock encode_block(V raw,CompressionProfile profile) {
+static EncodedBlock encode_block_impl(V raw,CompressionProfile profile,bool tuned) {
     check(!raw.empty() && raw.size()<=max_block,"invalid raw block size");
     const bool higher=profile==CompressionProfile::absolute;
     if(profile==CompressionProfile::v38_absolute)profile=CompressionProfile::absolute;
@@ -1011,9 +1012,40 @@ EncodedBlock encode_block(V raw,CompressionProfile profile) {
             if(!candidate.empty() && candidate.size()<best.payload.size() && decode_block(30,candidate,raw.size())==raw)offer(30,std::move(candidate));
         }catch(const std::runtime_error&){}
     }
+    // Additional native Absolute candidates, using existing wire codecs.
+    // Keep every previous candidate; restrict costly settings to small
+    // inputs. LZMA2 carries lc/lp/pb in its own stream, not GHX metadata.
+    if(higher && tuned){
+        auto consider=[&](unsigned codec,S payload){
+            if(!payload.empty() && (payload.size()<best.payload.size() ||
+               (payload.size()==best.payload.size() && codec<best.codec))){
+                try{if(decode_block(codec,payload,raw.size())==raw)offer(codec,std::move(payload));}
+                catch(const std::runtime_error&){} // retain prior selection
+            }
+        };
+        auto tune=[&](V input,bool filtered){
+            if(input.empty() || input.size()>max_block)return;
+            for(int level:{12,15}){
+                auto packed=zstd(input,level);if(packed.empty())continue;
+                if(filtered){S data;le(data,input.size());data+=packed;consider(8,std::move(data));}
+                else consider(7,std::move(packed));
+            }
+            if(input.size()>256u*1024)return;
+            for(const auto& prop:std::array<std::array<unsigned,3>,4>{{{{0,0,0}},{{3,0,0}},{{2,2,2}},{{0,2,2}}}}){
+                auto packed=raw_lzma(input,6,static_cast<int>(prop[0]),prop[1],prop[2]);
+                if(packed.empty())continue;
+                S data(1,filtered?'\1':'\0');if(filtered)le(data,input.size());
+                data+=packed;consider(21,std::move(data));
+            }
+        };
+        tune(raw,false);
+        auto filtered=filter(raw);if(!filtered.empty())tune(filtered,true);
+    }
     check(decode_block(best.codec,best.payload,raw.size())==raw,"native encoder roundtrip mismatch");
     return best;
 }
+EncodedBlock encode_block(V raw,CompressionProfile profile){return encode_block_impl(raw,profile,true);}
+EncodedBlock encode_block_baseline(V raw,CompressionProfile profile){return encode_block_impl(raw,profile,false);}
 std::string encode_block_as(unsigned codec,V raw) {
     check(!raw.empty() && raw.size()<=max_block,"invalid raw block size");
     auto standard=[&](unsigned id,V input)->S {
