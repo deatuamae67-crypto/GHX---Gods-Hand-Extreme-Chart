@@ -349,3 +349,7 @@ v0.53 all 20 workflows passed; v0.54 security and native section pages passed, r
 ## v0.56 — native resume
 
 v0.54 all four workflows passed; ordered parallel records and validation confirmed on revisions 1–8 on Windows/Linux. v0.55 Python resume tests failed due to samefile on a nonexistent destination; path check corrected. Native fixed-window checkpoint callback, durable GXNJ journal, exact source replay, pause, tail recovery and no-overwrite publication implemented; dedicated native comparison against uninterrupted output added. See [RESUME.md](RESUME.md). CI pending; no parallel/adaptive/trained resume or faster source replay yet.
+
+## v0.57 — native whole-window recovery
+
+v0.56 all five workflows passed, including Python and native resume. Added GXNJ v2 whole-window checkpoints with adaptive partition recovery and ordered commits for up to four native workers; v1 fixed single-worker remains compatible. Recovery validates every physical frame against source bytes and record boundaries. New tests compare uninterrupted output, worker switches, pause, partial and corrupt tails. See [RESUME.md](RESUME.md). CI pending; faster source replay and Python adaptive resume not yet implemented.

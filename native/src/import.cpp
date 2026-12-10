@@ -326,13 +326,42 @@ public:
         if(stop_after && added>=stop_after)throw PauseResume{};
         return result;
     }
+    std::vector<S> recover_window(V raw,U rows){
+        constexpr std::size_t head_size=48; // u64 rows, u32 raw size, u32 parts, SHA-256
+        auto start=position;
+        if(start>=old_end)return {};
+        if(old_end-start<head_size){repair(start);return {};}
+        auto head=read(head_size);auto count=journal_int(head,0,8),size=journal_int(head,8,4),parts=journal_int(head,12,4);
+        check(count==rows && size==raw.size() && parts>=1 && parts<=4 &&
+              head.substr(16,32)==binary_digest(raw),"journal window/source mismatch");
+        std::vector<S> frames;std::size_t aggregate=0;
+        for(U i=0;i<parts;++i){
+            if(old_end-position<36){repair(start);return {};}
+            auto desc=read(36);auto stored=journal_int(desc,0,4);
+            check(stored>32 && stored<=max_block+52 && stored<=max_block+4*52-aggregate,"invalid journal frame extent");
+            if(stored>old_end-position){repair(start);return {};}
+            auto frame=read(static_cast<std::size_t>(stored));aggregate+=frame.size();
+            check(desc.substr(4,32)==binary_digest(frame),"journal physical frame checksum mismatch");
+            frames.push_back(std::move(frame));
+        }
+        ++reused;return frames;
+    }
+    void commit_window(V raw,U rows,const std::vector<S>& frames,U stop_after){
+        check(position>=old_end && !frames.empty() && frames.size()<=4,"invalid window commit");
+        seek(position);S head;journal_le(head,rows,8);journal_le(head,raw.size(),4);journal_le(head,frames.size(),4);head+=binary_digest(raw);
+        write(head);
+        for(const auto& frame:frames){S desc;journal_le(desc,frame.size(),4);desc+=binary_digest(frame);write(desc);write(frame);}
+        sync();++added;
+        if(stop_after && added>=stop_after)throw PauseResume{};
+    }
     void finish(){check(position>=old_end,"journal contains excess frames");}
 };
 }
 ResumeResult resume_pack_json(const fs::path& source,const fs::path& destination,const fs::path& journal,
                               WriterOptions options,U stop_after){
-    check(options.workers==1 && !options.adaptive_blocks && !options.models && !options.checkpoint_encoder,
-          "native checkpoint requires fixed single-worker encoding without bank");
+    check(options.workers>=1 && options.workers<=4 && !options.models && !options.checkpoint_encoder &&
+          !options.checkpoint_recover && !options.checkpoint_commit,"invalid native checkpoint options");
+    const bool window_mode=options.adaptive_blocks || options.workers>1;
     different(source,destination);different(source,journal);different(destination,journal);
     check(fs::symlink_status(destination).type()==fs::file_type::not_found,"destination already exists");
     auto lock_path=journal;lock_path+=".lock";
@@ -341,15 +370,19 @@ ResumeResult resume_pack_json(const fs::path& source,const fs::path& destination
     auto fingerprint=source_digest(source);
     // Native lexical parser and encoder are deliberately a separate journal
     // namespace from Python. No ABI or platform-dependent struct dump.
-    S header("GXNJ\x01\0\0\0",8);
+    S header("GXNJ\x01\0\0\0",8);if(window_mode)header[4]=2;
     header.append(reinterpret_cast<const char*>(fingerprint.data()),fingerprint.size());
     for(U value:{U(options.profile),U(options.block_size),U(options.page_rows),U(options.indexed),
                  U(options.compact_blocks),U(options.compressed_manifest),U(options.section_rows),
                  U(options.directory_groups),options.max_notes})journal_le(header,value,8);
+    if(window_mode)journal_le(header,U(options.adaptive_blocks),8);
     header+=binary_digest(header);
     NativeJournal saved(journal,header);ResumeResult result;
     options.reuse_identical_blocks=false;
-    options.checkpoint_encoder=[&](V raw,U rows){return saved.encode(raw,rows,options.profile,stop_after);};
+    if(window_mode){
+        options.checkpoint_recover=[&](V raw,U rows){return saved.recover_window(raw,rows);};
+        options.checkpoint_commit=[&](V raw,U rows,const std::vector<S>& frames){saved.commit_window(raw,rows,frames,stop_after);};
+    }else options.checkpoint_encoder=[&](V raw,U rows){return saved.encode(raw,rows,options.profile,stop_after);};
     auto unchanged=[&](){check(source_digest(source)==fingerprint,"source changed during compression");};
     try{
         result.notes=pack_json_impl(source,destination,options,[&](){saved.finish();unchanged();});

@@ -290,7 +290,7 @@ int main(int argc,char** argv) {
             }
             const bool search=!targets.empty() || compare_layouts || compare_segments || compare_headers || !section_targets.empty() || !group_targets.empty();
             if(stop_after && checkpoint.empty())throw std::runtime_error("pause requires checkpoint");
-            if(!checkpoint.empty() && (search || train || options.adaptive_blocks || options.workers!=1))throw std::runtime_error("checkpoint requires fixed single-worker pack without training or search");
+            if(!checkpoint.empty() && (search || train))throw std::runtime_error("checkpoint does not support training or global search");
             if(force_train && search)throw std::runtime_error("forced training requires one explicit layout");
             if(train && !search){
                 options.compact_blocks=true;if(!options.page_rows)options.page_rows=256;

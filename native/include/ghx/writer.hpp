@@ -21,6 +21,9 @@ struct WriterOptions {
     bool reuse_identical_blocks=true; // encoder-only, exact byte comparison
     // Internal checkpoint hook; fixed windows, single worker, no model bank.
     std::function<EncodedBlock(std::string_view,std::uint64_t)> checkpoint_encoder;
+    // Whole-window hooks run only on the writer thread, in input order.
+    std::function<std::vector<std::string>(std::string_view,std::uint64_t)> checkpoint_recover;
+    std::function<void(std::string_view,std::uint64_t,const std::vector<std::string>&)> checkpoint_commit;
 };
 // Writes to a fresh binary stream. Caller owns publication/rollback and must
 // discard output on failure. finish() takes a Psych JSON skeleton (empty

@@ -87,6 +87,52 @@ std::vector<Result> segment(V raw,U rows,WriterOptions options,unsigned depth=2)
     if(depth==2 && section_cut && section_cut!=cut)try_cut(section_cut,section_left);
     return whole;
 }
+// Recover ordinary physical frames and recompute their index bounds from
+// exact source slices. No checkpoint-supplied temporal metadata is trusted.
+std::vector<Result> recover_window(V raw,U rows,const std::vector<S>& frames,const WriterOptions& options){
+    check(!frames.empty() && frames.size()<=4,"invalid checkpoint partition");
+    std::vector<Result> results;std::size_t offset=0;U total=0;
+    for(const auto& frame:frames){
+        V data(frame);std::size_t pos=0;U n=0,size=0;unsigned codec=0;V checksum;
+        auto integer=[&](unsigned width){
+            check(width<=data.size()-pos,"short checkpoint frame integer");
+            U value=0;for(unsigned i=0;i<width;++i)value|=U(static_cast<unsigned char>(data[pos++]))<<(8*i);return value;
+        };
+        auto var=[&](){
+            U value=0;for(unsigned i=0;i<4;++i){
+                auto b=integer(1);value|=(b&127)<<(7*i);
+                if(b<128){check(!i || b,"noncanonical checkpoint integer");return value;}
+            }throw std::runtime_error("oversized checkpoint integer");
+        };
+        if(options.compact_blocks){
+            codec=static_cast<unsigned>(integer(1));n=var();size=var();
+        }else{
+            check(data.size()>=52 && data.substr(0,4)=="BLK1" && data.substr(5,3)==V("\0\0\0",3),"invalid checkpoint frame header");
+            pos=4;codec=static_cast<unsigned>(integer(1));pos+=3;n=integer(4);size=integer(4);
+            auto stored=integer(4);check(stored==data.size()-52,"checkpoint frame length mismatch");
+        }
+        check((codec<=26 || codec==30) && pos<=data.size() && data.size()-pos>32 &&
+              data.size()-pos-32<=max_block && n>0 && n<=rows-total &&
+              size>0 && size<=max_block && size<=raw.size()-offset && n<=size/8,
+              "invalid checkpoint block");
+        checksum=data.substr(pos,32);pos+=32;
+        auto part=raw.substr(offset,static_cast<std::size_t>(size));
+        check(hash(part)==checksum && decode_block(codec,data.substr(pos),static_cast<std::size_t>(size))==part,
+              "checkpoint frame differs from source");
+        std::size_t cursor=0;U count=0;
+        while(cursor<part.size()){
+            check(part.size()-cursor>=8,"checkpoint split cuts a record");
+            U length=0;for(unsigned i=0;i<4;++i)length|=U(static_cast<unsigned char>(part[cursor+4+i]))<<(8*i);
+            check(length>0 && length<=max_note && length<=part.size()-cursor-8,"checkpoint split cuts a record");
+            cursor+=8+static_cast<std::size_t>(length);++count;
+        }
+        check(count==n,"checkpoint partition row mismatch");
+        Result result;result.bytes=frame;if(options.indexed)result.bounds=temporal_bounds(part);
+        results.push_back(std::move(result));offset+=static_cast<std::size_t>(size);total+=n;
+    }
+    check(offset==raw.size() && total==rows,"checkpoint partition coverage mismatch");
+    return results;
+}
 // Keep only a smaller compressed envelope; avoid compressBound-sized
 // allocations and platform-dependent 32-bit zlib aggregate counters.
 S compress_manifest(V raw,unsigned prefix=4) {
@@ -395,7 +441,8 @@ struct Writer::Impl {
     U position=0,total=0,rows=0;
     std::uint32_t previous=0;
     bool finished=false,failed=false;
-    std::deque<std::shared_future<std::vector<Result>>> pending;
+    struct Pending {std::shared_future<std::vector<Result>> task;S checkpoint_raw;U rows=0;};
+    std::deque<Pending> pending;
     // One previous input window, never a dictionary of note aliases.
     S cached_raw;
     U cached_rows=0;
@@ -408,6 +455,7 @@ struct Writer::Impl {
         check(opts.block_size>0 && opts.block_size<=max_block,"invalid block target");
         check(opts.workers>=1 && opts.workers<=4,"workers must be 1..4");
         check(!opts.checkpoint_encoder || (opts.workers==1 && !opts.adaptive_blocks && !opts.models && !opts.reuse_identical_blocks),"checkpoint requires fixed single-worker encoding without cache or bank");
+        check(bool(opts.checkpoint_recover)==bool(opts.checkpoint_commit) && (!opts.checkpoint_recover || (!opts.checkpoint_encoder && !opts.models && !opts.reuse_identical_blocks)),"invalid window checkpoint hooks");
         check(opts.page_rows<=4096 && (!opts.compact_blocks || opts.page_rows),"invalid page rows or compact layout");
         if(opts.page_rows)spool=std::make_unique<PageSpool>(opts.page_rows,opts.indexed);
         check(opts.section_rows<=4096 && (!opts.section_rows || (opts.compact_blocks && opts.page_rows)),"section pages require compact paged blocks");
@@ -436,13 +484,42 @@ struct Writer::Impl {
         }
         write(result.bytes);
     }
+    void commit_window(V data,U count,const std::vector<Result>& results){
+        if(!options.checkpoint_commit)return;
+        std::vector<S> frames;for(const auto& r:results)frames.push_back(r.bytes);
+        // Verify selected frames before making a journal window durable.
+        (void)recover_window(data,count,frames,options);
+        options.checkpoint_commit(data,count,frames);
+    }
     void drain() {
-        auto result=pending.front().get();pending.pop_front();for(auto& r:result)publish(std::move(r));
+        auto result=pending.front().task.get();
+        if(options.checkpoint_commit)commit_window(pending.front().checkpoint_raw,pending.front().rows,result);
+        pending.pop_front();for(auto& r:result)publish(std::move(r));
     }
     void flush() {
         if(!rows) return;
         auto count=rows;rows=0;
         S data;data.swap(raw);
+        if(options.checkpoint_recover){
+            auto recovered=options.checkpoint_recover(data,count);
+            if(!recovered.empty()){
+                check(pending.empty(),"recovered checkpoint after newly scheduled window");
+                for(auto& r:recover_window(data,count,recovered,options))publish(std::move(r));
+                return;
+            }
+            if(options.workers==1){
+                auto results=segment(data,count,options);commit_window(data,count,results);
+                for(auto& r:results)publish(std::move(r));
+            }else{
+                auto opts=options;
+                // Worker only compresses; no journal or output access.
+                opts.checkpoint_recover={};opts.checkpoint_commit={};
+                auto task=std::async(std::launch::async,[data, count, opts](){return segment(data,count,opts);}).share();
+                pending.push_back(Pending{std::move(task),std::move(data),count});
+                if(pending.size()>=options.workers)drain();
+            }
+            return;
+        }
         const bool hit=options.reuse_identical_blocks && count==cached_rows && data==cached_raw;
         if(!hit && options.reuse_identical_blocks){cached_raw=data;cached_rows=count;}
         if(options.workers==1) {
@@ -452,14 +529,14 @@ struct Writer::Impl {
                 for(const auto& r:cached_results)publish(r);
             }else for(auto& r:segment(data,count,options))publish(std::move(r));
         }else {
-            if(hit)pending.push_back(cached_future);
+            if(hit)pending.push_back(Pending{cached_future,{},0});
             else {
                 auto opts=options;
                 auto task=std::async(std::launch::async,[data=std::move(data),count,opts]() mutable {
                     return segment(data,count,opts);
                 }).share();
                 if(options.reuse_identical_blocks)cached_future=task;
-                pending.push_back(std::move(task));
+                pending.push_back(Pending{std::move(task),{},0});
             }
             if(pending.size()>=options.workers)drain();
         }
