@@ -409,3 +409,7 @@ v0.68 all five workflows passed. v0.69 security, distribution and native section
 ## v0.71 — autonomous schema-1 native lifecycle
 
 v0.69 all five workflows passed. v0.70 reference and native section workflows passed, full native CI running at inspection. Added checkpoint-init/finalize using native StageIndex and Writer prefix adoption, Python-compatible state, exact physical prefix copy, native directory and metadata reconstruction, full candidate record/section/root validation and no-overwrite publication. Tests cover four ordinary paged layouts and interoperability. CI pending; GXST/GXSI creation and native schema-2 persistence remain open. No GHX wire change.
+
+## v0.72 — native GXST/GXSI creation
+
+v0.70 all three workflows passed; v0.71 native section workflow passed, reference/native full CI running at inspection. Native stage-build streams individual notes and skeletons, emits both auxiliary files with exact hashes and verifies the pair before publication. Native schema-1 source-to-archive lifecycle implemented; no Python runtime required on that path. Native lexical spellings may differ from Python canonical stage verification. CI pending; schema-2 native persistence, resumable stage creation and larger scale benchmarks remain open. No GHX wire change.

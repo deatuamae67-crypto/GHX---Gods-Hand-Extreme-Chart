@@ -15,6 +15,15 @@ struct StageScan {
     std::uint64_t notes=0,sections=0,chunks=0,event_bytes=0;
 };
 using StageSectionVisitor=std::function<void(std::uint32_t,std::string_view)>;
+struct StageBuild {
+    std::uint64_t notes=0,sections=0,chunks=0,stage_bytes=0,index_bytes=0;
+    std::string record_sha256;
+};
+// Parse source once, emitting GXST and GXSI concurrently; verify candidates
+// before publication. Native lexical spelling, not Python canonical JSON.
+StageBuild build_stage_pair(const std::filesystem::path& source,const std::filesystem::path& stage,
+                           const std::filesystem::path& index,std::uint64_t target=1048576,
+                           std::uint64_t budget=default_note_budget);
 // Single caller; file handles and callbacks must not be used concurrently.
 // Immutable pair in a private directory. Full verify checks the source
 // fingerprint, not provenance of a maliciously forged staging cache.
