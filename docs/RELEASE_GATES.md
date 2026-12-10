@@ -381,3 +381,7 @@ v0.62 all five workflows passed, including corrected GXSI and indexed prefix rec
 ## v0.64 — native indexed compression backend
 
 v0.63 all four workflows passed. Added C++ explicit-record chunk encoder (ordered parallel fixed/adaptive compression, verified physical frame and index row output), optional native backend for existing persistent Python prefix/page workspace and executable binding. Tests cover resumed output identity across workers, rollback, independent record digest and completed chunk reuse. See [PREFIX_RESUME.md](PREFIX_RESUME.md). CI pending; fully native checkpoint management and measured performance remain open. No GHX wire change.
+
+## v0.65 — persistent native session
+
+v0.64 resume, adaptive and native section workflows passed; full native/reference still running at inspection. Added bounded binary half-duplex native session and default pipe transport, retaining file transport. New tests cover transport identity, child failure rollback, protocol rejection and completed recovery without child launch. Added timed 16k-note comparative benchmark, no speedup claimed before results. See [PREFIX_RESUME.md](PREFIX_RESUME.md). CI pending; fully native checkpoint manager remains open. No GHX wire change.

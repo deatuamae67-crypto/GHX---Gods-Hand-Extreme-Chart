@@ -4,6 +4,7 @@
 #include <charconv>
 #include <iostream>
 #include <limits>
+#include <sstream>
 #include <stdexcept>
 #ifdef _WIN32
 #include <fcntl.h>
@@ -28,6 +29,50 @@ void binary_stdout() {
         throw std::runtime_error("could not enable binary stdout");
 #endif
 }
+void pipe_u64(std::uint64_t n) {
+    for(unsigned i=0;i<8;++i)std::cout.put(char((n>>(8*i))&255));
+}
+void pipe_write(std::string_view bytes) {
+    std::cout.write(bytes.data(),static_cast<std::streamsize>(bytes.size()));
+    if(!std::cout)throw std::runtime_error("prefix session output failed");
+}
+void serve_prefix_chunks(ghx::WriterOptions options) {
+#ifdef _WIN32
+    if(_setmode(_fileno(stdin),_O_BINARY)==-1)throw std::runtime_error("could not enable binary stdin");
+#endif
+    binary_stdout();
+    // Avoid cout flush on every unformatted cin read. Requests and replies
+    // are strictly half duplex: receive the whole bounded request first.
+    std::cin.tie(nullptr);
+    pipe_write(std::string_view("GXPS\x01\0\0\0",8));std::cout.flush();
+    constexpr std::uint64_t request_limit=ghx::max_block+ghx::max_note+13;
+    for(;;){
+        char header[20];std::cin.read(header,sizeof header);auto got=std::cin.gcount();
+        if(got==0 && std::cin.eof() && !std::cin.bad())return;
+        if(got!=sizeof header || std::string_view(header,4)!="GXPC")throw std::runtime_error("invalid prefix session request");
+        auto integer=[&](unsigned pos){
+            std::uint64_t n=0;for(unsigned i=0;i<8;++i)n|=std::uint64_t(static_cast<unsigned char>(header[pos+i]))<<(8*i);return n;
+        };
+        auto bytes=integer(4),count=integer(12);
+        if(!bytes || bytes>request_limit || !count || count>options.max_notes || count>bytes/8)
+            throw std::runtime_error("prefix session request exceeds limits");
+        std::string payload(static_cast<std::size_t>(bytes),'\0');
+        if(!std::cin.read(payload.data(),static_cast<std::streamsize>(bytes)))throw std::runtime_error("truncated prefix session request");
+        std::istringstream input(std::move(payload),std::ios::in|std::ios::binary);
+        std::ostringstream unused_frames,unused_rows;
+        auto settings=options;settings.max_notes=count;
+        auto result=ghx::encode_prefix_chunk(input,unused_frames,unused_rows,settings,
+            [&](std::string_view row,std::string_view frame){
+                if(row.empty() || row.size()>ghx::max_block || frame.empty() || frame.size()>ghx::max_block+52)
+                    throw std::runtime_error("invalid prefix session frame extent");
+                std::cout.put('F');u32(static_cast<std::uint32_t>(row.size()));
+                u32(static_cast<std::uint32_t>(frame.size()));pipe_write(row);pipe_write(frame);
+            });
+        if(result.notes!=count)throw std::runtime_error("prefix session note count mismatch");
+        std::cout.put('D');pipe_u64(result.notes);pipe_u64(result.blocks);pipe_u64(result.bytes);
+        std::cout.flush();if(!std::cout)throw std::runtime_error("prefix session flush failed");
+    }
+}
 void record(const ghx::NoteRecord& note) {
     u32(note.section);
     u32(static_cast<std::uint32_t>(note.json.size()));
@@ -36,6 +81,7 @@ void record(const ghx::NoteRecord& note) {
 }
 void usage() {
     std::cerr << "Usage: ghx-native pack chart.json chart.ghx [--profile fast|balanced|max|v11-absolute|v12-absolute|v13-absolute|v14-absolute|v20-absolute|v21-absolute|v22-absolute|v23-absolute|v25-absolute|v26-absolute|v38-absolute|absolute] [--indexed] [--compressed-manifest] [--page-rows N | --optimize-layouts] [--compact-blocks | --optimize-headers] [--section-rows N | --section-targets N N ...] [--group-targets 16 64 256] [--train-models | --force-trained] [--adaptive-blocks | --optimize-segments] [--workers N] [--no-block-cache] [--checkpoint PATH] [--stage PATH] [--stop-after-blocks N] [--block-size N | --optimize-blocks N N ...] [--max-notes N]\n"
+              << "       ghx-native serve-prefix-chunks [same encoding options as encode-prefix-chunk]\n"
               << "       ghx-native encode-prefix-chunk records.bin frames.bin rows.bin [--profile PROFILE] [--indexed] [--compact-blocks] [--adaptive-blocks] [--workers N] [--block-size N] [--max-notes N]\n"
               << "       ghx-native reframe-groups source.ghx target.ghx [--widths N N ...] [--force] [--max-notes N]\n"
               << "       ghx-native edit source.ghx target.ghx plan.json [--profile fast|balanced|max|absolute] [--block-size N] [--max-notes N] [--compressed-manifest]\n"
@@ -59,10 +105,11 @@ int main(int argc,char** argv) {
         if(argc==2 && std::string_view(argv[1])=="--help"){usage();return 0;}
         if(argc<3) { usage(); return 2; }
         std::string_view command=argv[1];
-        if(command=="encode-prefix-chunk"){
-            if(argc<5)throw std::runtime_error("missing prefix chunk paths");
+        if(command=="encode-prefix-chunk" || command=="serve-prefix-chunks"){
+            const bool serve=command=="serve-prefix-chunks";
+            if(!serve && argc<5)throw std::runtime_error("missing prefix chunk paths");
             ghx::WriterOptions options;
-            for(int i=5;i<argc;){
+            for(int i=serve?2:5;i<argc;){
                 std::string_view flag=argv[i++];
                 if(flag=="--indexed")options.indexed=true;
                 else if(flag=="--compact-blocks")options.compact_blocks=true;
@@ -97,6 +144,7 @@ int main(int argc,char** argv) {
                     else throw std::runtime_error("unknown prefix chunk option");
                 }
             }
+            if(serve){serve_prefix_chunks(options);return 0;}
             namespace fs=std::filesystem;
             fs::path input=argv[2],frames=argv[3],rows=argv[4];
             if(fs::weakly_canonical(input)==fs::weakly_canonical(frames) ||

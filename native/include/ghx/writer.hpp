@@ -53,7 +53,8 @@ std::uint64_t pack_json(const std::filesystem::path&, const std::filesystem::pat
 // Encode one indexed staging chunk from explicit <II>+JSON records.
 // The two outputs are temporary streams, not complete archives.
 struct PrefixChunkResult {std::uint64_t notes=0,blocks=0,bytes=0;};
-PrefixChunkResult encode_prefix_chunk(std::istream&,std::ostream& frames,std::ostream& rows,WriterOptions={});
+using PrefixFrameVisitor=std::function<void(std::string_view row,std::string_view frame)>;
+PrefixChunkResult encode_prefix_chunk(std::istream&,std::ostream& frames,std::ostream& rows,WriterOptions={},const PrefixFrameVisitor& visitor={});
 struct ResumeResult {std::uint64_t notes=0,reused_blocks=0,new_blocks=0;bool paused=false,repaired_tail=false;};
 ResumeResult resume_pack_json(const std::filesystem::path&,const std::filesystem::path&,
                              const std::filesystem::path& journal,WriterOptions={},std::uint64_t stop_after=0,

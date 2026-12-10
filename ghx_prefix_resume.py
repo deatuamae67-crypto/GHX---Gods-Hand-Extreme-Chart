@@ -175,9 +175,90 @@ NATIVE_PROFILES=("fast","balanced","max","v11-absolute","v12-absolute","v13-abso
                  "v14-absolute","v20-absolute","v21-absolute","v22-absolute","v23-absolute",
                  "v25-absolute","v26-absolute","v38-absolute","absolute")
 
-def native_chunk(binary,workers,ix,chunk,config,section_visitor,append_frame,work):
+PIPE_MAGIC=b"GXPS\x01\0\0\0"
+PIPE_REQUEST=struct.Struct("<4sQQ")
+PIPE_FRAME=struct.Struct("<II")
+PIPE_DONE=struct.Struct("<QQQ")
+PIPE_LIMIT=ghx.MAX_BLOCK+ghx.MAX_NOTE+13
+
+def native_options(config,workers,limit):
+    args=["--profile",config["profile"],"--workers",str(workers),"--block-size",str(config["block_size"]),
+          "--max-notes",str(limit)]
+    if config["indexed"]:args.append("--indexed")
+    if config["compact"]:args.append("--compact-blocks")
+    if config["adaptive"]:args.append("--adaptive-blocks")
+    return args
+
+class NativeSession:
+    """Lazy half-duplex binary session, one child for all new nonempty chunks."""
+    def __init__(self,binary,workers,config):
+        self.binary=binary;self.workers=workers;self.config=config
+        self.proc=None;self.stderr=None;self.starts=0
+    def __enter__(self):return self
+    def __exit__(self,typ,value,tb):
+        if self.proc is None:return
+        try:
+            if typ is not None and self.proc.poll() is None:self.proc.kill()
+            try:self.proc.stdin.close()
+            except (BrokenPipeError,OSError):pass
+            try:status=self.proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                self.proc.kill();self.proc.wait()
+                if typ is None:raise ValueError("native session failed to exit")
+            else:
+                if typ is None and status!=0:raise ValueError("native session exit failed: "+self.error())
+        finally:
+            self.proc.stdout.close();self.stderr.close()
+    def error(self):
+        if self.stderr is None:return ""
+        self.stderr.seek(0);return self.stderr.read(512).decode(errors="replace")
+    def start(self):
+        if self.proc is not None:return
+        self.stderr=tempfile.TemporaryFile()
+        try:
+            self.proc=subprocess.Popen([str(self.binary),"serve-prefix-chunks",*native_options(self.config,self.workers,self.config["max_notes"])],
+                                       stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=self.stderr)
+        except BaseException:self.stderr.close();self.stderr=None;raise
+        self.starts+=1
+        require(ghx.exact_read(self.proc.stdout,len(PIPE_MAGIC))==PIPE_MAGIC,"native session protocol mismatch")
+    def encode(self,raw,expected,append_frame):
+        require(0<len(raw)<=PIPE_LIMIT and 0<expected<=len(raw)//8,"native request exceeds bounds")
+        self.start();p=self.proc
+        try:
+            p.stdin.write(PIPE_REQUEST.pack(b"GXPC",len(raw),expected))
+            p.stdin.write(raw);p.stdin.flush()
+            offset=blocks=0
+            while True:
+                tag=ghx.exact_read(p.stdout,1)
+                if tag==b"D":
+                    notes,n,size=PIPE_DONE.unpack(ghx.exact_read(p.stdout,PIPE_DONE.size))
+                    require(notes==expected and n==blocks and size==offset and 0<blocks<=expected,"invalid native terminal report")
+                    return
+                require(tag==b"F" and blocks<expected,"invalid native response tag or count")
+                row_len,frame_len=PIPE_FRAME.unpack(ghx.exact_read(p.stdout,PIPE_FRAME.size))
+                require(0<row_len<=paged.PAGE_BYTES_MAX and 32<frame_len<=ghx.MAX_BLOCK+52,
+                        "invalid native response extent")
+                at,bounds=ghx.decode_json(ghx.exact_read(p.stdout,row_len))
+                require(type(at) is int and at==offset,"native response offset mismatch")
+                require((self.config["indexed"] and type(bounds) is list and len(bounds)==3) or
+                        (not self.config["indexed"] and bounds is None),"invalid native response bounds")
+                data=ghx.exact_read(p.stdout,frame_len)
+                append_frame(data,bounds);offset+=frame_len;blocks+=1
+        except (BrokenPipeError,EOFError) as e:
+            raise ValueError("native session interrupted: "+self.error()) from e
+
+def native_chunk(binary,workers,ix,chunk,config,section_visitor,append_frame,work,session=None):
     """Run one native encoder invocation per indexed chunk, not per note."""
     row=ix.entry(chunk);expected=row[3]-row[2]
+    if session is not None:
+        raw=bytearray()
+        def emit(section,payload):
+            require(len(raw)+8+len(payload)<=PIPE_LIMIT,"native chunk request exceeds bounds")
+            raw.extend(ghx.RECORD.pack(section,len(payload)));raw.extend(payload)
+        report=ix.visit_chunk(chunk,emit,section_visitor)
+        require(report["actual_notes"]==expected,"native chunk source count mismatch")
+        if expected:session.encode(raw,expected,append_frame)
+        return report
     with tempfile.TemporaryDirectory(prefix=".native-chunk-",dir=work) as tmp:
         tmp=Path(tmp);source=tmp/"records";frames=tmp/"frames";rows=tmp/"rows"
         with source.open("wb") as out:
@@ -185,12 +266,7 @@ def native_chunk(binary,workers,ix,chunk,config,section_visitor,append_frame,wor
             report=ix.visit_chunk(chunk,emit,section_visitor)
         require(report["actual_notes"]==expected,"native chunk source count mismatch")
         if not expected:return report
-        args=[str(binary),"encode-prefix-chunk",str(source),str(frames),str(rows),
-              "--profile",config["profile"],"--workers",str(workers),"--block-size",str(config["block_size"]),
-              "--max-notes",str(expected)]
-        if config["indexed"]:args.append("--indexed")
-        if config["compact"]:args.append("--compact-blocks")
-        if config["adaptive"]:args.append("--adaptive-blocks")
+        args=[str(binary),"encode-prefix-chunk",str(source),str(frames),str(rows),*native_options(config,workers,expected)]
         result=subprocess.run(args,capture_output=True,check=False)
         require(result.returncode==0,"native chunk compression failed: "+result.stderr[:512].decode(errors="replace"))
         meta=json.loads(result.stdout)
@@ -215,9 +291,10 @@ def native_chunk(binary,workers,ix,chunk,config,section_visitor,append_frame,wor
 
 def pack(source,stage,index,destination,workspace,profile="absolute",block_size=8<<20,
          page_rows=256,indexed=True,compact=True,section_rows=None,group_width=0,
-         max_notes=ghx.DEFAULT_LIMIT,*,adaptive=False,stop_after_chunks=None,persist_pages=False,native_encoder=None,workers=1):
+         max_notes=ghx.DEFAULT_LIMIT,*,adaptive=False,stop_after_chunks=None,persist_pages=False,native_encoder=None,workers=1,native_transport="pipe"):
     source,stage,index,dest,work=map(Path,(source,stage,index,destination,workspace))
     require(type(workers) is int and 1<=workers<=4,"invalid worker count")
+    require(native_transport in ("pipe","files"),"invalid native transport")
     if native_encoder is not None:
         native_encoder=Path(native_encoder).resolve()
         require(native_encoder.is_file() and profile in NATIVE_PROFILES,"invalid native encoder or profile")
@@ -284,6 +361,7 @@ def pack(source,stage,index,destination,workspace,profile="absolute",block_size=
                     f.seek(state[key][0]);f.truncate();sync(f)
                 section_count=ix.entry(chunk-1)[5] if chunk else 0
                 durable=PersistentPages(stack,work,state,log,config,section_count) if persist_pages else None
+                session=stack.enter_context(NativeSession(native_encoder,workers,config)) if native_encoder is not None and native_transport=="pipe" else None
                 cache=ghx_segment.WindowCache(lambda data:ghx.compress(data,profile),adaptive)
                 while chunk<ix.count:
                     row=ix.entry(chunk);begin,end=row[2:4]
@@ -316,7 +394,7 @@ def pack(source,stage,index,destination,workspace,profile="absolute",block_size=
                     # pass; no synthetic note is emitted for an empty section.
                     if native_encoder is not None:
                         report=native_chunk(native_encoder,workers,ix,chunk,config,
-                                            durable.append_section if durable is not None else lambda *_:None,append_frame,work)
+                                            durable.append_section if durable is not None else lambda *_:None,append_frame,work,session)
                         section_count=row[5]
                     elif durable is not None:
                         report=ix.visit_chunk(chunk,emit,durable.append_section)
@@ -391,10 +469,11 @@ def main():
     p.add_argument("--persist-pages",action="store_true",help="retain completed compressed index and section pages in a v2 workspace")
     p.add_argument("--native-encoder",help="path to native GHX executable for parallel chunk encoding")
     p.add_argument("--workers",type=int,default=1)
+    p.add_argument("--native-transport",choices=("pipe","files"),default="pipe")
     a=p.parse_args()
     try:
         print(json.dumps(pack(a.source,a.stage,a.index,a.destination,a.workspace,a.profile,a.block_size,a.page_rows,
                               not a.no_index,not a.noncompact,a.section_rows,a.group_width,a.max_notes,
-                              adaptive=a.adaptive_blocks,stop_after_chunks=a.stop_after_chunks,persist_pages=a.persist_pages,native_encoder=a.native_encoder,workers=a.workers)));return 0
+                              adaptive=a.adaptive_blocks,stop_after_chunks=a.stop_after_chunks,persist_pages=a.persist_pages,native_encoder=a.native_encoder,workers=a.workers,native_transport=a.native_transport)));return 0
     except (ValueError,OSError,EOFError) as e:p.exit(1,"GHX prefix resume: "+str(e)+"\n")
 if __name__=="__main__":raise SystemExit(main())

@@ -434,7 +434,7 @@ U write_trained_archive(Reader& reader,std::ostream& out,U limit){
     out.flush();check(bool(out),"archive flush failed");
     return used;
 }
-PrefixChunkResult encode_prefix_chunk(std::istream& in,std::ostream& frames,std::ostream& rows,WriterOptions options){
+PrefixChunkResult encode_prefix_chunk(std::istream& in,std::ostream& frames,std::ostream& rows,WriterOptions options,const PrefixFrameVisitor& visitor){
     check(options.block_size>0 && options.block_size<=max_block && options.workers>=1 && options.workers<=4 &&
           !options.models && !options.checkpoint_encoder && !options.checkpoint_recover && !options.checkpoint_commit,
           "invalid prefix chunk encoder settings");
@@ -456,8 +456,9 @@ PrefixChunkResult encode_prefix_chunk(std::istream& in,std::ostream& frames,std:
             row+="]";
             check(row.size()<=max_block && part.bytes.size()<=std::numeric_limits<U>::max()-result.bytes &&
                   result.blocks<std::numeric_limits<U>::max(),"prefix chunk output overflow");
-            S length;le(length,row.size());write(rows,length);write(rows,row);
-            write(frames,part.bytes);result.bytes+=part.bytes.size();++result.blocks;
+            if(visitor)visitor(row,part.bytes);
+            else{S length;le(length,row.size());write(rows,length);write(rows,row);write(frames,part.bytes);}
+            result.bytes+=part.bytes.size();++result.blocks;
         }
     };
     auto drain=[&](){
