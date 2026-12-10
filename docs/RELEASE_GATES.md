@@ -365,3 +365,7 @@ v0.58 Python resume workflow passed on both platforms; other native/reference ru
 ## v0.60 — native stage replay
 
 v0.59 Python staging and resume workflow passed on both platforms; remaining reference/native runs were still in progress at inspection. Native GXST v1 consumption and GXNJ v3 stage-bound checkpointing implemented, including fixed/adaptive and 1..4 workers. Tests cover ordered canonical record digest, pause and recovery, stage corruption and Python interoperability. See [STAGING.md](STAGING.md). CI pending; no random-access resume or wire change.
+
+## v0.61 — stage ordinal index
+
+v0.59 staging, adaptive and distribution workflows passed; v0.60 native tests queued at inspection. Added GXSI v1 separate index with bounded event-boundary scan, full source/stage/index verification, binary-search note ordinal lookup and selective chunk hash verification under explicit trusted-index precondition. Python CLI and tests added. See [STAGE_INDEX.md](STAGE_INDEX.md). CI pending; compression restart at an intermediate position remains open. No GHX wire change.
