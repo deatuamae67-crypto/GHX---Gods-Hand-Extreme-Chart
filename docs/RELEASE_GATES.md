@@ -357,3 +357,7 @@ v0.56 all five workflows passed, including Python and native resume. Added GXNJ 
 ## v0.58 — Python adaptive recovery
 
 Native v0.57 conformance was still running at inspection. Python GXRJ v2 now commits whole selected partitions, recovers exact source slices, rebuilds temporal bounds and rejects incomplete coverage or corrupt frames; fixed GXRJ v1 unchanged. Tests added for ordinary/grouped layouts and multi-frame tail rollback. Documented parser-state constraints; no faster source replay implemented. See [RESUME.md](RESUME.md). CI pending.
+
+## v0.59 — source-bound staging
+
+v0.58 Python resume workflow passed on both platforms; other native/reference runs still in progress at inspection. Added GXST v1 explicit-record staging, source binding, integrity-checked event replay and optional staged resume with existing GXRJ journals. No JSON structural reparse required during staged resume; source hashing and ordered stage replay remain necessary. See [STAGING.md](STAGING.md). CI pending; no random-position or native stage support yet.

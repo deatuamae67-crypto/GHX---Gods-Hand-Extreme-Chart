@@ -16,6 +16,8 @@ import ghx_index
 import ghx_paged as paged
 import ghx_sections
 import ghx_segment
+import ghx_stage
+from contextlib import nullcontext
 import train_models
 import validate_paged
 
@@ -141,7 +143,7 @@ class AdaptiveJournal(Journal):
         self.sync();self.new+=1
 
 def pack(source,destination,checkpoint,profile="absolute",block_size=8<<20,page_rows=256,indexed=True,
-         compact=True,section_rows=None,group_width=0,max_notes=ghx.DEFAULT_LIMIT,*,stop_after=None,adaptive=False):
+         compact=True,section_rows=None,group_width=0,max_notes=ghx.DEFAULT_LIMIT,*,stop_after=None,adaptive=False,stage=None):
     """Return a verified archive report, or a paused report for explicit test/CLI limit."""
     source=Path(source);dest=Path(destination);journal=Path(checkpoint)
     for a,b in ((source,dest),(source,journal),(dest,journal)):
@@ -153,21 +155,26 @@ def pack(source,destination,checkpoint,profile="absolute",block_size=8<<20,page_
     require(type(adaptive) is bool,"invalid adaptive policy")
     if adaptive:config.update(schema=2,adaptive=True)
     compact=config["compact"];revision=8 if group_width else 6 if section_rows is not None else 4 if compact else 3
+    if stage is not None:
+        stage=Path(stage)
+        for path in (source,dest,journal):
+            require(stage.resolve()!=path.resolve() and (not path.exists() or not os.path.samefile(stage,path)),"stage path collision")
     lock=journal.with_name(journal.name+".lock")
     # Conservative ownership: a killed process leaves a lock. Operator must
     # establish that no process uses the journal before removing the stale lock.
-    require(lock.resolve()!=dest.resolve() and lock.resolve()!=source.resolve(),"checkpoint lock path collision")
+    require(lock.resolve()!=dest.resolve() and lock.resolve()!=source.resolve() and (stage is None or lock.resolve()!=stage.resolve()),"checkpoint lock path collision")
     with lock.open("x",encoding="ascii") as owner:
         owner.write(str(os.getpid())+"\n");owner.flush();os.fsync(owner.fileno())
     class Pause(Exception):pass
     try:
-        with (AdaptiveJournal if adaptive else Journal)(journal,config) as saved,tempfile.TemporaryDirectory(prefix=".ghx-resume-",dir=dest.parent) as tmp:
+        with (ghx_stage.Stage(stage,bytes.fromhex(config["source_sha256"]),max_notes) if stage is not None else nullcontext()) as staged, \
+             (AdaptiveJournal if adaptive else Journal)(journal,config) as saved,tempfile.TemporaryDirectory(prefix=".ghx-resume-",dir=dest.parent) as tmp:
             candidate=Path(tmp)/"candidate.ghx"
             expected=hashlib.sha256();raw=bytearray();count=total=0
             bounds=ghx_index.Bounds()
             cache=ghx_segment.WindowCache(lambda data:ghx.compress(data,profile),adaptive)
             try:
-                with source.open(encoding="utf-8") as src,candidate.open("wb") as out, \
+                with (source.open(encoding="utf-8") if staged is None else nullcontext()) as src,candidate.open("wb") as out, \
                      tempfile.TemporaryFile(dir=tmp) as pages,tempfile.TemporaryFile(dir=tmp) as entries, \
                      tempfile.TemporaryFile(dir=tmp) as section_pages,tempfile.TemporaryFile(dir=tmp) as section_entries:
                     spool=paged.PageSpool(pages,entries,page_rows,indexed,compact)
@@ -195,16 +202,18 @@ def pack(source,destination,checkpoint,profile="absolute",block_size=8<<20,page_
                             paged.write_block(out,codec,rows,len(part),ghx.digest(part),packed,compact)
                         raw.clear();count=0;bounds=ghx_index.Bounds()
                         if stop_after is not None and saved.new>=stop_after:raise Pause()
-                    def emit(section,note):
+                    def emit_raw(section,payload,note=None):
                         nonlocal count,total
                         require(total<max_notes,"note budget exceeded")
-                        payload=ghx.encode_json(note).encode("utf-8")
                         require(0<len(payload)<=ghx.MAX_NOTE and 0<=section<2**32,"note or section exceeds limit")
                         record=ghx.RECORD.pack(section,len(payload))+payload
                         if raw and len(raw)+len(record)>block_size:flush()
-                        if indexed:bounds.add(note)
+                        if indexed:bounds.add(ghx.decode_json(payload) if note is None else note)
                         raw.extend(record);expected.update(record);count+=1;total+=1
-                    chart=ghx.parse_chart(src,emit,sections.append if sections is not None else None);flush()
+                    def emit(section,note):emit_raw(section,ghx.encode_json(note).encode("utf-8"),note)
+                    callback=sections.append if sections is not None else None
+                    chart=staged.replay(emit_raw,callback) if staged is not None else ghx.parse_chart(src,emit,callback)
+                    flush()
                     saved.finish();spool.finish(out,chart,total,sections,group_width)
                     out.flush();os.fsync(out.fileno())
                 report=validate_paged.validate(candidate,max_notes)
@@ -215,10 +224,10 @@ def pack(source,destination,checkpoint,profile="absolute",block_size=8<<20,page_
                         require(report["section_page_sha256"]==sections.digest.hexdigest() and len(reader.sections)==sections.count,"section metadata mismatch")
                 require(train_models.fingerprint(source).hex()==config["source_sha256"],"source changed during compression")
                 os.link(candidate,dest)
-                return dict(report,revision=revision,reused_blocks=saved.reused,new_blocks=saved.new,repaired_tail=saved.repaired,paused=False)
+                return dict(report,revision=revision,reused_blocks=saved.reused,new_blocks=saved.new,repaired_tail=saved.repaired,paused=False,staged=staged is not None)
             except Pause:
                 require(train_models.fingerprint(source).hex()==config["source_sha256"],"source changed during compression")
-                return dict(paused=True,valid=False,reused_blocks=saved.reused,new_blocks=saved.new,repaired_tail=saved.repaired)
+                return dict(paused=True,valid=False,reused_blocks=saved.reused,new_blocks=saved.new,repaired_tail=saved.repaired,staged=staged is not None)
     finally:
         lock.unlink()
 
@@ -231,11 +240,12 @@ def main():
     parser.add_argument("--section-rows",type=int);parser.add_argument("--group-width",type=int,choices=(0,16,64,256),default=0)
     parser.add_argument("--max-notes",type=int,default=ghx.DEFAULT_LIMIT)
     parser.add_argument("--adaptive-blocks",action="store_true")
+    parser.add_argument("--stage",help="reuse a verified source-bound explicit-record stage")
     parser.add_argument("--stop-after-blocks",type=int,help="pause after this many newly committed input windows")
     a=parser.parse_args()
     try:
         print(json.dumps(pack(a.source,a.destination,a.checkpoint,a.profile,a.block_size,a.page_rows,not a.no_index,
-                              not a.noncompact,a.section_rows,a.group_width,a.max_notes,stop_after=a.stop_after_blocks,adaptive=a.adaptive_blocks)))
+                              not a.noncompact,a.section_rows,a.group_width,a.max_notes,stop_after=a.stop_after_blocks,adaptive=a.adaptive_blocks,stage=a.stage)))
         return 0
     except (ValueError,OSError,EOFError) as e:parser.exit(1,"GHX resume: "+str(e)+"\n")
 if __name__=="__main__":raise SystemExit(main())

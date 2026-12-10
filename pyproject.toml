@@ -21,6 +21,7 @@ ghx-edit = "ghx_edit:main"
 ghx-thr = "ghx_thr:main"
 ghx-corpus-audit = "corpus_audit:main"
 ghx-resume = "ghx_resume:main"
+ghx-stage = "ghx_stage:main"
 
 [tool.setuptools]
-py-modules = ["ghx", "ghx_arithmetic", "ghx_binary", "ghx_columns", "ghx_context", "ghx_cross", "ghx_edit", "ghx_entropy", "ghx_grouped", "ghx_hierarchy", "ghx_ieee", "ghx_index", "ghx_limits", "ghx_lzma", "ghx_mixed", "ghx_paged", "ghx_predictor", "ghx_preset", "ghx_rans", "ghx_resume", "ghx_sections", "ghx_segment", "ghx_thr", "ghx_trained", "ghx_tool", "train_models", "validate_ghx", "validate_paged", "corpus_audit"]
+py-modules = ["ghx", "ghx_arithmetic", "ghx_binary", "ghx_columns", "ghx_context", "ghx_cross", "ghx_edit", "ghx_entropy", "ghx_grouped", "ghx_hierarchy", "ghx_ieee", "ghx_index", "ghx_limits", "ghx_lzma", "ghx_mixed", "ghx_paged", "ghx_predictor", "ghx_preset", "ghx_rans", "ghx_resume", "ghx_sections", "ghx_segment", "ghx_stage", "ghx_thr", "ghx_trained", "ghx_tool", "train_models", "validate_ghx", "validate_paged", "corpus_audit"]

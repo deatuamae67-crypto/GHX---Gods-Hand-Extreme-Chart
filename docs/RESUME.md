@@ -57,3 +57,7 @@ Native journal version 2 (GXNJ version byte 2) is selected by --adaptive-blocks 
 ### Source parser checkpoint design constraints
 
 The existing JSONStream parser is recursive and accepts arbitrary member order. A byte offset alone cannot restore the nesting stack, already-seen keys, exact lexical values, partially assembled metadata, section ordinal or SHA-256 state. Text-mode tell cookies also are not portable raw byte offsets. A future random-position replay must either persist a fully specified parser state plus metadata spools, or build a complete source-bound, independently validated explicit-record staging stream. This stage does not claim either feature. Source fingerprinting, full JSON replay and independent final validation remain mandatory; no source records are skipped.
+
+## Source-bound explicit-record staging (v0.59)
+
+See [STAGING.md](STAGING.md). An optional GXST staging stream avoids re-entering the original structural JSON parser on resume. The original source SHA-256 and full stage event integrity remain checked, and the final candidate is independently validated. No random-position restart or native stage support yet.
