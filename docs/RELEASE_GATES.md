@@ -353,3 +353,7 @@ v0.54 all four workflows passed; ordered parallel records and validation confirm
 ## v0.57 — native whole-window recovery
 
 v0.56 all five workflows passed, including Python and native resume. Added GXNJ v2 whole-window checkpoints with adaptive partition recovery and ordered commits for up to four native workers; v1 fixed single-worker remains compatible. Recovery validates every physical frame against source bytes and record boundaries. New tests compare uninterrupted output, worker switches, pause, partial and corrupt tails. See [RESUME.md](RESUME.md). CI pending; faster source replay and Python adaptive resume not yet implemented.
+
+## v0.58 — Python adaptive recovery
+
+Native v0.57 conformance was still running at inspection. Python GXRJ v2 now commits whole selected partitions, recovers exact source slices, rebuilds temporal bounds and rejects incomplete coverage or corrupt frames; fixed GXRJ v1 unchanged. Tests added for ordinary/grouped layouts and multi-frame tail rollback. Documented parser-state constraints; no faster source replay implemented. See [RESUME.md](RESUME.md). CI pending.

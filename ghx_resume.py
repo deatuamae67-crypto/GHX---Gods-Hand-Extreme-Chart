@@ -1,4 +1,4 @@
-"""Resumable fixed-window compression of ordinary paged GHX (3/4/6/8).
+"""Resumable fixed/adaptive-window compression of ordinary paged GHX (3/4/6/8).
 
 Checkpoint files are not GHX archives. The source JSON is replayed to check
 each recovered window byte for byte; only compression work is reused.
@@ -20,6 +20,8 @@ import train_models
 import validate_paged
 
 MAGIC=b"GXRJ\x01\0\0\0"
+MAGIC_ADAPTIVE=b"GXRJ\x02\0\0\0"
+WINDOW=struct.Struct("<QII32s")
 FRAME=struct.Struct("<BIII32s32s") # codec, count, raw, stored, raw hash, stored hash
 CONFIG_LIMIT=16384
 
@@ -43,7 +45,7 @@ def configuration(source,profile,block_size,page_rows,indexed,compact,section_ro
 def config_bytes(config):
     data=json.dumps(config,sort_keys=True,separators=(",",":")).encode("ascii")
     require(0<len(data)<=CONFIG_LIMIT,"invalid checkpoint configuration size")
-    return MAGIC+struct.pack("<I",len(data))+data+ghx.digest(data)
+    return (MAGIC_ADAPTIVE if config["schema"]==2 else MAGIC)+struct.pack("<I",len(data))+data+ghx.digest(data)
 
 class Journal:
     def __init__(self,path,config):
@@ -88,8 +90,58 @@ class Journal:
     def finish(self):
         require(self.f.tell()>=self.original_end,"checkpoint contains excess records")
 
+def check_partition(raw,count,parts):
+    require(1<=len(parts)<=4,"invalid adaptive partition")
+    offset=rows=0
+    for part,n,codec,packed in parts:
+        require(codec in (*range(27),30) and 0<len(packed)<=len(part)<=ghx.MAX_BLOCK
+                and 0<n<=count-rows and part==raw[offset:offset+len(part)],"invalid checkpoint partition")
+        require(ghx.decompress(codec,packed,len(part))==part,"checkpoint decoded bytes differ from source")
+        pos=found=0
+        while pos<len(part):
+            require(len(part)-pos>=ghx.RECORD.size,"partition cuts a record")
+            _,length=ghx.RECORD.unpack_from(part,pos);pos+=ghx.RECORD.size
+            require(0<length<=ghx.MAX_NOTE and length<=len(part)-pos,"partition cuts a record")
+            pos+=length;found+=1
+        require(found==n,"partition record count mismatch")
+        offset+=len(part);rows+=n
+    require(offset==len(raw) and rows==count,"partition coverage mismatch")
+
+class AdaptiveJournal(Journal):
+    """Version 2: one durable transaction per original input window."""
+    def recover(self,raw,count):
+        f=self.f;start=f.tell();left=self.original_end-start
+        if left<=0:return None
+        if left<WINDOW.size:
+            self.truncate_tail(start);return None
+        n,size,number,digest=WINDOW.unpack(ghx.exact_read(f,WINDOW.size))
+        require(n==count and size==len(raw) and 1<=number<=4 and digest==ghx.digest(raw),
+                "checkpoint window/source mismatch")
+        parts=[];offset=rows=0
+        for _ in range(number):
+            if self.original_end-f.tell()<FRAME.size:
+                self.truncate_tail(start);return None
+            codec,n,size,stored,digest,packed_digest=FRAME.unpack(ghx.exact_read(f,FRAME.size))
+            require(codec in (*range(27),30) and 0<n<=min(size//8,count-rows)
+                    and 0<stored<=size<=len(raw)-offset,"invalid checkpoint partition extent")
+            if self.original_end-f.tell()<stored:
+                self.truncate_tail(start);return None
+            packed=ghx.exact_read(f,stored);part=raw[offset:offset+size]
+            require(ghx.digest(packed)==packed_digest and ghx.digest(part)==digest,"checkpoint frame hash mismatch")
+            parts.append((part,n,codec,packed));offset+=size;rows+=n
+        check_partition(raw,count,parts)
+        self.reused+=1;return tuple(parts)
+    def append(self,raw,count,parts):
+        require(self.f.tell()>=self.original_end,"checkpoint has unconsumed windows")
+        check_partition(raw,count,parts)
+        self.f.write(WINDOW.pack(count,len(raw),len(parts),ghx.digest(raw)))
+        for part,n,codec,packed in parts:
+            self.f.write(FRAME.pack(codec,n,len(part),len(packed),ghx.digest(part),ghx.digest(packed)))
+            self.f.write(packed)
+        self.sync();self.new+=1
+
 def pack(source,destination,checkpoint,profile="absolute",block_size=8<<20,page_rows=256,indexed=True,
-         compact=True,section_rows=None,group_width=0,max_notes=ghx.DEFAULT_LIMIT,*,stop_after=None):
+         compact=True,section_rows=None,group_width=0,max_notes=ghx.DEFAULT_LIMIT,*,stop_after=None,adaptive=False):
     """Return a verified archive report, or a paused report for explicit test/CLI limit."""
     source=Path(source);dest=Path(destination);journal=Path(checkpoint)
     for a,b in ((source,dest),(source,journal),(dest,journal)):
@@ -98,6 +150,8 @@ def pack(source,destination,checkpoint,profile="absolute",block_size=8<<20,page_
     require(not dest.exists() and not dest.is_symlink(),"destination exists")
     require(stop_after is None or type(stop_after) is int and stop_after>=1,"invalid pause threshold")
     config=configuration(source,profile,block_size,page_rows,indexed,compact,section_rows,group_width,max_notes)
+    require(type(adaptive) is bool,"invalid adaptive policy")
+    if adaptive:config.update(schema=2,adaptive=True)
     compact=config["compact"];revision=8 if group_width else 6 if section_rows is not None else 4 if compact else 3
     lock=journal.with_name(journal.name+".lock")
     # Conservative ownership: a killed process leaves a lock. Operator must
@@ -107,11 +161,11 @@ def pack(source,destination,checkpoint,profile="absolute",block_size=8<<20,page_
         owner.write(str(os.getpid())+"\n");owner.flush();os.fsync(owner.fileno())
     class Pause(Exception):pass
     try:
-        with Journal(journal,config) as saved,tempfile.TemporaryDirectory(prefix=".ghx-resume-",dir=dest.parent) as tmp:
+        with (AdaptiveJournal if adaptive else Journal)(journal,config) as saved,tempfile.TemporaryDirectory(prefix=".ghx-resume-",dir=dest.parent) as tmp:
             candidate=Path(tmp)/"candidate.ghx"
             expected=hashlib.sha256();raw=bytearray();count=total=0
             bounds=ghx_index.Bounds()
-            cache=ghx_segment.WindowCache(lambda data:ghx.compress(data,profile))
+            cache=ghx_segment.WindowCache(lambda data:ghx.compress(data,profile),adaptive)
             try:
                 with source.open(encoding="utf-8") as src,candidate.open("wb") as out, \
                      tempfile.TemporaryFile(dir=tmp) as pages,tempfile.TemporaryFile(dir=tmp) as entries, \
@@ -123,13 +177,22 @@ def pack(source,destination,checkpoint,profile="absolute",block_size=8<<20,page_
                         nonlocal count,bounds
                         if not count:return
                         data=bytes(raw);item=saved.recover(data,count)
-                        if item is None:
-                            _,_,codec,packed=cache.choose(data,count)[0]
-                            require(ghx.decompress(codec,packed,len(data))==data,"new compression inverse mismatch")
-                            saved.append(data,count,codec,packed)
-                        else:codec,packed=item
-                        spool.append(out.tell(),bounds.values() if indexed else None)
-                        paged.write_block(out,codec,count,len(data),ghx.digest(data),packed,compact)
+                        if adaptive:
+                            if item is None:
+                                parts=cache.choose(data,count)
+                                saved.append(data,count,parts)
+                            else:parts=item
+                        else:
+                            if item is None:
+                                _,_,codec,packed=cache.choose(data,count)[0]
+                                require(ghx.decompress(codec,packed,len(data))==data,"new compression inverse mismatch")
+                                saved.append(data,count,codec,packed)
+                            else:codec,packed=item
+                            parts=((data,count,codec,packed),)
+                        for part,rows,codec,packed in parts:
+                            entry=(bounds.values() if len(parts)==1 else ghx_segment.bounds(part,ghx.decode_json,ghx_index.Bounds)) if indexed else None
+                            spool.append(out.tell(),entry)
+                            paged.write_block(out,codec,rows,len(part),ghx.digest(part),packed,compact)
                         raw.clear();count=0;bounds=ghx_index.Bounds()
                         if stop_after is not None and saved.new>=stop_after:raise Pause()
                     def emit(section,note):
@@ -167,11 +230,12 @@ def main():
     parser.add_argument("--no-index",action="store_true");parser.add_argument("--noncompact",action="store_true")
     parser.add_argument("--section-rows",type=int);parser.add_argument("--group-width",type=int,choices=(0,16,64,256),default=0)
     parser.add_argument("--max-notes",type=int,default=ghx.DEFAULT_LIMIT)
-    parser.add_argument("--stop-after-blocks",type=int,help="pause after this many newly committed blocks")
+    parser.add_argument("--adaptive-blocks",action="store_true")
+    parser.add_argument("--stop-after-blocks",type=int,help="pause after this many newly committed input windows")
     a=parser.parse_args()
     try:
         print(json.dumps(pack(a.source,a.destination,a.checkpoint,a.profile,a.block_size,a.page_rows,not a.no_index,
-                              not a.noncompact,a.section_rows,a.group_width,a.max_notes,stop_after=a.stop_after_blocks)))
+                              not a.noncompact,a.section_rows,a.group_width,a.max_notes,stop_after=a.stop_after_blocks,adaptive=a.adaptive_blocks)))
         return 0
     except (ValueError,OSError,EOFError) as e:parser.exit(1,"GHX resume: "+str(e)+"\n")
 if __name__=="__main__":raise SystemExit(main())
