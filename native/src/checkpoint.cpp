@@ -4,6 +4,7 @@
 #include <rapidjson/writer.h>
 #include <rapidjson/stringbuffer.h>
 #include <sstream>
+#include <random>
 #include <rapidjson/document.h>
 #include <openssl/evp.h>
 #include <algorithm>
@@ -320,6 +321,117 @@ PrefixRecovery commit_prefix_workspace(const fs::path& work){
     {Stream candidate(next_path,true);candidate.sync();}
     replace_state(next_path,current_path);sync_directory(work);
     return result;
+}
+void init_prefix_workspace(const fs::path& source,const fs::path& stage,const fs::path& index,
+                           const fs::path& work,const fs::path& executable,const PrefixInitOptions& options){
+    for(const auto& input:{source,stage,index,executable})outside(work,input);
+    check(options.block_size && options.block_size<=max_block && options.page_rows>=1 && options.page_rows<=4096 &&
+          options.section_rows<=4096 && (options.group_width==0 || options.group_width==16 || options.group_width==64 || options.group_width==256),
+          "invalid native checkpoint initialization options");
+    rapidjson::Document doc(rapidjson::kObjectType);auto& a=doc.GetAllocator();V config(rapidjson::kObjectType);
+    auto string=[&](const char* name,const S& value){V key(name,a),v(value.data(),static_cast<rapidjson::SizeType>(value.size()),a);config.AddMember(key,v,a);};
+    auto integer=[&](const char* name,U value){V key(name,a),v;v.SetUint64(value);config.AddMember(key,v,a);};
+    auto flag=[&](const char* name,bool value){V key(name,a),v(value);config.AddMember(key,v,a);};
+    auto source_hash=fingerprint(source),stage_hash=fingerprint(stage),index_hash=fingerprint(index),encoder_hash=fingerprint(executable);
+    string("profile",options.profile);(void)profile(config["profile"]);
+    string("source_sha256",source_hash);string("stage_sha256",stage_hash);string("index_sha256",index_hash);string("encoder_sha256",encoder_hash);
+    string("encoder","native-prefix-v1");string("partition","gxsi-chunks");integer("schema",1);integer("prefix_schema",1);
+    integer("block_size",options.block_size);integer("page_rows",options.page_rows);integer("group_width",options.group_width);integer("max_notes",options.max_notes);
+    bool compact=options.compact || options.group_width || options.section_rows;
+    flag("indexed",options.indexed);flag("compact",compact);flag("adaptive",options.adaptive);
+    if(options.section_rows)integer("section_rows",options.section_rows);else config.AddMember("section_rows",V(rapidjson::kNullType),a);
+    StageIndex input(stage,index);input.verify(source,options.max_notes);
+    check(fingerprint(source)==source_hash && fingerprint(stage)==stage_hash && fingerprint(index)==index_hash &&
+          fingerprint(executable)==encoder_hash,"checkpoint input changed during initialization");
+    check(fs::symlink_status(work).type()==fs::file_type::not_found && fs::create_directory(work),"workspace must be a new directory");
+    Lock lock(work);
+    S header="GHX1";le32(header,options.group_width?8:options.section_rows?6:compact?4:3);
+    auto create=[&](const char* name,std::string_view data){
+        auto path=work/name;std::ofstream f(path,std::ios::binary);
+        check(bool(f),"cannot initialize checkpoint file");
+        f.write(data.data(),static_cast<std::streamsize>(data.size()));f.close();check(bool(f),"checkpoint initialization write failed");
+        Stream stream(path,true);stream.sync();Digest hash;hash.update(data.data(),data.size());auto text=hash.finish();
+        V desc(rapidjson::kArrayType),length,digest;length.SetUint64(data.size());digest.SetString(text.data(),static_cast<rapidjson::SizeType>(text.size()),a);
+        desc.PushBack(length,a);desc.PushBack(digest,a);return desc;
+    };
+    auto prefix=create("prefix.bin",header),rows=create("rows.bin",std::string_view(""));
+    doc.AddMember("config",config,a);doc.AddMember("chunk",0,a);doc.AddMember("notes",0,a);doc.AddMember("blocks",0,a);
+    doc.AddMember("prefix",prefix,a);doc.AddMember("rows",rows,a);
+    publish_state(work,doc);
+}
+PrefixFinal finalize_prefix_workspace(const fs::path& source,const fs::path& stage,const fs::path& index,
+                                    const fs::path& work,const fs::path& destination,const fs::path& executable){
+    for(const auto& input:{source,stage,index,executable,destination})outside(work,input);
+    check(fs::symlink_status(destination).type()==fs::file_type::not_found,"destination already exists");
+    Lock lock(work);State state(work/"state.json");
+    check(state.schema==1,"native finalization requires schema 1");
+    const auto& config=member(state.json,"config");
+    check(string_value(member(config,"encoder"))=="native-prefix-v1" &&
+          string_value(member(config,"partition"))=="gxsi-chunks","native encoder workspace required");
+    auto unchanged=[&](){
+        check(fingerprint(source)==sha(member(config,"source_sha256")) && fingerprint(stage)==sha(member(config,"stage_sha256")) &&
+              fingerprint(index)==sha(member(config,"index_sha256")) && fingerprint(executable)==sha(member(config,"encoder_sha256")),
+              "checkpoint input or encoder fingerprint mismatch");
+    };
+    unchanged();WriterOptions opts;
+    opts.page_rows=static_cast<std::size_t>(uint(member(config,"page_rows")));
+    opts.directory_groups=static_cast<std::size_t>(uint(member(config,"group_width")));
+    const auto& section=member(config,"section_rows");opts.section_rows=section.IsNull()?0:static_cast<std::size_t>(uint(section));
+    opts.compact_blocks=boolean(member(config,"compact"));opts.indexed=boolean(member(config,"indexed"));
+    opts.max_notes=uint(member(config,"max_notes"));
+    StageIndex input(stage,index);input.verify(source,opts.max_notes);
+    check(state.chunks==input.chunks() && state.notes==input.notes(),"checkpoint not complete");
+    {auto streams=open_streams(work,state,false);(void)verify(streams,state);}
+    // The source prefix and rows are not modified; only committed extents are copied.
+    auto parent=destination.parent_path();if(parent.empty())parent=".";
+    std::random_device rng;fs::path dir;
+    for(unsigned i=0;i<32;++i){auto candidate=parent/(".ghx-final-"+std::to_string(rng())+"-"+std::to_string(rng()));
+        if(fs::create_directory(candidate)){dir=candidate;break;}}
+    check(!dir.empty(),"cannot create finalization directory");
+    struct Cleanup{fs::path path;~Cleanup(){std::error_code ec;fs::remove_all(path,ec);}}cleanup{dir};
+    auto candidate=dir/"chart.ghx";Digest expected,expected_sections;S skeleton;
+    U seen=0,sections=0;
+    {
+        std::ifstream prefix(work/"prefix.bin",std::ios::binary),rows(work/"rows.bin",std::ios::binary);
+        std::ofstream out(candidate,std::ios::binary);check(bool(prefix)&&bool(rows)&&bool(out),"cannot open finalization streams");
+        Writer writer(out,opts);
+        writer.adopt_prefix(prefix,rows,state.files.at("prefix").length,state.files.at("rows").length,state.notes,state.blocks);
+        skeleton=stage_skeleton(input,writer,opts.section_rows,[&](const NoteRecord& n){
+            S header;le32(header,n.section);le32(header,n.json.size());expected.update(header.data(),header.size());expected.update(n.json.data(),n.json.size());++seen;
+        },[&](std::uint32_t ordinal,std::string_view payload){
+            check(ordinal==sections,"final section ordinal mismatch");
+            if(opts.section_rows){
+                char delimiter=sections%opts.section_rows?',':'[';expected_sections.update(&delimiter,1);
+                expected_sections.update(payload.data(),payload.size());
+                if((sections+1)%opts.section_rows==0 || sections+1==input.sections())expected_sections.update("]",1);
+            }
+            ++sections;
+        });
+        check(seen==state.notes && sections==input.sections() && writer.finish(skeleton)==state.notes,"final checkpoint count mismatch");
+        out.close();check(bool(out),"final checkpoint write failed");
+    }
+    Digest actual,actual_sections;
+    {
+        Reader reader(candidate);
+        check(reader.revision()==state.revision && reader.blocks()==state.blocks && reader.sections()==sections &&
+              reader.indexed()==opts.indexed && reader.directory_page_rows()==opts.page_rows &&
+              reader.section_page_rows()==opts.section_rows && reader.directory_group_width()==opts.directory_groups &&
+              reader.chart_json()==skeleton,"final checkpoint metadata mismatch");
+        check(reader.visit_all([&](const NoteRecord& n){
+            S header;le32(header,n.section);le32(header,n.json.size());actual.update(header.data(),header.size());actual.update(n.json.data(),n.json.size());
+        },opts.max_notes)==state.notes && actual.finish()==expected.finish(),"final ordered record digest mismatch");
+        if(opts.section_rows){
+            for(U i=0;i<reader.section_pages();++i){auto data=reader.section_page_json(i);actual_sections.update(data.data(),data.size());}
+            check(actual_sections.finish()==expected_sections.finish(),"final section digest mismatch");
+        }
+    }
+    {Stream file(candidate,true);file.sync();}
+    unchanged();
+    // Reverify original committed prefixes before publication, including
+    // changes during copying. The private workspace lock remains held.
+    {auto streams=open_streams(work,state,false);(void)verify(streams,state);}
+    auto bytes=fs::file_size(candidate);fs::create_hard_link(candidate,destination);sync_directory(parent);
+    return {state.notes,state.blocks,bytes,expected.finish()};
 }
 PrefixAdvance advance_prefix_workspace(const fs::path& source,const fs::path& stage,const fs::path& index,
                                       const fs::path& work,const fs::path& executable,unsigned workers,U stop_after){

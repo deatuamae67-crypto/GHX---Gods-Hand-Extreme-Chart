@@ -1,4 +1,5 @@
 #include "ghx/writer.hpp"
+#include "ghx/stage_index.hpp"
 #include "ghx/temporal.hpp"
 #include "limits.hpp"
 #include <rapidjson/document.h>
@@ -168,6 +169,23 @@ struct Temp {
     }
     ~Temp(){std::error_code ec;std::filesystem::remove_all(dir,ec);}
 };
+}
+S stage_skeleton(StageIndex& stage,Writer& writer,std::size_t section_rows,const NoteVisitor& note,
+                 const std::function<void(std::uint32_t,V)>& section){
+    std::istringstream input{S(stage.root_json())};RecordDigest unused1,unused2;
+    Parser parser(input,writer,unused1,unused2,section_rows);
+    return parser.parse([&](){
+        S skeletons="[";U count=0;
+        for(U i=0;i<stage.chunks();++i)stage.visit_chunk(i,note,[&](std::uint32_t ordinal,V payload){
+            check(ordinal==count,"stage section order mismatch");
+            if(section)section(ordinal,payload);
+            if(section_rows)writer.append_section(ordinal,payload);
+            else{if(count)append(skeletons,",",limits::manifest_bytes());append(skeletons,payload,limits::manifest_bytes());}
+            ++count;
+        });
+        check(count==stage.sections(),"stage section count mismatch");
+        append(skeletons,"]",limits::manifest_bytes());return skeletons;
+    });
 }
 using StageReplay=std::function<S(Writer&,RecordDigest&,RecordDigest&,std::size_t)>;
 static U pack_json_impl(const std::filesystem::path& source,const std::filesystem::path& destination,WriterOptions options,const std::function<void()>& before_publish,const StageReplay& staged={}) {

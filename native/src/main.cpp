@@ -85,6 +85,8 @@ void usage() {
     std::cerr << "Usage: ghx-native pack chart.json chart.ghx [--profile fast|balanced|max|v11-absolute|v12-absolute|v13-absolute|v14-absolute|v20-absolute|v21-absolute|v22-absolute|v23-absolute|v25-absolute|v26-absolute|v38-absolute|absolute] [--indexed] [--compressed-manifest] [--page-rows N | --optimize-layouts] [--compact-blocks | --optimize-headers] [--section-rows N | --section-targets N N ...] [--group-targets 16 64 256] [--train-models | --force-trained] [--adaptive-blocks | --optimize-segments] [--workers N] [--no-block-cache] [--checkpoint PATH] [--stage PATH] [--stop-after-blocks N] [--block-size N | --optimize-blocks N N ...] [--max-notes N]\n"
               << "       ghx-native stage-index-verify SOURCE STAGE INDEX [--max-notes N]\n"
               << "       ghx-native stage-index-records SOURCE STAGE INDEX BEGIN END [--trusted-index] [--max-notes N]\n"
+              << "       ghx-native checkpoint-init SOURCE STAGE INDEX WORKSPACE [--profile PROFILE] [--block-size N] [--page-rows N] [--section-rows N] [--group-width N] [--no-index] [--noncompact] [--adaptive-blocks] [--max-notes N]\n"
+              << "       ghx-native checkpoint-finalize SOURCE STAGE INDEX WORKSPACE DESTINATION\n"
               << "       ghx-native checkpoint-advance SOURCE STAGE INDEX WORKSPACE [--workers N] [--stop-after-chunks N]\n"
               << "       ghx-native checkpoint-verify|checkpoint-recover|checkpoint-commit WORKSPACE\n"
               << "       ghx-native serve-prefix-chunks [same encoding options as encode-prefix-chunk]\n"
@@ -129,6 +131,35 @@ int main(int argc,char** argv) {
             out << "{\"actual_notes\":" << result.notes << ",\"sections\":" << result.sections
                 << ",\"chunks_read\":" << result.chunks << ",\"event_bytes_read\":" << result.event_bytes
                 << ",\"valid\":true}\n";return 0;
+        }
+        if(command=="checkpoint-init"){
+            if(argc<6)throw std::runtime_error("missing checkpoint initialization paths");
+            ghx::PrefixInitOptions opts;
+            for(int i=6;i<argc;){
+                std::string_view flag=argv[i++];
+                if(flag=="--no-index")opts.indexed=false;
+                else if(flag=="--noncompact")opts.compact=false;
+                else if(flag=="--adaptive-blocks")opts.adaptive=true;
+                else{
+                    if(i>=argc)throw std::runtime_error("missing checkpoint option value");
+                    std::string_view value=argv[i++];
+                    if(flag=="--profile")opts.profile=std::string(value);
+                    else if(flag=="--block-size")opts.block_size=number(value);
+                    else if(flag=="--page-rows")opts.page_rows=number(value);
+                    else if(flag=="--section-rows")opts.section_rows=number(value);
+                    else if(flag=="--group-width")opts.group_width=number(value);
+                    else if(flag=="--max-notes")opts.max_notes=number(value);
+                    else throw std::runtime_error("invalid checkpoint initialization option");
+                }
+            }
+            ghx::init_prefix_workspace(argv[2],argv[3],argv[4],argv[5],argv[0],opts);
+            std::cout << "{\"initialized\":true,\"valid\":true}\n";return 0;
+        }
+        if(command=="checkpoint-finalize"){
+            if(argc!=7)throw std::runtime_error("expected checkpoint finalization paths");
+            auto result=ghx::finalize_prefix_workspace(argv[2],argv[3],argv[4],argv[5],argv[6],argv[0]);
+            std::cout << "{\"actual_notes\":" << result.notes << ",\"blocks\":" << result.blocks
+                      << ",\"bytes\":" << result.bytes << ",\"record_sha256\":\"" << result.record_sha256 << "\",\"valid\":true}\n";return 0;
         }
         if(command=="checkpoint-advance"){
             if(argc<6)throw std::runtime_error("missing indexed checkpoint arguments");

@@ -1,6 +1,7 @@
 #include "ghx/writer.hpp"
 #include "ghx/temporal.hpp"
 #include "limits.hpp"
+#include <rapidjson/document.h>
 #include <openssl/sha.h>
 #include <openssl/evp.h>
 #include <cstdio>
@@ -702,6 +703,44 @@ void Writer::append_section(std::uint32_t section,V skeleton){
     try{
         check(bool(p.section_spool),"section paging is not enabled");
         p.section_spool->append(section,skeleton);
+    }catch(...){p.failed=true;throw;}
+}
+void Writer::adopt_prefix(std::istream& prefix,std::istream& rows,U prefix_bytes,U row_bytes,U notes,U blocks){
+    auto& p=*impl_;
+    check(!p.finished && !p.failed && p.spool && p.position==8 && !p.total && !p.rows && !p.spool->blocks &&
+          !p.options.models && prefix_bytes>=8 && notes<=p.options.max_notes && blocks<=notes,
+          "invalid prefix adoption");
+    try{
+        auto read=[](std::istream& in,std::size_t n){
+            S data(n,'\0');check(bool(in.read(data.data(),static_cast<std::streamsize>(n))),"truncated saved prefix or row");return data;
+        };
+        S expected="GHX1";le(expected,p.options.directory_groups?8:p.section_spool?6:p.options.compact_blocks?4:3);
+        check(read(prefix,8)==expected,"saved prefix revision mismatch");
+        U left=prefix_bytes-8;
+        while(left){auto data=read(prefix,static_cast<std::size_t>(std::min<U>(left,1u<<20)));p.write(data);left-=data.size();}
+        U used=0,previous=0;
+        for(U i=0;i<blocks;++i){
+            check(row_bytes-used>=4,"truncated saved row length");auto head=read(rows,4);used+=4;U n=0;
+            for(unsigned j=0;j<4;++j)n|=U(static_cast<unsigned char>(head[j]))<<(8*j);
+            check(n && n<=max_block && n<=row_bytes-used,"invalid saved row extent");
+            auto data=read(rows,static_cast<std::size_t>(n));used+=n;
+            rapidjson::Document d;d.Parse<rapidjson::kParseValidateEncodingFlag|rapidjson::kParseIterativeFlag>(data.data(),data.size());
+            check(!d.HasParseError() && d.IsArray() && d.Size()==2 && d[0].IsUint64(),"invalid saved row");
+            U offset=d[0].GetUint64();
+            check(offset>previous && offset<prefix_bytes && (i || offset==8),"invalid saved block offset");
+            std::array<S,3> bounds{};
+            if(p.options.indexed){
+                check(d[1].IsArray() && d[1].Size()==3,"invalid saved indexed bounds");
+                for(unsigned j=0;j<3;++j){
+                    const auto& value=d[1][j];check(value.IsString() && value.GetStringLength()>0 && value.GetStringLength()<=max_note,"invalid saved bound");
+                    bounds[j].assign(value.GetString(),value.GetStringLength());
+                    check(bounds[j].find_first_not_of("0123456789eE+-.")==S::npos,"invalid saved decimal bound");
+                }
+            }else check(d[1].IsNull(),"unexpected saved index bounds");
+            p.spool->append(offset,bounds);previous=offset;
+        }
+        check(used==row_bytes && (blocks || prefix_bytes==8),"saved prefix/row count mismatch");
+        p.total=notes;
     }catch(...){p.failed=true;throw;}
 }
 U Writer::finish(V skeleton) {

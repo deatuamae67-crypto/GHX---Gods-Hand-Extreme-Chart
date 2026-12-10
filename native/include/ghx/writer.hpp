@@ -42,11 +42,18 @@ public:
     // Revision 6: one section skeleton in ordinal order, after its notes.
     void append_section(std::uint32_t section,std::string_view skeleton);
     std::uint64_t finish(std::string_view skeleton);
+    // Adopt a verified, complete ordinary physical prefix and its row log.
+    // Requires a fresh paged writer; caller must independently verify output.
+    void adopt_prefix(std::istream& prefix,std::istream& rows,std::uint64_t prefix_bytes,
+                      std::uint64_t row_bytes,std::uint64_t notes,std::uint64_t blocks);
 private:
     friend EditResult write_edited_archive(Reader&,std::ostream&,const std::vector<EditOperation>&,WriterOptions);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
+class StageIndex;
+std::string stage_skeleton(StageIndex&,Writer&,std::size_t section_rows,const NoteVisitor&,
+                           const std::function<void(std::uint32_t,std::string_view)>&);
 // Convert a Psych JSON source incrementally to a new GHX path. Destination
 // must not exist. Validates the completed temporary file before publication.
 std::uint64_t pack_json(const std::filesystem::path&, const std::filesystem::path&, WriterOptions={});
