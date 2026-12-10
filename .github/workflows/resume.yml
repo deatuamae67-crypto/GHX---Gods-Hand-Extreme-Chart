@@ -8,6 +8,7 @@ on:
       - 'ghx_prefix_resume.py'
       - 'tests/test_prefix_resume.py'
       - 'tests/test_persistent_pages.py'
+      - 'tests/test_stage_io.py'
       - 'tests/test_stage_index.py'
       - 'tests/test_stage.py'
       - 'tests/test_resume.py'
@@ -35,4 +36,5 @@ jobs:
       - run: python -m unittest discover -s tests -p test_stage_index.py -v
       - run: python -m unittest discover -s tests -p test_prefix_resume.py -v
       - run: python -m unittest discover -s tests -p test_persistent_pages.py -v
+      - run: python -m unittest discover -s tests -p test_stage_io.py -v
       - run: python ghx_resume.py --help

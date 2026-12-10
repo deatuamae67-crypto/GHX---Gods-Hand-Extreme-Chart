@@ -440,8 +440,13 @@ def pack(source,stage,index,destination,workspace,profile="absolute",block_size=
                             metadata_expected=sections
                         def record_digest(section,payload):
                             expected.update(ghx.RECORD.pack(section,len(payload)));expected.update(payload)
-                        with ghx_stage.Stage(stage,bytes.fromhex(config["source_sha256"]),max_notes) as staged:
-                            chart=staged.replay(record_digest,metadata_expected.append if metadata_expected is not None else None,check_notes=True)
+                        # All replay outputs are private and disposable. Fuse
+                        # event authentication, full-stage hash and expected
+                        # ordered-record digest in one final scan.
+                        with ghx_stage.Stage(stage,bytes.fromhex(config["source_sha256"]),max_notes,
+                                             defer_event_verification=True) as staged:
+                            chart=staged.replay(record_digest,metadata_expected.append if metadata_expected is not None else None,
+                                                check_notes=True,expected_stage_sha256=bytes.fromhex(config["stage_sha256"]))
                         if durable is not None and metadata_expected is not None:metadata_expected.flush()
                         spool.finish(out,chart,notes,sections,group_width);sync(out)
                     result=validate_paged.validate(candidate,max_notes)

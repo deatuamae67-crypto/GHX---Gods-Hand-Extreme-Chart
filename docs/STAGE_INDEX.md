@@ -44,3 +44,7 @@ CI pending.
 ## Persistent prefix use (v0.62)
 
 See [PREFIX_RESUME.md](PREFIX_RESUME.md). Corrected malformed JSON in the original index fixture (missing closing notes-array bracket); v0.61 index tests failed before indexing on both platforms. Rerun pending. The new Python path retains physical frame prefixes and exact row logs and resumes at committed GXSI chunk boundaries. It still rebuilds compressed directory pages and performs full final stage validation.
+
+## Bounded authenticated snapshots (v0.67)
+
+Selected chunks up to 8 MiB are read once into a bounded byte snapshot, SHA-256 verified before callbacks, then parsed from those exact bytes. Larger chunks (possible for metadata) retain streaming two-pass verification. `event_bytes_read` now counts actual selected stage bytes (one or two passes as appropriate). Full index verification no longer repeats the separate Stage constructor event scan: the canonical entries scan verifies event grammar, counts, boundaries and whole event SHA-256, with full stage and source fingerprints still checked before and after. No index wire change. CI pending.

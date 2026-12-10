@@ -24,35 +24,42 @@ def require(ok,msg):
     if not ok:raise ValueError(msg)
 
 class Stage:
-    def __init__(self,path,source_digest,max_notes=ghx.DEFAULT_LIMIT):
+    def __init__(self,path,source_digest,max_notes=ghx.DEFAULT_LIMIT,*,defer_event_verification=False):
         require(type(max_notes) is int and 0<=max_notes<2**64,"invalid stage note budget")
         require(isinstance(source_digest,bytes) and len(source_digest)==32,"invalid source fingerprint")
+        require(type(defer_event_verification) is bool,"invalid stage verification policy")
         self.f=open(path,"rb")
         try:
             f=self.f;length=f.seek(0,2)
             require(length>=HEADER.size+FOOTER.size+1,"truncated stage")
-            f.seek(0);magic,binding=HEADER.unpack(ghx.exact_read(f,HEADER.size))
+            f.seek(0);self.header=ghx.exact_read(f,HEADER.size);magic,binding=HEADER.unpack(self.header)
             require(magic==MAGIC and binding==source_digest,"stage/source mismatch")
             f.seek(length-FOOTER.size)
-            tag,self.end,n,self.notes,self.sections,self.event_hash,root_hash=FOOTER.unpack(ghx.exact_read(f,FOOTER.size))
+            self.footer=ghx.exact_read(f,FOOTER.size)
+            tag,self.end,n,self.notes,self.sections,self.event_hash,root_hash=FOOTER.unpack(self.footer)
             require(tag==b"GXSE" and HEADER.size<=self.end and 0<n<=ghx.manifest_budget()
                     and self.end+n+FOOTER.size==length and self.notes<=max_notes
                     and self.sections<=2**32,"invalid stage footer")
-            f.seek(self.end);root=ghx.exact_read(f,n)
+            f.seek(self.end);root=ghx.exact_read(f,n);self.root_bytes=root
             require(ghx.digest(root)==root_hash,"stage root hash mismatch")
             self.chart=ghx.decode_json(root)
             require(not ghx.sections_of(self.chart),"stage root must omit section skeletons")
             # Verify all event bytes before a resumed compressor can modify its journal.
-            f.seek(HEADER.size);h=hashlib.sha256();left=self.end-HEADER.size
-            while left:
-                chunk=ghx.exact_read(f,min(left,1<<20));h.update(chunk);left-=len(chunk)
-            require(h.digest()==self.event_hash,"stage event hash mismatch")
+            # Deferred mode is only for a transactional final replay: its
+            # callbacks must be discarded on any failure. Ordinary readers
+            # still authenticate the entire event region before callbacks.
+            if not defer_event_verification:
+                f.seek(HEADER.size);h=hashlib.sha256();left=self.end-HEADER.size
+                while left:
+                    chunk=ghx.exact_read(f,min(left,1<<20));h.update(chunk);left-=len(chunk)
+                require(h.digest()==self.event_hash,"stage event hash mismatch")
             self.max_notes=max_notes
         except BaseException:self.f.close();raise
     def __enter__(self):return self
     def __exit__(self,*args):self.f.close()
-    def replay(self,emit_raw,emit_section=None,*,check_notes=False):
+    def replay(self,emit_raw,emit_section=None,*,check_notes=False,expected_stage_sha256=None):
         f=self.f;f.seek(HEADER.size);h=hashlib.sha256()
+        full=hashlib.sha256(self.header) if expected_stage_sha256 is not None else None
         seen=section=0;has_notes=False;skeletons=[]
         while f.tell()<self.end:
             require(self.end-f.tell()>=EVENT.size,"truncated stage event")
@@ -61,6 +68,7 @@ class Stage:
                     0<n<=(ghx.MAX_NOTE if kind==NOTE else ghx.manifest_budget()) and n<=self.end-f.tell(),
                     "invalid stage event extent or ordinal")
             payload=ghx.exact_read(f,n);h.update(head);h.update(payload)
+            if full is not None:full.update(head);full.update(payload)
             if kind==NOTE:
                 require(seen<self.notes and seen<self.max_notes,"stage note count exceeded")
                 if check_notes:
@@ -77,6 +85,9 @@ class Stage:
                 require(section<=self.sections,"stage section count exceeded")
         require(seen==self.notes and section==self.sections and not has_notes and h.digest()==self.event_hash,
                 "stage event digest/count mismatch")
+        if full is not None:
+            full.update(self.root_bytes);full.update(self.footer)
+            require(full.digest()==expected_stage_sha256,"stage fingerprint mismatch during replay")
         # Return fresh root data; replay may be called repeatedly.
         chart=ghx.decode_json(ghx.encode_json(self.chart).encode())
         chart["song"]["notes"]=skeletons

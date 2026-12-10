@@ -4,6 +4,7 @@ This is an auxiliary file, not a GHX codec or a restartable parser state.
 """
 import argparse
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -21,6 +22,9 @@ HEADER=struct.Struct("<8sQ40s100s32sQ")
 ENTRY=struct.Struct("<QQQQQQBB32s")
 FOOTER=struct.Struct("<4sQ32s")
 TARGETS=(65536,1048576,8388608)
+# A bounded snapshot authenticates the exact bytes that callbacks consume.
+# Larger metadata events retain the existing streaming two-pass fallback.
+SNAPSHOT_LIMIT=8<<20
 require=st.require
 
 def read(f,n):return ghx.exact_read(f,n)
@@ -116,7 +120,8 @@ class Index:
         require(type(max_notes) is int and 0<=self.binding[4]<=max_notes<2**64,"note budget exceeded")
         initial=train_models.fingerprint(source)
         require(st.HEADER.unpack(self.binding[1])[1]==initial,"stage source mismatch")
-        with st.Stage(source_digest=initial,path=self.stage.name,max_notes=max_notes):pass
+        # entries() below already verifies every event and the entire event
+        # hash. The root and extents were verified by binding() at open.
         require(train_models.fingerprint(self.stage.name)==self.stage_hash,"full stage hash mismatch")
         count=0
         for row in entries(self.stage,self.binding,self.target):
@@ -138,16 +143,26 @@ class Index:
         require(lo<self.count,"missing indexed note")
         row=self.entry(lo);require(row[2]<=ordinal<row[3],"index note gap")
         return lo
-    def visit_chunk(self,i,note_visitor,section_visitor):
-        """Visit every event in one verified chunk, including empty sections."""
-        a,z,n0,n1,s0,s1,p0,p1,digest=self.entry(i);f=self.stage
-        f.seek(a);h=hashlib.sha256();left=z-a
+    def authenticated_chunk(self,a,z,digest):
+        """Return stream, logical end and physical stage bytes read."""
+        f=self.stage;f.seek(a)
+        if z-a<=SNAPSHOT_LIMIT:
+            snapshot=read(f,z-a)
+            require(ghx.digest(snapshot)==digest,"indexed chunk hash mismatch")
+            return io.BytesIO(snapshot),z-a,z-a
+        h=hashlib.sha256();left=z-a
         while left:
             data=read(f,min(left,1<<20));h.update(data);left-=len(data)
         require(h.digest()==digest,"indexed chunk hash mismatch")
-        f.seek(a);h=hashlib.sha256();seen=n0;section=s0;pending=bool(p0)
-        while f.tell()<z:
-            head,kind,data=event(f,z,section,pending)
+        f.seek(a);return f,z,2*(z-a)
+
+    def visit_chunk(self,i,note_visitor,section_visitor):
+        """Visit every event in one verified chunk, including empty sections."""
+        a,z,n0,n1,s0,s1,p0,p1,digest=self.entry(i)
+        f,end,bytes_read=self.authenticated_chunk(a,z,digest)
+        h=hashlib.sha256();seen=n0;section=s0;pending=bool(p0)
+        while f.tell()<end:
+            head,kind,data=event(f,end,section,pending)
             h.update(head);h.update(data)
             if kind==st.NOTE:
                 require(seen<n1,"indexed chunk note count exceeded")
@@ -157,7 +172,7 @@ class Index:
                 section_visitor(section,data);section+=1;pending=False
         require(seen==n1 and section==s1 and pending==bool(p1) and h.digest()==digest,
                 "indexed chunk coverage or digest mismatch")
-        return {"actual_notes":n1-n0,"sections":s1-s0,"event_bytes_read":2*(z-a)}
+        return {"actual_notes":n1-n0,"sections":s1-s0,"event_bytes_read":bytes_read}
 
     def records(self,begin,end,visitor,*,max_notes=ghx.DEFAULT_LIMIT):
         """Read an interval from an immutable, previously fully verified pair.
@@ -172,14 +187,11 @@ class Index:
         while i<self.count:
             a,z,n0,n1,s0,s1,p0,p1,digest=self.entry(i)
             if n0>=end:break
-            # Authenticate the entire selected byte interval before callbacks.
-            f.seek(a);h=hashlib.sha256();left=z-a
-            while left:
-                data=read(f,min(left,1<<20));h.update(data);left-=len(data)
-            require(h.digest()==digest,"indexed chunk hash mismatch")
-            f.seek(a);h=hashlib.sha256();seen=n0;section=s0;pending=bool(p0)
-            while f.tell()<z:
-                head,kind,data=event(f,z,section,pending)
+            # Authenticate exactly the selected bytes before callbacks.
+            f,chunk_end,charged=self.authenticated_chunk(a,z,digest)
+            h=hashlib.sha256();seen=n0;section=s0;pending=bool(p0)
+            while f.tell()<chunk_end:
+                head,kind,data=event(f,chunk_end,section,pending)
                 h.update(head);h.update(data)
                 if kind==st.NOTE:
                     require(seen<n1,"indexed chunk note count exceeded")
@@ -191,7 +203,7 @@ class Index:
                     section+=1;pending=False
             require(seen==n1 and section==s1 and pending==bool(p1) and h.digest()==digest,
                     "indexed chunk coverage or digest mismatch")
-            chunks+=1;bytes_read+=2*(z-a);i+=1
+            chunks+=1;bytes_read+=charged;i+=1
             if n1>=end:break
         require(emitted==end-begin,"indexed range count mismatch")
         return {"actual_notes":emitted,"chunks_read":chunks,"event_bytes_read":bytes_read}

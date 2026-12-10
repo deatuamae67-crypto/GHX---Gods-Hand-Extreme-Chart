@@ -389,3 +389,7 @@ v0.64 resume, adaptive and native section workflows passed; full native/referenc
 ## v0.66 — persistent native worker pool
 
 v0.65 five workflows passed, benchmark archives identical on Windows/Linux. Pipe transport reduced observed total interrupted packing time at 4 workers by 20.0% Windows and 4.8% Linux. Added persistent native PrefixChunkEncoder pool, bounded ordered tasks, shared immutable raw buffers and no-copy physical frame verification. New comparison against async-window control checks exact protocol responses and timing. CI pending; no pool speedup claim and fully native checkpoint manager remains open. See [PREFIX_RESUME.md](PREFIX_RESUME.md).
+
+## v0.67 — eliminate redundant stage scans
+
+v0.66 native/reference passed; separate section scale CI failed before compilation because apt could not locate dependencies on the runner. Pinned that workflow to Ubuntu 24.04; rerun pending. Pool benchmark 24 requests/17406 notes gave 14.3% Windows and 14.1% Linux reduction vs async at four workers, exact response identity. Added authenticated bounded chunk snapshots, eliminated redundant Stage pre-scan in full index verification, fused final stage/record hashing with transactional replay. Final independent GHX and source fingerprint checks preserved. CI pending; fully native checkpoint manager remains open. See [PREFIX_RESUME.md](PREFIX_RESUME.md).
