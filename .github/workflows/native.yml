@@ -31,6 +31,9 @@ on:
       - 'tests/native_resume_conformance.py'
       - 'tests/native_adaptive_resume.py'
       - 'tests/native_stage_conformance.py'
+      - 'tests/native_prefix_resume.py'
+      - 'ghx_prefix_resume.py'
+      - 'ghx_stage_index.py'
       - 'ghx_stage.py'
       - 'tests/test_decoded_cache.py'
       - 'tests/test_window_cache.py'
@@ -89,6 +92,7 @@ jobs:
       - run: PYTHONPATH=. python tests/native_resume_conformance.py build/native/ghx-native
       - run: PYTHONPATH=. python tests/native_adaptive_resume.py build/native/ghx-native
       - run: PYTHONPATH=. python tests/native_stage_conformance.py build/native/ghx-native
+      - run: PYTHONPATH=. python tests/native_prefix_resume.py build/native/ghx-native
       - name: Adaptive segmentation benchmark
         run: python segment_benchmark.py --notes 20000 --native build/native/ghx-native
       - name: Mixed numeric segmentation benchmark
@@ -174,3 +178,4 @@ jobs:
           python tests/native_resume_conformance.py build/native/ghx-native.exe
           python tests/native_adaptive_resume.py build/native/ghx-native.exe
           python tests/native_stage_conformance.py build/native/ghx-native.exe
+          python tests/native_prefix_resume.py build/native/ghx-native.exe

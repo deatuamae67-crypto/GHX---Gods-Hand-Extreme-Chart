@@ -377,3 +377,7 @@ v0.57 and v0.60 native/reference conformance passed. v0.61 stage index tests fai
 ## v0.63 — persistent compressed page spools
 
 v0.62 all five workflows passed, including corrected GXSI and indexed prefix recovery. Opt-in schema-2 prefix workspace persists completed block/section page bytes and directory entries, hashes all committed streams, restores bounded incomplete page rows and uses exact GXSI event callbacks for metadata. Schema 1 preserved. Final independent record and section digest checks remain. See [PREFIX_RESUME.md](PREFIX_RESUME.md). CI pending; C++ port and measured throughput pending. No GHX wire change.
+
+## v0.64 — native indexed compression backend
+
+v0.63 all four workflows passed. Added C++ explicit-record chunk encoder (ordered parallel fixed/adaptive compression, verified physical frame and index row output), optional native backend for existing persistent Python prefix/page workspace and executable binding. Tests cover resumed output identity across workers, rollback, independent record digest and completed chunk reuse. See [PREFIX_RESUME.md](PREFIX_RESUME.md). CI pending; fully native checkpoint management and measured performance remain open. No GHX wire change.

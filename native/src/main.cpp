@@ -36,6 +36,7 @@ void record(const ghx::NoteRecord& note) {
 }
 void usage() {
     std::cerr << "Usage: ghx-native pack chart.json chart.ghx [--profile fast|balanced|max|v11-absolute|v12-absolute|v13-absolute|v14-absolute|v20-absolute|v21-absolute|v22-absolute|v23-absolute|v25-absolute|v26-absolute|v38-absolute|absolute] [--indexed] [--compressed-manifest] [--page-rows N | --optimize-layouts] [--compact-blocks | --optimize-headers] [--section-rows N | --section-targets N N ...] [--group-targets 16 64 256] [--train-models | --force-trained] [--adaptive-blocks | --optimize-segments] [--workers N] [--no-block-cache] [--checkpoint PATH] [--stage PATH] [--stop-after-blocks N] [--block-size N | --optimize-blocks N N ...] [--max-notes N]\n"
+              << "       ghx-native encode-prefix-chunk records.bin frames.bin rows.bin [--profile PROFILE] [--indexed] [--compact-blocks] [--adaptive-blocks] [--workers N] [--block-size N] [--max-notes N]\n"
               << "       ghx-native reframe-groups source.ghx target.ghx [--widths N N ...] [--force] [--max-notes N]\n"
               << "       ghx-native edit source.ghx target.ghx plan.json [--profile fast|balanced|max|absolute] [--block-size N] [--max-notes N] [--compressed-manifest]\n"
               << "       ghx-native embed-hierarchy|extract-hierarchy chart.ghx output.ghx [--max-notes N]\n"
@@ -58,6 +59,61 @@ int main(int argc,char** argv) {
         if(argc==2 && std::string_view(argv[1])=="--help"){usage();return 0;}
         if(argc<3) { usage(); return 2; }
         std::string_view command=argv[1];
+        if(command=="encode-prefix-chunk"){
+            if(argc<5)throw std::runtime_error("missing prefix chunk paths");
+            ghx::WriterOptions options;
+            for(int i=5;i<argc;){
+                std::string_view flag=argv[i++];
+                if(flag=="--indexed")options.indexed=true;
+                else if(flag=="--compact-blocks")options.compact_blocks=true;
+                else if(flag=="--adaptive-blocks")options.adaptive_blocks=true;
+                else{
+                    if(i>=argc)throw std::runtime_error("missing prefix chunk option value");
+                    std::string_view value=argv[i++];
+                    if(flag=="--profile"){
+                        if(value=="fast") options.profile=ghx::CompressionProfile::fast;
+                        else if(value=="balanced") options.profile=ghx::CompressionProfile::balanced;
+                        else if(value=="max") options.profile=ghx::CompressionProfile::maximum;
+                        else if(value=="v11-absolute") options.profile=ghx::CompressionProfile::v11_absolute;
+                        else if(value=="v12-absolute") options.profile=ghx::CompressionProfile::v12_absolute;
+                        else if(value=="v13-absolute") options.profile=ghx::CompressionProfile::v13_absolute;
+                        else if(value=="v14-absolute") options.profile=ghx::CompressionProfile::v14_absolute;
+                        else if(value=="v20-absolute") options.profile=ghx::CompressionProfile::v20_absolute;
+                        else if(value=="v21-absolute") options.profile=ghx::CompressionProfile::v21_absolute;
+                        else if(value=="v22-absolute") options.profile=ghx::CompressionProfile::v22_absolute;
+                        else if(value=="v23-absolute") options.profile=ghx::CompressionProfile::v23_absolute;
+                        else if(value=="v25-absolute") options.profile=ghx::CompressionProfile::v25_absolute;
+                        else if(value=="v26-absolute") options.profile=ghx::CompressionProfile::v26_absolute;
+                        else if(value=="v38-absolute") options.profile=ghx::CompressionProfile::v38_absolute;
+                        else if(value=="absolute") options.profile=ghx::CompressionProfile::absolute;
+                        else throw std::runtime_error("unknown native profile");
+                    }else if(flag=="--workers"){
+                        auto n=number(value);if(n<1 || n>4)throw std::runtime_error("invalid worker count");
+                        options.workers=static_cast<unsigned>(n);
+                    }else if(flag=="--block-size"){
+                        auto n=number(value);if(!n || n>ghx::max_block)throw std::runtime_error("invalid block size");
+                        options.block_size=static_cast<std::size_t>(n);
+                    }else if(flag=="--max-notes")options.max_notes=number(value);
+                    else throw std::runtime_error("unknown prefix chunk option");
+                }
+            }
+            namespace fs=std::filesystem;
+            fs::path input=argv[2],frames=argv[3],rows=argv[4];
+            if(fs::weakly_canonical(input)==fs::weakly_canonical(frames) ||
+               fs::weakly_canonical(input)==fs::weakly_canonical(rows) ||
+               fs::weakly_canonical(frames)==fs::weakly_canonical(rows) ||
+               fs::symlink_status(frames).type()!=fs::file_type::not_found ||
+               fs::symlink_status(rows).type()!=fs::file_type::not_found)
+                throw std::runtime_error("prefix chunk output paths must be fresh and distinct");
+            std::ifstream in(input,std::ios::binary);
+            if(!in)throw std::runtime_error("cannot open explicit records");
+            std::ofstream out(frames,std::ios::binary),log(rows,std::ios::binary);
+            if(!out || !log)throw std::runtime_error("cannot open prefix chunk outputs");
+            auto result=ghx::encode_prefix_chunk(in,out,log,options);
+            out.close();log.close();if(!out || !log)throw std::runtime_error("prefix chunk close failed");
+            std::cout << "{\"actual_notes\":" << result.notes << ",\"blocks\":" << result.blocks
+                      << ",\"bytes\":" << result.bytes << ",\"valid\":true}\n";return 0;
+        }
         if(command=="reframe-groups"){
             if(argc<4)throw std::runtime_error("missing output file");
             std::vector<std::size_t> widths{16,64,256};bool force=false;std::uint64_t limit=ghx::default_note_budget;

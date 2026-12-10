@@ -434,6 +434,67 @@ U write_trained_archive(Reader& reader,std::ostream& out,U limit){
     out.flush();check(bool(out),"archive flush failed");
     return used;
 }
+PrefixChunkResult encode_prefix_chunk(std::istream& in,std::ostream& frames,std::ostream& rows,WriterOptions options){
+    check(options.block_size>0 && options.block_size<=max_block && options.workers>=1 && options.workers<=4 &&
+          !options.models && !options.checkpoint_encoder && !options.checkpoint_recover && !options.checkpoint_commit,
+          "invalid prefix chunk encoder settings");
+    PrefixChunkResult result;S raw;U count=0,previous=0;
+    struct Task {S raw;U count;std::future<std::vector<Result>> future;};
+    std::deque<Task> pending;
+    auto write=[&](std::ostream& out,V bytes){
+        out.write(bytes.data(),static_cast<std::streamsize>(bytes.size()));check(bool(out),"prefix chunk write failed");
+    };
+    auto publish=[&](V input,U n,const std::vector<Result>& parts){
+        std::vector<S> physical;for(const auto& part:parts)physical.push_back(part.bytes);
+        // Verify exact source coverage and recompute index bounds before
+        // emitting any selected physical frame from this window.
+        auto verified=recover_window(input,n,physical,options);
+        for(const auto& part:verified){
+            S row="["+std::to_string(result.bytes)+",";
+            if(options.indexed)row+="[\""+part.bounds[0]+"\",\""+part.bounds[1]+"\",\""+part.bounds[2]+"\"]";
+            else row+="null";
+            row+="]";
+            check(row.size()<=max_block && part.bytes.size()<=std::numeric_limits<U>::max()-result.bytes &&
+                  result.blocks<std::numeric_limits<U>::max(),"prefix chunk output overflow");
+            S length;le(length,row.size());write(rows,length);write(rows,row);
+            write(frames,part.bytes);result.bytes+=part.bytes.size();++result.blocks;
+        }
+    };
+    auto drain=[&](){
+        auto& task=pending.front();auto parts=task.future.get();
+        publish(task.raw,task.count,parts);pending.pop_front();
+    };
+    auto flush=[&](){
+        if(!count)return;
+        S data;data.swap(raw);auto n=count;count=0;
+        if(options.workers==1)publish(data,n,segment(data,n,options));
+        else{
+            auto future=std::async(std::launch::async,[data,n,options](){return segment(data,n,options);});
+            pending.push_back(Task{std::move(data),n,std::move(future)});
+            if(pending.size()>=options.workers)drain();
+        }
+    };
+    while(true){
+        S head(8,'\0');in.read(head.data(),8);auto got=in.gcount();
+        if(got==0 && in.eof() && !in.bad())break;
+        check(got==8 && !in.bad(),"truncated explicit record header");
+        auto integer=[&](std::size_t offset){
+            U value=0;for(unsigned i=0;i<4;++i)value|=U(static_cast<unsigned char>(head[offset+i]))<<(8*i);return value;
+        };
+        auto section=integer(0),n=integer(4);
+        check(n>0 && n<=max_note && n+8<=max_block && result.notes<options.max_notes &&
+              (!result.notes || section>=previous),"invalid explicit record extent, order or budget");
+        S note(static_cast<std::size_t>(n),'\0');
+        check(bool(in.read(note.data(),static_cast<std::streamsize>(n))),"truncated explicit note");
+        validate_note_json(note);
+        if(!raw.empty() && raw.size()+8+note.size()>options.block_size)flush();
+        check(raw.size()+8+note.size()<=max_block,"prefix window too large");
+        raw+=head;raw+=note;++count;++result.notes;previous=section;
+    }
+    flush();while(!pending.empty())drain();
+    frames.flush();rows.flush();check(bool(frames) && bool(rows),"prefix chunk flush failed");
+    return result;
+}
 struct Writer::Impl {
     std::ostream& out;
     WriterOptions options;

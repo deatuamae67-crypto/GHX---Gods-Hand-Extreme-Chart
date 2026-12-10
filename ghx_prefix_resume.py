@@ -12,6 +12,7 @@ from pathlib import Path
 from contextlib import ExitStack
 import shutil
 import stat
+import subprocess
 import struct
 import tempfile
 import ghx
@@ -170,11 +171,61 @@ class PersistentPages:
         return dict(sections=section_count,block_pending=self.block_pending,section_pending=self.section_pending,
                     files={key:f.commit() for key,f in self.streams.items()})
 
+NATIVE_PROFILES=("fast","balanced","max","v11-absolute","v12-absolute","v13-absolute",
+                 "v14-absolute","v20-absolute","v21-absolute","v22-absolute","v23-absolute",
+                 "v25-absolute","v26-absolute","v38-absolute","absolute")
+
+def native_chunk(binary,workers,ix,chunk,config,section_visitor,append_frame,work):
+    """Run one native encoder invocation per indexed chunk, not per note."""
+    row=ix.entry(chunk);expected=row[3]-row[2]
+    with tempfile.TemporaryDirectory(prefix=".native-chunk-",dir=work) as tmp:
+        tmp=Path(tmp);source=tmp/"records";frames=tmp/"frames";rows=tmp/"rows"
+        with source.open("wb") as out:
+            def emit(section,payload):out.write(ghx.RECORD.pack(section,len(payload))+payload)
+            report=ix.visit_chunk(chunk,emit,section_visitor)
+        require(report["actual_notes"]==expected,"native chunk source count mismatch")
+        if not expected:return report
+        args=[str(binary),"encode-prefix-chunk",str(source),str(frames),str(rows),
+              "--profile",config["profile"],"--workers",str(workers),"--block-size",str(config["block_size"]),
+              "--max-notes",str(expected)]
+        if config["indexed"]:args.append("--indexed")
+        if config["compact"]:args.append("--compact-blocks")
+        if config["adaptive"]:args.append("--adaptive-blocks")
+        result=subprocess.run(args,capture_output=True,check=False)
+        require(result.returncode==0,"native chunk compression failed: "+result.stderr[:512].decode(errors="replace"))
+        meta=json.loads(result.stdout)
+        size=frames.stat().st_size;log_size=rows.stat().st_size
+        require(meta.get("valid") is True and meta.get("actual_notes")==expected and meta.get("bytes")==size and
+                type(meta.get("blocks")) is int and 0<meta["blocks"]<=expected,"invalid native chunk report")
+        with frames.open("rb") as f,rows.open("rb") as log:
+            offset,bounds=logged_value(log,log_size,paged.PAGE_BYTES_MAX)
+            require(type(offset) is int and offset==0,"invalid native initial offset")
+            for i in range(meta["blocks"]):
+                if i+1<meta["blocks"]:
+                    next_offset,next_bounds=logged_value(log,log_size,paged.PAGE_BYTES_MAX)
+                else:next_offset,next_bounds=size,None
+                require(type(next_offset) is int and offset<next_offset<=size and
+                        next_offset-offset<=ghx.MAX_BLOCK+52,"invalid native frame extent")
+                require((config["indexed"] and type(bounds) is list and len(bounds)==3) or
+                        (not config["indexed"] and bounds is None),"invalid native block bounds")
+                data=ghx.exact_read(f,next_offset-offset)
+                append_frame(data,bounds);offset,bounds=next_offset,next_bounds
+            require(f.tell()==size and log.tell()==log_size,"native chunk output extent mismatch")
+        return report
+
 def pack(source,stage,index,destination,workspace,profile="absolute",block_size=8<<20,
          page_rows=256,indexed=True,compact=True,section_rows=None,group_width=0,
-         max_notes=ghx.DEFAULT_LIMIT,*,adaptive=False,stop_after_chunks=None,persist_pages=False):
+         max_notes=ghx.DEFAULT_LIMIT,*,adaptive=False,stop_after_chunks=None,persist_pages=False,native_encoder=None,workers=1):
     source,stage,index,dest,work=map(Path,(source,stage,index,destination,workspace))
-    different([source,stage,index,dest,work])
+    require(type(workers) is int and 1<=workers<=4,"invalid worker count")
+    if native_encoder is not None:
+        native_encoder=Path(native_encoder).resolve()
+        require(native_encoder.is_file() and profile in NATIVE_PROFILES,"invalid native encoder or profile")
+        require(work.resolve() not in native_encoder.parents,"native encoder inside workspace")
+        different([source,stage,index,dest,work,native_encoder])
+    else:
+        require(workers==1,"parallel workers require native encoder")
+        different([source,stage,index,dest,work])
     require(not dest.exists() and not dest.is_symlink(),"destination exists")
     require(type(persist_pages) is bool and type(adaptive) is bool and (stop_after_chunks is None or
             type(stop_after_chunks) is int and stop_after_chunks>=1),"invalid checkpoint policy")
@@ -184,6 +235,8 @@ def pack(source,stage,index,destination,workspace,profile="absolute",block_size=
     config=ghx_resume.configuration(source,profile,block_size,page_rows,indexed,compact,section_rows,group_width,max_notes)
     config.update(prefix_schema=2 if persist_pages else 1,adaptive=adaptive,stage_sha256=train_models.fingerprint(stage).hex(),
                   index_sha256=train_models.fingerprint(index).hex(),partition="gxsi-chunks")
+    if native_encoder is not None:
+        config.update(encoder="native-prefix-v1",encoder_sha256=train_models.fingerprint(native_encoder).hex())
     compact=config["compact"];revision=8 if group_width else 6 if section_rows is not None else 4 if compact else 3
     header=ghx.HEADER.pack(b"GHX1",revision)
     work.mkdir(exist_ok=True)
@@ -198,6 +251,7 @@ def pack(source,stage,index,destination,workspace,profile="absolute",block_size=
             def unchanged():
                 for p,key in ((source,"source_sha256"),(stage,"stage_sha256"),(index,"index_sha256")):
                     require(train_models.fingerprint(p).hex()==config[key],"source, stage or index changed")
+                if native_encoder is not None:require(train_models.fingerprint(native_encoder).hex()==config["encoder_sha256"],"native encoder changed")
             if not state_path.exists():
                 require(not state_path.is_symlink() and not prefix_path.exists() and not prefix_path.is_symlink()
                         and not rows_path.exists() and not rows_path.is_symlink(),"incomplete workspace initialization")
@@ -235,6 +289,13 @@ def pack(source,stage,index,destination,workspace,profile="absolute",block_size=
                     row=ix.entry(chunk);begin,end=row[2:4]
                     require(begin==notes,"checkpoint chunk order mismatch")
                     raw=bytearray();count=0
+                    def append_frame(data,bounds):
+                        nonlocal blocks
+                        offset=prefix.tell();row_bytes=ghx.encode_json([offset,bounds]).encode()
+                        require(0<len(row_bytes)<=paged.PAGE_BYTES_MAX,"checkpoint index row exceeds budget")
+                        log_bytes=LENGTH.pack(len(row_bytes))+row_bytes
+                        prefix.write(data);ph.update(data);log.write(log_bytes);lh.update(log_bytes);blocks+=1
+                        if durable is not None:durable.append_block(offset,bounds,log.tell())
                     def flush():
                         nonlocal count,blocks
                         if not count:return
@@ -242,15 +303,9 @@ def pack(source,stage,index,destination,workspace,profile="absolute",block_size=
                         ghx_resume.check_partition(data,count,parts)
                         for part,n,codec,packed in parts:
                             bounds=ghx_segment.bounds(part,ghx.decode_json,ghx_index.Bounds) if indexed else None
-                            row_bytes=ghx.encode_json([prefix.tell(),bounds]).encode()
-                            require(0<len(row_bytes)<=paged.PAGE_BYTES_MAX,"checkpoint index row exceeds budget")
-                            log_bytes=LENGTH.pack(len(row_bytes))+row_bytes
                             frame=io.BytesIO()
                             paged.write_block(frame,codec,n,len(part),ghx.digest(part),packed,compact)
-                            data=frame.getvalue()
-                            offset=prefix.tell()
-                            prefix.write(data);ph.update(data);log.write(log_bytes);lh.update(log_bytes);blocks+=1
-                            if durable is not None:durable.append_block(offset,bounds,log.tell())
+                            append_frame(frame.getvalue(),bounds)
                         raw.clear();count=0
                     def emit(section,payload):
                         nonlocal count
@@ -259,7 +314,11 @@ def pack(source,stage,index,destination,workspace,profile="absolute",block_size=
                         raw.extend(record);count+=1
                     # Zero-note chunks are represented in the final metadata
                     # pass; no synthetic note is emitted for an empty section.
-                    if durable is not None:
+                    if native_encoder is not None:
+                        report=native_chunk(native_encoder,workers,ix,chunk,config,
+                                            durable.append_section if durable is not None else lambda *_:None,append_frame,work)
+                        section_count=row[5]
+                    elif durable is not None:
                         report=ix.visit_chunk(chunk,emit,durable.append_section)
                         section_count=row[5]
                     else:report=ix.records(begin,end,emit,max_notes=max_notes)
@@ -330,10 +389,12 @@ def main():
     p.add_argument("--max-notes",type=int,default=ghx.DEFAULT_LIMIT)
     p.add_argument("--adaptive-blocks",action="store_true");p.add_argument("--stop-after-chunks",type=int)
     p.add_argument("--persist-pages",action="store_true",help="retain completed compressed index and section pages in a v2 workspace")
+    p.add_argument("--native-encoder",help="path to native GHX executable for parallel chunk encoding")
+    p.add_argument("--workers",type=int,default=1)
     a=p.parse_args()
     try:
         print(json.dumps(pack(a.source,a.stage,a.index,a.destination,a.workspace,a.profile,a.block_size,a.page_rows,
                               not a.no_index,not a.noncompact,a.section_rows,a.group_width,a.max_notes,
-                              adaptive=a.adaptive_blocks,stop_after_chunks=a.stop_after_chunks,persist_pages=a.persist_pages)));return 0
+                              adaptive=a.adaptive_blocks,stop_after_chunks=a.stop_after_chunks,persist_pages=a.persist_pages,native_encoder=a.native_encoder,workers=a.workers)));return 0
     except (ValueError,OSError,EOFError) as e:p.exit(1,"GHX prefix resume: "+str(e)+"\n")
 if __name__=="__main__":raise SystemExit(main())
