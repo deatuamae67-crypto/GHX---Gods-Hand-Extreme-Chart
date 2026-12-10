@@ -373,3 +373,7 @@ v0.59 staging, adaptive and distribution workflows passed; v0.60 native tests qu
 ## v0.62 — indexed persistent prefix recovery
 
 v0.57 and v0.60 native/reference conformance passed. v0.61 stage index tests failed before indexing because the fixture omitted the closing song.notes bracket; corrected. Python GXSI-chunk prefix resume retains physical frames, row logs and durable state, validates committed hashes and truncates uncommitted tails, skips completed chunk compression, rebuilds final metadata and independently validates all notes. See [PREFIX_RESUME.md](PREFIX_RESUME.md). CI pending; native implementation and persisted compressed page spools still open. No GHX wire change.
+
+## v0.63 — persistent compressed page spools
+
+v0.62 all five workflows passed, including corrected GXSI and indexed prefix recovery. Opt-in schema-2 prefix workspace persists completed block/section page bytes and directory entries, hashes all committed streams, restores bounded incomplete page rows and uses exact GXSI event callbacks for metadata. Schema 1 preserved. Final independent record and section digest checks remain. See [PREFIX_RESUME.md](PREFIX_RESUME.md). CI pending; C++ port and measured throughput pending. No GHX wire change.

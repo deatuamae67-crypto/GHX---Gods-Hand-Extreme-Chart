@@ -138,6 +138,27 @@ class Index:
         require(lo<self.count,"missing indexed note")
         row=self.entry(lo);require(row[2]<=ordinal<row[3],"index note gap")
         return lo
+    def visit_chunk(self,i,note_visitor,section_visitor):
+        """Visit every event in one verified chunk, including empty sections."""
+        a,z,n0,n1,s0,s1,p0,p1,digest=self.entry(i);f=self.stage
+        f.seek(a);h=hashlib.sha256();left=z-a
+        while left:
+            data=read(f,min(left,1<<20));h.update(data);left-=len(data)
+        require(h.digest()==digest,"indexed chunk hash mismatch")
+        f.seek(a);h=hashlib.sha256();seen=n0;section=s0;pending=bool(p0)
+        while f.tell()<z:
+            head,kind,data=event(f,z,section,pending)
+            h.update(head);h.update(data)
+            if kind==st.NOTE:
+                require(seen<n1,"indexed chunk note count exceeded")
+                note_visitor(section,data);seen+=1;pending=True
+            else:
+                require(section<s1,"indexed chunk section count exceeded")
+                section_visitor(section,data);section+=1;pending=False
+        require(seen==n1 and section==s1 and pending==bool(p1) and h.digest()==digest,
+                "indexed chunk coverage or digest mismatch")
+        return {"actual_notes":n1-n0,"sections":s1-s0,"event_bytes_read":2*(z-a)}
+
     def records(self,begin,end,visitor,*,max_notes=ghx.DEFAULT_LIMIT):
         """Read an interval from an immutable, previously fully verified pair.
 

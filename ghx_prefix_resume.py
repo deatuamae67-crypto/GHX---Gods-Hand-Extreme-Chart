@@ -9,6 +9,7 @@ import io
 import json
 import os
 from pathlib import Path
+from contextlib import ExitStack
 import shutil
 import stat
 import struct
@@ -72,19 +73,116 @@ def different(paths):
             require(a.resolve()!=b.resolve(),"checkpoint paths must differ")
             if a.exists() and b.exists():require(not os.path.samefile(a,b),"aliased checkpoint paths")
 
+# V2 retains fully compressed page spools; incomplete pages are restored
+# from the last bounded set of ordinary row-log entries.
+PAGE_FILES=("block_pages","block_entries","section_pages","section_entries","section_log")
+
+class AppendStream:
+    def __init__(self,f,desc):
+        self.f=f;self.hash=prefix_hash(f,desc);self.length=desc[0]
+    def __getattr__(self,name):return getattr(self.f,name)
+    def write(self,data):
+        require(self.f.tell()==self.length,"nonappend checkpoint page write")
+        n=self.f.write(data);require(n==len(data),"short checkpoint page write")
+        self.hash.update(data);self.length+=n;return n
+    def commit(self):
+        require(self.f.tell()==self.length,"checkpoint page cursor mismatch")
+        sync(self.f);return [self.length,self.hash.hexdigest()]
+
+def logged_value(f,end,limit):
+    require(f.tell()<=end-LENGTH.size,"truncated saved row")
+    n=LENGTH.unpack(ghx.exact_read(f,LENGTH.size))[0]
+    require(0<n<=limit and n<=end-f.tell(),"invalid saved row extent")
+    return ghx.decode_json(ghx.exact_read(f,n))
+
+class SectionDigest:
+    """Independent expected section-page digest; never compresses metadata."""
+    def __init__(self,rows):
+        self.rows=rows;self.count=0;self.pending=[];self.pending_bytes=2;self.digest=hashlib.sha256()
+    def append(self,index,value):
+        require(index==self.count,"section order mismatch")
+        data=ghx.encode_json(value).encode()
+        extra=len(data)+bool(self.pending)
+        require(self.pending_bytes+extra<=ghx_sections.MAX_PAGE,"section page exceeds budget")
+        self.pending.append(data);self.pending_bytes+=extra;self.count+=1
+        if len(self.pending)==self.rows:self.flush()
+    def flush(self):
+        if not self.pending:return
+        raw=b"["+b",".join(self.pending)+b"]"
+        self.digest.update(struct.pack("<Q",len(raw)));self.digest.update(raw)
+        self.pending.clear();self.pending_bytes=2
+
+class PersistentPages:
+    def __init__(self,stack,work,state,log,config,section_count):
+        self.streams={}
+        meta=state.get("pages")
+        require(type(meta) is dict and meta.get("sections")==section_count,"invalid page checkpoint state")
+        self.block_pending=meta.get("block_pending");self.section_pending=meta.get("section_pending")
+        require(type(self.block_pending) is int and 0<=self.block_pending<=state["rows"][0],"invalid pending block rows")
+        descs=meta.get("files")
+        require(type(descs) is dict and set(descs)==set(PAGE_FILES),"invalid checkpoint page descriptors")
+        for key in PAGE_FILES:
+            path=work/(key+".bin")
+            require(stat.S_ISREG(path.lstat().st_mode),"checkpoint page data must be regular files")
+            f=stack.enter_context(path.open("r+b"))
+            self.streams[key]=AppendStream(f,descs[key])
+        # Every committed page/log stream is verified before discarding tails.
+        for f in self.streams.values():
+            f.seek(f.length);f.truncate();sync(f.f)
+        s=self.streams
+        self.spool=paged.PageSpool(s["block_pages"],s["block_entries"],config["page_rows"],config["indexed"],config["compact"])
+        blocks=state["blocks"];pending=blocks%config["page_rows"]
+        require(s["block_entries"].length==(blocks-pending)//config["page_rows"]*paged.ENTRY.size,"invalid completed page count")
+        self.spool.blocks=blocks-pending
+        log.seek(self.block_pending)
+        previous=0
+        for _ in range(pending):
+            offset,bounds=logged_value(log,state["rows"][0],paged.PAGE_BYTES_MAX)
+            require(type(offset) is int and previous<offset<state["prefix"][0],"invalid pending block offset")
+            self.spool.append(offset,bounds);previous=offset
+        require(log.tell()==state["rows"][0],"pending block row extent mismatch")
+        self.sections=None
+        rows=config["section_rows"];sl=s["section_log"]
+        require(type(self.section_pending) is int and 0<=self.section_pending<=sl.length,"invalid pending sections")
+        if rows is not None:
+            self.sections=ghx_sections.SectionSpool(s["section_pages"],s["section_entries"],rows)
+            pending=section_count%rows
+            require(s["section_entries"].length==(section_count-pending)//rows*ghx_sections.ENTRY.size,"invalid completed section page count")
+            self.sections.count=section_count-pending
+            sl.seek(self.section_pending)
+            for _ in range(pending):
+                value=logged_value(sl,sl.length,ghx_sections.MAX_PAGE)
+                self.sections.append(self.sections.count,value)
+            require(sl.tell()==sl.length,"pending section row extent mismatch")
+        else:
+            require(all(s[k].length==0 for k in ("section_pages","section_entries","section_log")) and self.section_pending==0,
+                    "unexpected section page state")
+    def append_block(self,offset,bounds,log_end):
+        self.spool.append(offset,bounds)
+        if not self.spool.pending:self.block_pending=log_end
+    def append_section(self,ordinal,payload):
+        if self.sections is None:return
+        sl=self.streams["section_log"];sl.write(LENGTH.pack(len(payload))+payload)
+        self.sections.append(ordinal,ghx.decode_json(payload))
+        if not self.sections.pending:self.section_pending=sl.tell()
+    def commit(self,section_count):
+        require(self.sections is None or self.sections.count==section_count,"checkpoint section count mismatch")
+        return dict(sections=section_count,block_pending=self.block_pending,section_pending=self.section_pending,
+                    files={key:f.commit() for key,f in self.streams.items()})
+
 def pack(source,stage,index,destination,workspace,profile="absolute",block_size=8<<20,
          page_rows=256,indexed=True,compact=True,section_rows=None,group_width=0,
-         max_notes=ghx.DEFAULT_LIMIT,*,adaptive=False,stop_after_chunks=None):
+         max_notes=ghx.DEFAULT_LIMIT,*,adaptive=False,stop_after_chunks=None,persist_pages=False):
     source,stage,index,dest,work=map(Path,(source,stage,index,destination,workspace))
     different([source,stage,index,dest,work])
     require(not dest.exists() and not dest.is_symlink(),"destination exists")
-    require(type(adaptive) is bool and (stop_after_chunks is None or
+    require(type(persist_pages) is bool and type(adaptive) is bool and (stop_after_chunks is None or
             type(stop_after_chunks) is int and stop_after_chunks>=1),"invalid checkpoint policy")
     # Workspace is private to this operation and contains no input or output.
     for p in (source,stage,index,dest):
         require(work.resolve() not in p.resolve().parents,"input/output inside checkpoint workspace")
     config=ghx_resume.configuration(source,profile,block_size,page_rows,indexed,compact,section_rows,group_width,max_notes)
-    config.update(prefix_schema=1,adaptive=adaptive,stage_sha256=train_models.fingerprint(stage).hex(),
+    config.update(prefix_schema=2 if persist_pages else 1,adaptive=adaptive,stage_sha256=train_models.fingerprint(stage).hex(),
                   index_sha256=train_models.fingerprint(index).hex(),partition="gxsi-chunks")
     compact=config["compact"];revision=8 if group_width else 6 if section_rows is not None else 4 if compact else 3
     header=ghx.HEADER.pack(b"GHX1",revision)
@@ -109,6 +207,11 @@ def pack(source,stage,index,destination,workspace,profile="absolute",block_size=
                 state=dict(config=config,chunk=0,notes=0,blocks=0,
                            prefix=[len(header),hashlib.sha256(header).hexdigest()],
                            rows=[0,hashlib.sha256(b"").hexdigest()])
+                if persist_pages:
+                    for key in PAGE_FILES:
+                        with (work/(key+".bin")).open("xb") as f:sync(f)
+                    state["pages"]=dict(sections=0,block_pending=0,section_pending=0,
+                                        files={k:[0,hashlib.sha256(b"").hexdigest()] for k in PAGE_FILES})
                 save_state(state_path,state)
             else:state=load_state(state_path)
             require(state.get("config")==config,"checkpoint settings/source mismatch")
@@ -119,12 +222,14 @@ def pack(source,stage,index,destination,workspace,profile="absolute",block_size=
             for p in (prefix_path,rows_path):
                 require(stat.S_ISREG(p.lstat().st_mode),"checkpoint data must be regular files")
             recovered=chunk;new=0
-            with prefix_path.open("r+b") as prefix,rows_path.open("r+b") as log:
+            with prefix_path.open("r+b") as prefix,rows_path.open("r+b") as log,ExitStack() as stack:
                 ph=prefix_hash(prefix,state.get("prefix"));lh=prefix_hash(log,state.get("rows"))
                 prefix.seek(0);require(ghx.exact_read(prefix,len(header))==header,"checkpoint GHX header mismatch")
                 # Only discard bytes beyond a successfully verified commit.
                 for f,key in ((prefix,"prefix"),(log,"rows")):
                     f.seek(state[key][0]);f.truncate();sync(f)
+                section_count=ix.entry(chunk-1)[5] if chunk else 0
+                durable=PersistentPages(stack,work,state,log,config,section_count) if persist_pages else None
                 cache=ghx_segment.WindowCache(lambda data:ghx.compress(data,profile),adaptive)
                 while chunk<ix.count:
                     row=ix.entry(chunk);begin,end=row[2:4]
@@ -143,7 +248,9 @@ def pack(source,stage,index,destination,workspace,profile="absolute",block_size=
                             frame=io.BytesIO()
                             paged.write_block(frame,codec,n,len(part),ghx.digest(part),packed,compact)
                             data=frame.getvalue()
+                            offset=prefix.tell()
                             prefix.write(data);ph.update(data);log.write(log_bytes);lh.update(log_bytes);blocks+=1
+                            if durable is not None:durable.append_block(offset,bounds,log.tell())
                         raw.clear();count=0
                     def emit(section,payload):
                         nonlocal count
@@ -152,12 +259,16 @@ def pack(source,stage,index,destination,workspace,profile="absolute",block_size=
                         raw.extend(record);count+=1
                     # Zero-note chunks are represented in the final metadata
                     # pass; no synthetic note is emitted for an empty section.
-                    report=ix.records(begin,end,emit,max_notes=max_notes)
+                    if durable is not None:
+                        report=ix.visit_chunk(chunk,emit,durable.append_section)
+                        section_count=row[5]
+                    else:report=ix.records(begin,end,emit,max_notes=max_notes)
                     require(report["actual_notes"]==end-begin,"checkpoint chunk note mismatch")
                     flush();notes=end;chunk+=1;new+=1
                     sync(prefix);sync(log)
                     state=dict(config=config,chunk=chunk,notes=notes,blocks=blocks,
                                prefix=descriptor(prefix,ph),rows=descriptor(log,lh))
+                    if durable is not None:state["pages"]=durable.commit(section_count)
                     save_state(state_path,state)
                     if stop_after_chunks is not None and new>=stop_after_chunks:
                         unchanged()
@@ -173,23 +284,28 @@ def pack(source,stage,index,destination,workspace,profile="absolute",block_size=
                          tempfile.TemporaryFile(dir=tmp) as section_pages,tempfile.TemporaryFile(dir=tmp) as section_entries:
                         prefix.seek(0);shutil.copyfileobj(prefix,out,1<<20)
                         require(out.tell()==state["prefix"][0],"prefix copy extent mismatch")
-                        spool=paged.PageSpool(pages,entries,page_rows,indexed,compact)
-                        log.seek(0);previous=0
-                        for _ in range(blocks):
-                            n=LENGTH.unpack(ghx.exact_read(log,LENGTH.size))[0]
-                            require(0<n<=paged.PAGE_BYTES_MAX and n<=state["rows"][0]-log.tell(),"invalid index row extent")
-                            offset,bounds=ghx.decode_json(ghx.exact_read(log,n))
-                            require(type(offset) is int and previous<offset<out.tell() and
-                                    (previous!=0 or offset==len(header)),"invalid saved block offset")
-                            require((indexed and type(bounds) is list and len(bounds)==3) or
-                                    (not indexed and bounds is None),"invalid saved bounds")
-                            spool.append(offset,bounds);previous=offset
-                        require(log.tell()==state["rows"][0],"excess saved index rows")
-                        sections=ghx_sections.SectionSpool(section_pages,section_entries,section_rows) if section_rows is not None else None
+                        if durable is not None:
+                            spool=durable.spool;sections=durable.sections
+                            require(spool.blocks==blocks and (sections is None or sections.count==ix.binding[5]),"final spool count mismatch")
+                            metadata_expected=SectionDigest(section_rows) if sections is not None else None
+                        else:
+                            spool=paged.PageSpool(pages,entries,page_rows,indexed,compact)
+                            log.seek(0);previous=0
+                            for _ in range(blocks):
+                                offset,bounds=logged_value(log,state["rows"][0],paged.PAGE_BYTES_MAX)
+                                require(type(offset) is int and previous<offset<out.tell() and
+                                        (previous!=0 or offset==len(header)),"invalid saved block offset")
+                                require((indexed and type(bounds) is list and len(bounds)==3) or
+                                        (not indexed and bounds is None),"invalid saved bounds")
+                                spool.append(offset,bounds);previous=offset
+                            require(log.tell()==state["rows"][0],"excess saved index rows")
+                            sections=ghx_sections.SectionSpool(section_pages,section_entries,section_rows) if section_rows is not None else None
+                            metadata_expected=sections
                         def record_digest(section,payload):
                             expected.update(ghx.RECORD.pack(section,len(payload)));expected.update(payload)
                         with ghx_stage.Stage(stage,bytes.fromhex(config["source_sha256"]),max_notes) as staged:
-                            chart=staged.replay(record_digest,sections.append if sections is not None else None,check_notes=True)
+                            chart=staged.replay(record_digest,metadata_expected.append if metadata_expected is not None else None,check_notes=True)
+                        if durable is not None and metadata_expected is not None:metadata_expected.flush()
                         spool.finish(out,chart,notes,sections,group_width);sync(out)
                     result=validate_paged.validate(candidate,max_notes)
                     require(result["actual_notes"]==notes and result["record_sha256"]==expected.hexdigest(),
@@ -197,7 +313,7 @@ def pack(source,stage,index,destination,workspace,profile="absolute",block_size=
                     with paged.PagedReader(candidate) as reader:
                         require(ghx.encode_json(reader.root_chart)==ghx.encode_json(chart),"root metadata mismatch")
                         if sections is not None:
-                            require(result["section_page_sha256"]==sections.digest.hexdigest() and
+                            require(result["section_page_sha256"]==metadata_expected.digest.hexdigest() and
                                     len(reader.sections)==sections.count,"section metadata mismatch")
                     unchanged();os.link(candidate,dest)
                 return dict(result,paused=False,revision=revision,recovered_chunks=recovered,new_chunks=new,
@@ -213,10 +329,11 @@ def main():
     p.add_argument("--section-rows",type=int);p.add_argument("--group-width",type=int,choices=(0,16,64,256),default=0)
     p.add_argument("--max-notes",type=int,default=ghx.DEFAULT_LIMIT)
     p.add_argument("--adaptive-blocks",action="store_true");p.add_argument("--stop-after-chunks",type=int)
+    p.add_argument("--persist-pages",action="store_true",help="retain completed compressed index and section pages in a v2 workspace")
     a=p.parse_args()
     try:
         print(json.dumps(pack(a.source,a.stage,a.index,a.destination,a.workspace,a.profile,a.block_size,a.page_rows,
                               not a.no_index,not a.noncompact,a.section_rows,a.group_width,a.max_notes,
-                              adaptive=a.adaptive_blocks,stop_after_chunks=a.stop_after_chunks)));return 0
+                              adaptive=a.adaptive_blocks,stop_after_chunks=a.stop_after_chunks,persist_pages=a.persist_pages)));return 0
     except (ValueError,OSError,EOFError) as e:p.exit(1,"GHX prefix resume: "+str(e)+"\n")
 if __name__=="__main__":raise SystemExit(main())
