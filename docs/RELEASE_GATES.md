@@ -397,3 +397,7 @@ v0.66 native/reference passed; separate section scale CI failed before compilati
 ## v0.68 — native workspace transaction primitives
 
 v0.67 resume, adaptive and native section scale workflows passed (Ubuntu 24.04 correction confirmed); native/reference still running at inspection. Added native checkpoint verify/recover/commit with schema-1/2 state parsing, all-stream validation before rollback, monotone prepared-state transaction and platform sync/replace. Tests cover real Python workspaces and independent archive completion. See [NATIVE_CHECKPOINT.md](NATIVE_CHECKPOINT.md). CI pending; full native indexed compression orchestration and larger performance benchmarks remain open. No GHX wire change.
+
+## v0.69 — native GXSI reader
+
+v0.67 all five workflows passed. v0.68 reference, distribution, security and native section workflows passed; full native conformance running at inspection. Added native StageIndex with bounded snapshots, 64-bit ordinal lookup, full binding/event verification and exact binary record export; interoperability and corruption tests. Native validates note/metadata shape but does not check Python canonical reserialization. See [STAGE_INDEX.md](STAGE_INDEX.md). CI pending; incremental native checkpoint hash maintenance and full native indexed writer remain open. No GHX wire change.

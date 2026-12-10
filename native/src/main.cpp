@@ -2,6 +2,7 @@
 #include "ghx/temporal.hpp"
 #include "ghx/writer.hpp"
 #include "ghx/checkpoint.hpp"
+#include "ghx/stage_index.hpp"
 #include <charconv>
 #include <iostream>
 #include <limits>
@@ -82,6 +83,8 @@ void record(const ghx::NoteRecord& note) {
 }
 void usage() {
     std::cerr << "Usage: ghx-native pack chart.json chart.ghx [--profile fast|balanced|max|v11-absolute|v12-absolute|v13-absolute|v14-absolute|v20-absolute|v21-absolute|v22-absolute|v23-absolute|v25-absolute|v26-absolute|v38-absolute|absolute] [--indexed] [--compressed-manifest] [--page-rows N | --optimize-layouts] [--compact-blocks | --optimize-headers] [--section-rows N | --section-targets N N ...] [--group-targets 16 64 256] [--train-models | --force-trained] [--adaptive-blocks | --optimize-segments] [--workers N] [--no-block-cache] [--checkpoint PATH] [--stage PATH] [--stop-after-blocks N] [--block-size N | --optimize-blocks N N ...] [--max-notes N]\n"
+              << "       ghx-native stage-index-verify SOURCE STAGE INDEX [--max-notes N]\n"
+              << "       ghx-native stage-index-records SOURCE STAGE INDEX BEGIN END [--trusted-index] [--max-notes N]\n"
               << "       ghx-native checkpoint-verify|checkpoint-recover|checkpoint-commit WORKSPACE\n"
               << "       ghx-native serve-prefix-chunks [same encoding options as encode-prefix-chunk]\n"
               << "       ghx-native encode-prefix-chunk records.bin frames.bin rows.bin [--profile PROFILE] [--indexed] [--compact-blocks] [--adaptive-blocks] [--workers N] [--block-size N] [--max-notes N]\n"
@@ -107,6 +110,25 @@ int main(int argc,char** argv) {
         if(argc==2 && std::string_view(argv[1])=="--help"){usage();return 0;}
         if(argc<3) { usage(); return 2; }
         std::string_view command=argv[1];
+        if(command=="stage-index-verify" || command=="stage-index-records"){
+            bool records=command=="stage-index-records",trusted=false;
+            if(argc<(records?7:5))throw std::runtime_error("missing stage index arguments");
+            std::uint64_t budget=ghx::default_note_budget,begin=0,end=0;
+            if(records){begin=number(argv[5]);end=number(argv[6]);}
+            for(int i=records?7:5;i<argc;){
+                std::string_view flag=argv[i++];
+                if(flag=="--trusted-index" && records)trusted=true;
+                else if(flag=="--max-notes" && i<argc)budget=number(argv[i++]);
+                else throw std::runtime_error("invalid stage index option");
+            }
+            ghx::StageIndex index(argv[3],argv[4]);ghx::StageScan result;
+            if(!trusted)result=index.verify(argv[2],budget);
+            if(records){binary_stdout();result=index.records(begin,end,record,budget);std::cout.flush();}
+            auto& out=records?std::cerr:std::cout;
+            out << "{\"actual_notes\":" << result.notes << ",\"sections\":" << result.sections
+                << ",\"chunks_read\":" << result.chunks << ",\"event_bytes_read\":" << result.event_bytes
+                << ",\"valid\":true}\n";return 0;
+        }
         if(command=="checkpoint-verify" || command=="checkpoint-recover" || command=="checkpoint-commit"){
             if(argc!=3)throw std::runtime_error("expected checkpoint workspace");
             auto result=command=="checkpoint-commit"?ghx::commit_prefix_workspace(argv[2]):
