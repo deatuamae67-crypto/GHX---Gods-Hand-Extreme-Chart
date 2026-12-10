@@ -1,4 +1,9 @@
 #include "ghx/checkpoint.hpp"
+#include "ghx/stage_index.hpp"
+#include "ghx/writer.hpp"
+#include <rapidjson/writer.h>
+#include <rapidjson/stringbuffer.h>
+#include <sstream>
 #include <rapidjson/document.h>
 #include <openssl/evp.h>
 #include <algorithm>
@@ -123,9 +128,11 @@ class Digest {
 public:
     Digest(){check(ctx_ && EVP_DigestInit_ex(ctx_.get(),EVP_sha256(),nullptr)==1,"checkpoint hash init failed");}
     void update(const char* data,std::size_t size){check(EVP_DigestUpdate(ctx_.get(),data,size)==1,"checkpoint hash update failed");}
-    S finish(){
+    S finish()const{
+        std::unique_ptr<EVP_MD_CTX,decltype(&EVP_MD_CTX_free)> copy(EVP_MD_CTX_new(),EVP_MD_CTX_free);
+        check(copy && EVP_MD_CTX_copy_ex(copy.get(),ctx_.get())==1,"checkpoint hash snapshot failed");
         std::array<unsigned char,32> bytes{};unsigned n=0;
-        check(EVP_DigestFinal_ex(ctx_.get(),bytes.data(),&n)==1 && n==32,"checkpoint hash final failed");
+        check(EVP_DigestFinal_ex(copy.get(),bytes.data(),&n)==1 && n==32,"checkpoint hash final failed");
         S result;constexpr char hex[]="0123456789abcdef";
         for(auto b:bytes){result+=hex[b>>4];result+=hex[b&15];}return result;
     }
@@ -151,9 +158,10 @@ public:
         check(::fseeko(f_.get(),0,SEEK_SET)==0,"checkpoint seek failed");
 #endif
     }
-    void verify(const Descriptor& d,unsigned revision=0){
+    void verify(const Descriptor& d,unsigned revision=0,Digest* retained=nullptr){
         check(d.length<=size,"committed extent exceeds file");
-        seek_start();Digest digest;std::array<char,65536> buf{};U left=d.length;
+        seek_start();Digest local;auto& digest=retained?*retained:local;
+        std::array<char,65536> buf{};U left=d.length;
         if(revision){
             check(left>=8 && std::fread(buf.data(),1,8,f_.get())==8 &&
                   std::string(buf.data(),4)=="GHX1" && static_cast<unsigned char>(buf[4])==revision &&
@@ -166,6 +174,18 @@ public:
             digest.update(buf.data(),n);left-=n;
         }
         check(digest.finish()==d.digest,"committed checkpoint prefix hash mismatch");
+    }
+    void seek_end(){
+#ifdef _WIN32
+        check(_fseeki64(f_.get(),0,SEEK_END)==0,"checkpoint append seek failed");
+#else
+        check(::fseeko(f_.get(),0,SEEK_END)==0,"checkpoint append seek failed");
+#endif
+    }
+    void append(std::string_view bytes,Digest& digest){
+        check(bytes.size()<=std::numeric_limits<U>::max()-size,"checkpoint append overflow");
+        check(std::fwrite(bytes.data(),1,bytes.size(),f_.get())==bytes.size(),"checkpoint append failed");
+        digest.update(bytes.data(),bytes.size());size+=bytes.size();
     }
     void sync(){
         check(std::fflush(f_.get())==0,"checkpoint stream flush failed");
@@ -221,6 +241,54 @@ void replace_state(const fs::path& next,const fs::path& current){
     fs::rename(next,current);
 #endif
 }
+S fingerprint(const fs::path& path){
+    std::ifstream f(path,std::ios::binary);check(bool(f),"cannot open checkpoint input");
+    Digest hash;std::array<char,65536> data{};
+    for(;;){
+        f.read(data.data(),static_cast<std::streamsize>(data.size()));auto n=f.gcount();
+        if(n)hash.update(data.data(),static_cast<std::size_t>(n));
+        if(f.eof()){check(!f.bad(),"checkpoint input read failed");break;}
+        check(bool(f),"checkpoint input read failed");
+    }
+    return hash.finish();
+}
+S string_value(const V& v){check(v.IsString(),"expected checkpoint string");return S(v.GetString(),v.GetStringLength());}
+CompressionProfile profile(const V& v){
+    const std::map<S,CompressionProfile> profiles={
+        {"fast",CompressionProfile::fast},{"balanced",CompressionProfile::balanced},{"max",CompressionProfile::maximum},
+        {"absolute",CompressionProfile::absolute},{"v11-absolute",CompressionProfile::v11_absolute},
+        {"v12-absolute",CompressionProfile::v12_absolute},{"v13-absolute",CompressionProfile::v13_absolute},
+        {"v14-absolute",CompressionProfile::v14_absolute},{"v20-absolute",CompressionProfile::v20_absolute},
+        {"v21-absolute",CompressionProfile::v21_absolute},{"v22-absolute",CompressionProfile::v22_absolute},
+        {"v23-absolute",CompressionProfile::v23_absolute},{"v25-absolute",CompressionProfile::v25_absolute},
+        {"v26-absolute",CompressionProfile::v26_absolute},{"v38-absolute",CompressionProfile::v38_absolute}};
+    auto it=profiles.find(string_value(v));check(it!=profiles.end(),"unsupported native checkpoint profile");return it->second;
+}
+void le32(S& out,U n){
+    check(n<=0xffffffffULL,"checkpoint integer exceeds u32");
+    for(unsigned i=0;i<4;++i)out.push_back(char((n>>(8*i))&255));
+}
+void set_descriptor(V& value,U length,const S& hash,rapidjson::Document::AllocatorType& alloc){
+    value[0].SetUint64(length);value[1].SetString(hash.data(),static_cast<rapidjson::SizeType>(hash.size()),alloc);
+}
+void publish_state(const fs::path& work,rapidjson::Document& json){
+    rapidjson::StringBuffer buffer;rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
+    check(json.Accept(writer) && buffer.GetSize()<=state_limit,"checkpoint state serialization failed");
+    auto next=work/"state.native-next.json";
+    check(fs::symlink_status(next).type()==fs::file_type::not_found,"stale native candidate state");
+    struct Cleanup {fs::path p;~Cleanup(){std::error_code ec;fs::remove(p,ec);}} cleanup{next};
+    {std::ofstream f(next,std::ios::binary);check(bool(f),"cannot write candidate checkpoint state");
+     f.write(buffer.GetString(),static_cast<std::streamsize>(buffer.GetSize()));f.close();check(bool(f),"candidate state write failed");}
+    {Stream file(next,true);file.sync();}
+    replace_state(next,work/"state.json");sync_directory(work);
+}
+void outside(const fs::path& work,const fs::path& input){
+    auto w=fs::weakly_canonical(work);auto p=fs::weakly_canonical(input);
+    while(true){
+        check(p!=w,"checkpoint input inside workspace");
+        if(p==p.parent_path())break;p=p.parent_path();
+    }
+}
 }
 PrefixRecovery recover_prefix_workspace(const fs::path& work,bool repair){
     Lock lock(work);State state(work/"state.json");
@@ -251,6 +319,75 @@ PrefixRecovery commit_prefix_workspace(const fs::path& work){
     for(auto& item:streams)item.second->sync();
     {Stream candidate(next_path,true);candidate.sync();}
     replace_state(next_path,current_path);sync_directory(work);
+    return result;
+}
+PrefixAdvance advance_prefix_workspace(const fs::path& source,const fs::path& stage,const fs::path& index,
+                                      const fs::path& work,const fs::path& executable,unsigned workers,U stop_after){
+    check(workers>=1 && workers<=4,"invalid worker count");
+    for(const auto& input:{source,stage,index,executable})outside(work,input);
+    Lock lock(work);State state(work/"state.json");
+    check(state.schema==1,"native incremental advance requires schema 1 (no persisted pages)");
+    const auto& config=member(state.json,"config");
+    check(string_value(member(config,"encoder"))=="native-prefix-v1" &&
+          string_value(member(config,"partition"))=="gxsi-chunks","native encoder workspace required");
+    auto unchanged=[&](){
+        check(fingerprint(source)==sha(member(config,"source_sha256")) &&
+              fingerprint(stage)==sha(member(config,"stage_sha256")) &&
+              fingerprint(index)==sha(member(config,"index_sha256")) &&
+              fingerprint(executable)==sha(member(config,"encoder_sha256")),"checkpoint input or encoder fingerprint mismatch");
+    };
+    unchanged();
+    WriterOptions opts;opts.profile=profile(member(config,"profile"));
+    auto block=uint(member(config,"block_size"));check(block && block<=max_block,"invalid block target");
+    opts.block_size=static_cast<std::size_t>(block);opts.indexed=boolean(member(config,"indexed"));
+    opts.compact_blocks=boolean(member(config,"compact"));opts.adaptive_blocks=boolean(member(config,"adaptive"));
+    opts.max_notes=uint(member(config,"max_notes"));opts.workers=workers;
+    StageIndex input(stage,index);input.verify(source,opts.max_notes);
+    check(state.chunks<=input.chunks() && state.notes==(state.chunks?input.chunk(state.chunks-1).end_note:0),
+          "checkpoint ordinal differs from GXSI");
+    // Open and authenticate all committed prefixes before truncating any tail.
+    auto streams=open_streams(work,state,true);auto& prefix=*streams.at("prefix");auto& rows=*streams.at("rows");
+    Digest ph,rh;prefix.verify(state.files.at("prefix"),state.revision,&ph);rows.verify(state.files.at("rows"),0,&rh);
+    PrefixAdvance result;result.recovered_chunks=state.chunks;result.notes=state.notes;result.blocks=state.blocks;
+    add(result.initial_hash_bytes,state.files.at("prefix").length);add(result.initial_hash_bytes,state.files.at("rows").length);
+    add(result.discarded_bytes,prefix.size-state.files.at("prefix").length);
+    add(result.discarded_bytes,rows.size-state.files.at("rows").length);
+    prefix.truncate(state.files.at("prefix").length);rows.truncate(state.files.at("rows").length);
+    prefix.seek_end();rows.seek_end();
+    PrefixChunkEncoder encoder(opts);
+    for(U i=state.chunks;i<input.chunks();++i){
+        auto chunk=input.chunk(i);check(chunk.begin_note==result.notes,"checkpoint chunk note gap");
+        S raw;
+        auto scan=input.visit_chunk(i,[&](const NoteRecord& n){
+            constexpr U cap=max_block+max_note+13;
+            check(raw.size()<=cap && n.json.size()+8<=cap-raw.size(),"native checkpoint chunk exceeds input budget");
+            le32(raw,n.section);le32(raw,n.json.size());raw.append(n.json);
+        });
+        check(scan.notes==chunk.end_note-chunk.begin_note,"native checkpoint chunk count mismatch");
+        U relative=0,frames=0;
+        if(scan.notes){
+            std::istringstream in(std::move(raw),std::ios::in|std::ios::binary);std::ostringstream unused1,unused2;
+            auto encoded=encoder.encode(in,unused1,unused2,scan.notes,[&](std::string_view row,std::string_view frame){
+                auto comma=row.find(',');check(comma!=std::string_view::npos && row.substr(0,comma)=="["+std::to_string(relative),"invalid relative block offset");
+                S relocated="["+std::to_string(prefix.size);relocated.append(row.substr(comma));
+                S log;le32(log,relocated.size());log+=relocated;
+                prefix.append(frame,ph);rows.append(log,rh);
+                add(relative,frame.size());add(frames,1);
+                add(result.append_hash_bytes,frame.size());add(result.append_hash_bytes,log.size());
+            });
+            check(encoded.notes==scan.notes && encoded.blocks==frames && encoded.bytes==relative,"native checkpoint encoder count mismatch");
+        }
+        add(result.blocks,frames);result.notes=chunk.end_note;
+        check(result.blocks<=result.notes,"native checkpoint block count exceeds notes");
+        prefix.sync();rows.sync();
+        auto& doc=state.json;doc["chunk"].SetUint64(i+1);doc["notes"].SetUint64(result.notes);doc["blocks"].SetUint64(result.blocks);
+        set_descriptor(doc["prefix"],prefix.size,ph.finish(),doc.GetAllocator());
+        set_descriptor(doc["rows"],rows.size,rh.finish(),doc.GetAllocator());
+        publish_state(work,doc);++result.new_chunks;
+        if(stop_after && result.new_chunks>=stop_after)break;
+    }
+    unchanged();
+    result.complete=result.recovered_chunks+result.new_chunks==input.chunks();
     return result;
 }
 }

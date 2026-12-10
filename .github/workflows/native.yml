@@ -37,6 +37,7 @@ on:
       - 'tests/native_pool_benchmark.py'
       - 'tests/native_checkpoint_workspace.py'
       - 'tests/native_stage_index.py'
+      - 'tests/native_checkpoint_advance.py'
       - 'ghx_prefix_resume.py'
       - 'ghx_stage_index.py'
       - 'ghx_stage.py'
@@ -103,6 +104,7 @@ jobs:
       - run: PYTHONPATH=. python tests/native_pool_benchmark.py build/native/ghx-native
       - run: PYTHONPATH=. python tests/native_checkpoint_workspace.py build/native/ghx-native
       - run: PYTHONPATH=. python tests/native_stage_index.py build/native/ghx-native
+      - run: PYTHONPATH=. python tests/native_checkpoint_advance.py build/native/ghx-native
       - name: Adaptive segmentation benchmark
         run: python segment_benchmark.py --notes 20000 --native build/native/ghx-native
       - name: Mixed numeric segmentation benchmark
@@ -194,3 +196,4 @@ jobs:
           python tests/native_pool_benchmark.py build/native/ghx-native.exe
           python tests/native_checkpoint_workspace.py build/native/ghx-native.exe
           python tests/native_stage_index.py build/native/ghx-native.exe
+          python tests/native_checkpoint_advance.py build/native/ghx-native.exe

@@ -401,3 +401,7 @@ v0.67 resume, adaptive and native section scale workflows passed (Ubuntu 24.04 c
 ## v0.69 — native GXSI reader
 
 v0.67 all five workflows passed. v0.68 reference, distribution, security and native section workflows passed; full native conformance running at inspection. Added native StageIndex with bounded snapshots, 64-bit ordinal lookup, full binding/event verification and exact binary record export; interoperability and corruption tests. Native validates note/metadata shape but does not check Python canonical reserialization. See [STAGE_INDEX.md](STAGE_INDEX.md). CI pending; incremental native checkpoint hash maintenance and full native indexed writer remain open. No GHX wire change.
+
+## v0.70 — native incremental indexed prefix advancement
+
+v0.68 all five workflows passed. v0.69 security, distribution and native sections passed; native/reference in progress at inspection. Added checkpoint-advance for existing native-backed schema-1 workspaces, direct GXSI traversal and persistent C++ compression pool, retained SHA contexts and incremental atomic prefix/row state commits. Tests check exact archive parity and hash byte counts. Schema-2 page persistence and fully native initialization/finalization remain open. See [NATIVE_CHECKPOINT.md](NATIVE_CHECKPOINT.md). CI pending, no GHX wire change.

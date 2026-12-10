@@ -85,6 +85,7 @@ void usage() {
     std::cerr << "Usage: ghx-native pack chart.json chart.ghx [--profile fast|balanced|max|v11-absolute|v12-absolute|v13-absolute|v14-absolute|v20-absolute|v21-absolute|v22-absolute|v23-absolute|v25-absolute|v26-absolute|v38-absolute|absolute] [--indexed] [--compressed-manifest] [--page-rows N | --optimize-layouts] [--compact-blocks | --optimize-headers] [--section-rows N | --section-targets N N ...] [--group-targets 16 64 256] [--train-models | --force-trained] [--adaptive-blocks | --optimize-segments] [--workers N] [--no-block-cache] [--checkpoint PATH] [--stage PATH] [--stop-after-blocks N] [--block-size N | --optimize-blocks N N ...] [--max-notes N]\n"
               << "       ghx-native stage-index-verify SOURCE STAGE INDEX [--max-notes N]\n"
               << "       ghx-native stage-index-records SOURCE STAGE INDEX BEGIN END [--trusted-index] [--max-notes N]\n"
+              << "       ghx-native checkpoint-advance SOURCE STAGE INDEX WORKSPACE [--workers N] [--stop-after-chunks N]\n"
               << "       ghx-native checkpoint-verify|checkpoint-recover|checkpoint-commit WORKSPACE\n"
               << "       ghx-native serve-prefix-chunks [same encoding options as encode-prefix-chunk]\n"
               << "       ghx-native encode-prefix-chunk records.bin frames.bin rows.bin [--profile PROFILE] [--indexed] [--compact-blocks] [--adaptive-blocks] [--workers N] [--block-size N] [--max-notes N]\n"
@@ -128,6 +129,23 @@ int main(int argc,char** argv) {
             out << "{\"actual_notes\":" << result.notes << ",\"sections\":" << result.sections
                 << ",\"chunks_read\":" << result.chunks << ",\"event_bytes_read\":" << result.event_bytes
                 << ",\"valid\":true}\n";return 0;
+        }
+        if(command=="checkpoint-advance"){
+            if(argc<6)throw std::runtime_error("missing indexed checkpoint arguments");
+            unsigned workers=1;std::uint64_t stop=0;
+            for(int i=6;i<argc;){
+                std::string_view flag=argv[i++];if(i>=argc)throw std::runtime_error("missing checkpoint option value");
+                auto n=number(argv[i++]);
+                if(flag=="--workers" && n>=1 && n<=4)workers=static_cast<unsigned>(n);
+                else if(flag=="--stop-after-chunks" && n>0)stop=n;
+                else throw std::runtime_error("invalid checkpoint advance option");
+            }
+            auto result=ghx::advance_prefix_workspace(argv[2],argv[3],argv[4],argv[5],argv[0],workers,stop);
+            std::cout << "{\"recovered_chunks\":" << result.recovered_chunks << ",\"new_chunks\":" << result.new_chunks
+                      << ",\"actual_notes\":" << result.notes << ",\"blocks\":" << result.blocks
+                      << ",\"initial_hash_bytes\":" << result.initial_hash_bytes << ",\"append_hash_bytes\":" << result.append_hash_bytes
+                      << ",\"tail_bytes\":" << result.discarded_bytes << ",\"complete\":" << (result.complete?"true":"false")
+                      << ",\"valid\":true}\n";return 0;
         }
         if(command=="checkpoint-verify" || command=="checkpoint-recover" || command=="checkpoint-commit"){
             if(argc!=3)throw std::runtime_error("expected checkpoint workspace");

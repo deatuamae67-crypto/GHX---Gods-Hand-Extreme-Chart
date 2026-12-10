@@ -13,4 +13,14 @@ PrefixRecovery recover_prefix_workspace(const std::filesystem::path&,bool repair
 // Existing state and all committed prefixes must remain valid; no initialization.
 // This administrative operation performs full prefix scans, not incremental hashing.
 PrefixRecovery commit_prefix_workspace(const std::filesystem::path&);
+struct PrefixAdvance {
+    std::uint64_t recovered_chunks=0,new_chunks=0,notes=0,blocks=0,initial_hash_bytes=0,append_hash_bytes=0,discarded_bytes=0;
+    bool complete=false;
+};
+// Advance an existing native-backed schema-1 workspace, without Python
+// or subprocesses. Final archive assembly remains a separate operation.
+PrefixAdvance advance_prefix_workspace(const std::filesystem::path& source,const std::filesystem::path& stage,
+                                      const std::filesystem::path& index,const std::filesystem::path& workspace,
+                                      const std::filesystem::path& executable,unsigned workers=1,
+                                      std::uint64_t stop_after=0);
 }
