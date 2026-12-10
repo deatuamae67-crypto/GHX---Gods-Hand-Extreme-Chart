@@ -52,7 +52,8 @@ private:
 std::uint64_t pack_json(const std::filesystem::path&, const std::filesystem::path&, WriterOptions={});
 struct ResumeResult {std::uint64_t notes=0,reused_blocks=0,new_blocks=0;bool paused=false,repaired_tail=false;};
 ResumeResult resume_pack_json(const std::filesystem::path&,const std::filesystem::path&,
-                             const std::filesystem::path& journal,WriterOptions={},std::uint64_t stop_after=0);
+                             const std::filesystem::path& journal,WriterOptions={},std::uint64_t stop_after=0,
+                             const std::filesystem::path& stage={});
 // Source metadata, revision and model bank are preserved; only affected blocks are recompressed.
 EditResult write_edited_archive(Reader&,std::ostream&,const std::vector<EditOperation>&,WriterOptions);
 EditResult edit_archive(const std::filesystem::path&,const std::filesystem::path&,

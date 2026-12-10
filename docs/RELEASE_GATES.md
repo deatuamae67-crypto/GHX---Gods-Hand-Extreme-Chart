@@ -361,3 +361,7 @@ Native v0.57 conformance was still running at inspection. Python GXRJ v2 now com
 ## v0.59 — source-bound staging
 
 v0.58 Python resume workflow passed on both platforms; other native/reference runs still in progress at inspection. Added GXST v1 explicit-record staging, source binding, integrity-checked event replay and optional staged resume with existing GXRJ journals. No JSON structural reparse required during staged resume; source hashing and ordered stage replay remain necessary. See [STAGING.md](STAGING.md). CI pending; no random-position or native stage support yet.
+
+## v0.60 — native stage replay
+
+v0.59 Python staging and resume workflow passed on both platforms; remaining reference/native runs were still in progress at inspection. Native GXST v1 consumption and GXNJ v3 stage-bound checkpointing implemented, including fixed/adaptive and 1..4 workers. Tests cover ordered canonical record digest, pause and recovery, stage corruption and Python interoperability. See [STAGING.md](STAGING.md). CI pending; no random-access resume or wire change.

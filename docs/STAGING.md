@@ -36,3 +36,9 @@ stage and source during operations. New regression tests cover stage
 replay without the JSON parser, normal/staged journal interoperability,
 grouped section layouts, corrupt stage rejection and empty charts.
 No GHX wire change. CI pending.
+
+## Native staged recovery (v0.60 development)
+
+    ghx-native pack chart.json chart.ghx --profile absolute --page-rows 256 --compact-blocks --adaptive-blocks --workers 4 --checkpoint chart.native-journal --stage chart.stage --max-notes 1000000000
+
+The native reader consumes Python GXST v1 directly. It validates source binding, root and event hashes before checkpoint writes, then validates event extents, ordinals and counts during replay. The existing native Writer validates each note and the final Reader validates membership, metadata and record digest. Root JSON is parsed separately with the section events inserted into its empty notes array. Section-page metadata is streamed when configured. GXNJ v3 uses the v2 window grammar and additionally binds the full stage SHA-256 in the header; stage and source fingerprints are rechecked before publication or pause. Staged native checkpoints never mix with v1/v2 lexical-source journals. Worker count 1..4 may change. Python canonical note bytes can differ from the native parser's original lexical spelling (e.g. escaped strings); staged mode intentionally reproduces the Python stage, not necessarily native lexical bytes. Stage remains a trusted local cache, not a signed proof of provenance. Still scans the stage from its start; no random-access resume yet. Tests compare staged native replay, ordinary record digests, Python interoperability, worker changes and corruption rejection. CI pending.
