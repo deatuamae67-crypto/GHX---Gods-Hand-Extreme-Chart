@@ -369,3 +369,7 @@ v0.59 Python staging and resume workflow passed on both platforms; remaining ref
 ## v0.61 — stage ordinal index
 
 v0.59 staging, adaptive and distribution workflows passed; v0.60 native tests queued at inspection. Added GXSI v1 separate index with bounded event-boundary scan, full source/stage/index verification, binary-search note ordinal lookup and selective chunk hash verification under explicit trusted-index precondition. Python CLI and tests added. See [STAGE_INDEX.md](STAGE_INDEX.md). CI pending; compression restart at an intermediate position remains open. No GHX wire change.
+
+## v0.62 — indexed persistent prefix recovery
+
+v0.57 and v0.60 native/reference conformance passed. v0.61 stage index tests failed before indexing because the fixture omitted the closing song.notes bracket; corrected. Python GXSI-chunk prefix resume retains physical frames, row logs and durable state, validates committed hashes and truncates uncommitted tails, skips completed chunk compression, rebuilds final metadata and independently validates all notes. See [PREFIX_RESUME.md](PREFIX_RESUME.md). CI pending; native implementation and persisted compressed page spools still open. No GHX wire change.

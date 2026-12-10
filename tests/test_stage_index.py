@@ -15,7 +15,7 @@ class StageIndexTests(unittest.TestCase):
         empty='{"sectionNotes":[],"padding":"'+("y"*70000)+'"}'
         source.write_text('{"song":{"notes":['+empty+','+empty+',{"sectionNotes":['+
                           ','.join([note]*800)+']},'+empty+',{"sectionNotes":['+
-                          ','.join(['[12,3,0]']*300)+']},"name":"indexed"}}',encoding="utf-8")
+                          ','.join(['[12,3,0]']*300)+']}],"name":"indexed"}}',encoding="utf-8")
         built=stage.build(source,cache,1100)
         return source,cache,side,built
     def test_ranges(self):

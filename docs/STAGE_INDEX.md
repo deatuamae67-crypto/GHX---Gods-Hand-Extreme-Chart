@@ -40,3 +40,7 @@ not arbitrary-position compression restart. Reconstructing the existing
 candidate prefix, section spool, adaptive window state and global ordered
 digest still requires further work. No changes to GXST or GHX wire formats.
 CI pending.
+
+## Persistent prefix use (v0.62)
+
+See [PREFIX_RESUME.md](PREFIX_RESUME.md). Corrected malformed JSON in the original index fixture (missing closing notes-array bracket); v0.61 index tests failed before indexing on both platforms. Rerun pending. The new Python path retains physical frame prefixes and exact row logs and resumes at committed GXSI chunk boundaries. It still rebuilds compressed directory pages and performs full final stage validation.
