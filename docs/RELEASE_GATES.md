@@ -421,3 +421,7 @@ v0.71 and v0.72 all three workflows each passed. Added opt-in schema-2 native in
 ## v0.74 — resumable native staging
 
 v0.73 all three workflows passed. Added opt-in GXSJ v1 private workspace for stage-build, complete-chunk checkpoints, SHA-256-bound source cursor, verified prefix recovery and direct source seek inside note arrays or at section boundaries. Rebuilds hash contexts/table from committed event bytes; no reparse of completed source notes. Full final validation preserved. Tests check exact pair identity and corruption rollback. CI pending; larger-scale timing and crash tests remain open. No GHX wire change.
+
+## v0.75 — end-to-end native scale and process termination
+
+v0.74 native section workflow passed; native/reference in progress at inspection. Added native_pipeline_scale.py, direct/staged rev6 comparison, actual child termination and checkpoint recovery during staging and packing, independent ordered digest validation, sampled child RSS and logical disk footprint, phase timings and JSON report. Dedicated Ubuntu CI defaults to 1M; manual 10M/100M options, not certified yet. See [NATIVE_PIPELINE_SCALE.md](NATIVE_PIPELINE_SCALE.md). No wire change. CI pending.

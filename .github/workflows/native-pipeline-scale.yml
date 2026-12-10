@@ -1,0 +1,42 @@
+name: GHX native pipeline scale and crash recovery
+on:
+  push:
+    paths:
+      - 'native_pipeline_scale.py'
+      - '.github/workflows/native-pipeline-scale.yml'
+  workflow_dispatch:
+    inputs:
+      notes:
+        description: Explicit note count (100M requires sufficient disk and time)
+        type: choice
+        options: ['1000000', '10000000', '100000000']
+        default: '1000000'
+      pattern:
+        type: choice
+        options: [mixed, stacks, identical]
+        default: mixed
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      NOTES: ${{ inputs.notes || '1000000' }}
+      PATTERN: ${{ inputs.pattern || 'mixed' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zlib1g-dev libbz2-dev liblzma-dev libzstd-dev libssl-dev rapidjson-dev
+      - run: python -m pip install -r requirements-codecs.txt psutil==7.0.0
+      - run: cmake -S native -B build/native -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build/native
+      - run: python native_pipeline_scale.py --native build/native/ghx-native --notes "$NOTES" --pattern "$PATTERN" --report pipeline-scale.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-pipeline-scale-${{ env.NOTES }}-${{ env.PATTERN }}
+          path: pipeline-scale.json
+          if-no-files-found: warn
