@@ -18,9 +18,14 @@
 #include <cstdio>
 #include <limits>
 #ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 #include <io.h>
 #else
 #include <unistd.h>
+#include <fcntl.h>
 #endif
 
 namespace ghx {
@@ -45,16 +50,27 @@ public:
         check(EVP_DigestUpdate(ctx.get(),header.data(),header.size())==1 &&
               EVP_DigestUpdate(ctx.get(),note.data(),note.size())==1,"record hash update failed");
     }
+    std::array<unsigned char,32> snapshot()const{
+        std::unique_ptr<EVP_MD_CTX,decltype(&EVP_MD_CTX_free)> copy(EVP_MD_CTX_new(),EVP_MD_CTX_free);
+        check(copy && EVP_MD_CTX_copy_ex(copy.get(),ctx.get())==1,"record hash snapshot failed");
+        std::array<unsigned char,32> result{};unsigned len=0;
+        check(EVP_DigestFinal_ex(copy.get(),result.data(),&len)==1 && len==32,"record hash snapshot final failed");return result;
+    }
     std::array<unsigned char,32> finish(){
         std::array<unsigned char,32> result{};unsigned len=0;
         check(EVP_DigestFinal_ex(ctx.get(),result.data(),&len)==1 && len==32,"record hash failed");return result;
     }
+};
+struct StageCursor {
+    U sections=0,section_start=0,source_end=0,current_section_start=0;
+    bool pending=false;
 };
 class Parser {
     std::istream& in;
     Writer* writer;
     NoteVisitor stage_note;
     StageSectionVisitor stage_section;
+    StageCursor* stage_cursor=nullptr;
     RecordDigest& digest;
     RecordDigest& section_digest;
     const std::size_t section_rows;
@@ -110,8 +126,21 @@ class Parser {
         check(!out.empty(),"expected JSON value");
         return out; // full native JSON validation rejects invalid literals
     }
+    U source_position(){
+        auto pos=in.tellg();check(pos>=0,"cannot determine stage parser position");return static_cast<U>(pos);
+    }
+    void source_seek(U pos){
+        check(pos<=U(std::numeric_limits<std::streamoff>::max()),"stage parser seek exceeds range");
+        in.clear();in.seekg(static_cast<std::streamoff>(pos));check(bool(in),"stage parser seek failed");
+    }
     S notes(std::uint32_t section) {
         expect('[');
+        if(stage_cursor && stage_cursor->pending && stage_cursor->sections==section){
+            check(source_position()<=stage_cursor->source_end,"invalid saved note cursor");
+            source_seek(stage_cursor->source_end);
+            if(peek()==']'){in.get();return "[]";}
+            expect(',');
+        }
         if(peek()==']') {in.get();return "[]";}
         while(true) {
             auto note=value(max_note);
@@ -123,9 +152,19 @@ class Parser {
     }
     S sections() {
         expect('[');S out="[";U section=0;
+        if(stage_cursor && stage_cursor->source_end){
+            section=stage_cursor->sections;
+            auto at=stage_cursor->pending?stage_cursor->section_start:stage_cursor->source_end;
+            check(source_position()<=at,"invalid saved section cursor");source_seek(at);
+            if(!stage_cursor->pending){
+                if(peek()==']'){in.get();return "[]";}
+                expect(',');
+            }
+        }
         if(peek()==']') {in.get();return "[]";}
         while(true) {
             check(section<=0xffffffffu,"section index overflow");
+            if(stage_cursor){(void)peek();stage_cursor->current_section_start=source_position();}
             auto section_limit=section_rows?max_block:meta_limit;
             auto skeleton=object([&](const S& key){
                 return key=="sectionNotes"?notes(static_cast<std::uint32_t>(section)):value(section_limit);
@@ -145,8 +184,8 @@ class Parser {
     }
 public:
     Parser(std::istream& input,Writer& w,RecordDigest& d,RecordDigest& sections,std::size_t rows):in(input),writer(&w),digest(d),section_digest(sections),section_rows(rows){}
-    Parser(std::istream& input,RecordDigest& d,RecordDigest& sections,NoteVisitor note,StageSectionVisitor section):
-        in(input),writer(nullptr),stage_note(std::move(note)),stage_section(std::move(section)),digest(d),section_digest(sections),section_rows(0){}
+    Parser(std::istream& input,RecordDigest& d,RecordDigest& sections,NoteVisitor note,StageSectionVisitor section,StageCursor* cursor=nullptr):
+        in(input),writer(nullptr),stage_note(std::move(note)),stage_section(std::move(section)),stage_cursor(cursor),digest(d),section_digest(sections),section_rows(0){}
     S parse(const std::function<S()>& staged_sections={}) {
         bool song=false,found_notes=false;
         auto skeleton=object([&](const S& key) {
@@ -467,11 +506,48 @@ public:
     void finish(){check(position>=old_end,"journal contains excess frames");}
 };
 }
-StageBuild build_stage_pair(const fs::path& source,const fs::path& stage,const fs::path& index,U target,U budget){
+namespace {
+void sync_stage_file(const fs::path& path){
+#ifdef _WIN32
+    std::unique_ptr<std::FILE,decltype(&std::fclose)> f(_wfopen(path.c_str(),L"r+b"),std::fclose);
+    check(f && _commit(_fileno(f.get()))==0,"stage sync failed");
+#else
+    std::unique_ptr<std::FILE,decltype(&std::fclose)> f(std::fopen(path.c_str(),"r+b"),std::fclose);
+    check(f && ::fsync(fileno(f.get()))==0,"stage sync failed");
+#endif
+}
+void sync_stage_directory(const fs::path& path){
+#ifndef _WIN32
+    // Open the directory via the platform API, not a C stream.
+    int fd=::open(path.c_str(),O_RDONLY);
+    check(fd>=0,"stage directory open failed");
+    int status=::fsync(fd);::close(fd);check(status==0,"stage directory sync failed");
+#else
+    (void)path;
+#endif
+}
+void stage_replace(const fs::path& next,const fs::path& current){
+#ifdef _WIN32
+    check(MoveFileExW(next.c_str(),current.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=0,"stage state replacement failed");
+#else
+    fs::rename(next,current);
+#endif
+}
+void stage_regular(const fs::path& path){
+    check(fs::symlink_status(path).type()==fs::file_type::regular && fs::hard_link_count(path)==1,"stage checkpoint file must be private and regular");
+}
+void stage_outside(const fs::path& workspace,const fs::path& path){
+    auto w=fs::weakly_canonical(workspace),p=fs::weakly_canonical(path);
+    for(;;){check(w!=p,"stage input/output inside workspace");if(p==p.parent_path())break;p=p.parent_path();}
+}
+}
+StageBuild build_stage_pair(const fs::path& source,const fs::path& stage,const fs::path& index,U target,U budget,
+                           const fs::path& workspace,U stop_after){
     check(target==65536 || target==1048576 || target==8388608,"invalid GXSI target");
     different(source,stage);different(source,index);different(stage,index);
     check(fs::symlink_status(stage).type()==fs::file_type::not_found &&
           fs::symlink_status(index).type()==fs::file_type::not_found,"stage or index destination exists");
+    check(!stop_after || !workspace.empty(),"stage pause requires a workspace");
     auto binding=source_digest(source);
     auto bytes=[](const std::array<unsigned char,32>& d){return S(reinterpret_cast<const char*>(d.data()),d.size());};
     auto hex=[](const std::array<unsigned char,32>& d){S out;constexpr char digits[]="0123456789abcdef";
@@ -484,11 +560,66 @@ StageBuild build_stage_pair(const fs::path& source,const fs::path& stage,const f
     auto write=[](std::ostream& out,V data){
         out.write(data.data(),static_cast<std::streamsize>(data.size()));check(bool(out),"stage write failed");
     };
+    const bool resumable=!workspace.empty();
+    StageCursor cursor;std::unique_ptr<ResumeLock> lock;
+    auto prefix_path=resumable?workspace/"events.bin":st_path;
+    auto state_path=workspace/"state.bin";
+    U saved_pos=40,saved_notes=0,saved_sections=0,saved_chunks=0;
+    S saved_hash;
+    // State: magic, source fingerprint, 8 u64 fields, flag, prefix hash,
+    // hash of all preceding state bytes. Trusted private workspace.
+    const S state_magic("GXSJ\x01\0\0\0",8);
+    bool existing=false;
+    if(resumable){
+        for(const auto& path:{source,stage,index})stage_outside(workspace,path);
+        if(fs::symlink_status(workspace).type()==fs::file_type::not_found)check(fs::create_directory(workspace),"cannot create stage workspace");
+        check(fs::symlink_status(workspace).type()==fs::file_type::directory,"stage workspace must be a regular directory");
+        lock=std::make_unique<ResumeLock>(workspace/"lock");
+        existing=fs::symlink_status(state_path).type()!=fs::file_type::not_found;
+        if(existing){
+            stage_regular(state_path);stage_regular(prefix_path);
+            check(fs::file_size(state_path)==169,"invalid stage checkpoint state length");
+            std::ifstream f(state_path,std::ios::binary);S state(169,'\0');
+            check(bool(f.read(state.data(),169)) && V(state).substr(0,8)==state_magic &&
+                  V(state).substr(8,32)==bytes(binding) && V(state).substr(137)==binary_digest(V(state).substr(0,137)),
+                  "stage checkpoint state checksum or source mismatch");
+            check(journal_int(state,40,8)==target && journal_int(state,48,8)==budget,"stage checkpoint settings mismatch");
+            saved_pos=journal_int(state,56,8);saved_notes=journal_int(state,64,8);saved_sections=journal_int(state,72,8);
+            cursor.section_start=journal_int(state,80,8);cursor.source_end=journal_int(state,88,8);saved_chunks=journal_int(state,96,8);
+            check(journal_int(state,104,1)<=1,"invalid stage checkpoint flag");cursor.pending=state[104]!=0;cursor.sections=saved_sections;
+            saved_hash=state.substr(105,32);
+            check(saved_pos>=40 && saved_pos<=fs::file_size(prefix_path) && saved_notes<=budget && saved_sections<=0x100000000ULL &&
+                  cursor.section_start<=cursor.source_end && cursor.source_end<=fs::file_size(source) &&
+                  (saved_chunks?cursor.source_end>0:(!cursor.source_end && !cursor.section_start && !saved_notes && !saved_sections && !cursor.pending && saved_pos==40)),
+                  "invalid stage checkpoint extent or cursor");
+            // Authenticate the committed bytes before any truncation.
+            RecordDigest verify;std::ifstream fprefix(prefix_path,std::ios::binary);U left=saved_pos;
+            while(left){
+                S data(static_cast<std::size_t>(std::min<U>(left,1u<<20)),'\0');
+                check(bool(fprefix.read(data.data(),static_cast<std::streamsize>(data.size()))),"truncated stage checkpoint prefix");
+                verify.bytes(data);left-=data.size();
+            }
+            check(bytes(verify.finish())==saved_hash,"stage checkpoint prefix hash mismatch");
+        }else check(fs::symlink_status(prefix_path).type()==fs::file_type::not_found,"incomplete stage checkpoint initialization");
+    }
+    auto commit=[&](std::ofstream& out,U section_start,U source_end){
+        if(!resumable)return;
+        out.flush();check(bool(out),"stage checkpoint flush failed");sync_stage_file(prefix_path);
+        S state=state_magic+bytes(binding);
+        for(U n:{target,budget,pos,result.notes,result.sections,section_start,source_end,result.chunks})journal_le(state,n,8);
+        state.push_back(char(pending));state+=bytes(whole.snapshot());state+=binary_digest(state);
+        check(state.size()==169,"invalid stage checkpoint state");
+        auto next=workspace/"state.next.bin";
+        check(fs::symlink_status(next).type()==fs::file_type::not_found,"stale stage candidate state");
+        struct Cleanup{fs::path p;~Cleanup(){std::error_code ec;fs::remove(p,ec);}}cleanup{next};
+        {std::ofstream f(next,std::ios::binary);check(bool(f),"cannot write stage state");write(f,state);f.close();check(bool(f),"stage state close failed");}
+        sync_stage_file(next);stage_replace(next,state_path);sync_stage_directory(workspace);
+    };
     {
         std::ifstream in(source,std::ios::binary);
-        std::ofstream out(st_path,std::ios::binary),table(table_path,std::ios::binary);
-        check(bool(in)&&bool(out)&&bool(table),"cannot create stage candidates");
-        write(out,header);whole.bytes(header);
+        std::ofstream out,table(table_path,std::ios::binary);
+        check(bool(in)&&bool(table),"cannot create stage candidates");
+        whole.bytes(header);
         auto flush=[&](){
             if(start==pos)return;
             S row;
@@ -498,33 +629,81 @@ StageBuild build_stage_pair(const fs::path& source,const fs::path& stage,const f
             write(table,row);++result.chunks;start=pos;first_note=result.notes;first_section=result.sections;initial=pending;
             chunk_hash=std::make_unique<RecordDigest>();
         };
-        auto event=[&](unsigned kind,std::uint32_t section,V payload){
+        auto event=[&](unsigned kind,std::uint32_t section,V payload,bool replay=false){
             check(section==result.sections && !payload.empty() &&
                   payload.size()<=(kind?limits::manifest_bytes():max_note),"invalid native stage event");
             S head(1,char(kind));journal_le(head,section,4);journal_le(head,payload.size(),8);
             check(pos<=std::numeric_limits<U>::max()-head.size() &&
                   payload.size()<=std::numeric_limits<U>::max()-pos-head.size(),"GXST offset overflow");
-            write(out,head);write(out,payload);
+            if(!replay){write(out,head);write(out,payload);}
             events.bytes(head);events.bytes(payload);whole.bytes(head);whole.bytes(payload);
             chunk_hash->bytes(head);chunk_hash->bytes(payload);
             pos+=head.size()+payload.size();
-            if(kind){++result.sections;pending=false;}
-            else{++result.notes;pending=true;}
-            if(pos-start>=target)flush();
+            if(kind){
+                S len;journal_le(len,payload.size(),8);metadata.bytes(len);metadata.bytes(payload);
+                ++result.sections;pending=false;
+            }else{
+                check(result.notes<budget,"stage note budget exceeded");
+                if(replay)records.add(section,payload);
+                ++result.notes;pending=true;
+            }
+            if(pos-start>=target){
+                flush();
+                if(!replay && resumable){
+                    auto source_end=in.tellg();check(source_end>=0,"stage source position unavailable");
+                    commit(out,cursor.current_section_start,static_cast<U>(source_end));
+                    ++result.new_chunks;
+                    if(stop_after && result.new_chunks>=stop_after)throw PauseResume{};
+                }
+            }
         };
+        if(existing){
+            // Reconstruct streaming digests and the exact GXSI table from
+            // committed stage events, without parsing old source notes.
+            std::ifstream saved(prefix_path,std::ios::binary);S prefix(40,'\0');
+            check(bool(saved.read(prefix.data(),40)) && prefix==header,"stage checkpoint header mismatch");
+            while(pos<saved_pos){
+                S head(13,'\0');check(saved_pos-pos>=13 && bool(saved.read(head.data(),13)),"truncated saved stage event");
+                auto kind=journal_int(head,0,1),section=journal_int(head,1,4),n=journal_int(head,5,8);
+                check(kind<=1 && n>0 && n<=saved_pos-pos-13 && n<=(kind?limits::manifest_bytes():max_note),"invalid saved event extent");
+                S payload(static_cast<std::size_t>(n),'\0');check(bool(saved.read(payload.data(),static_cast<std::streamsize>(n))),"truncated saved stage payload");
+                // Note grammar was validated before the checkpoint. The final
+                // StageIndex verifier checks every saved event independently.
+                event(static_cast<unsigned>(kind),static_cast<std::uint32_t>(section),payload,true);
+            }
+            check(pos==saved_pos && start==pos && result.notes==saved_notes && result.sections==saved_sections &&
+                  result.chunks==saved_chunks && pending==cursor.pending && bytes(whole.snapshot())==saved_hash,
+                  "stage checkpoint replay mismatch");
+            saved.close();fs::resize_file(prefix_path,saved_pos);
+            out.open(prefix_path,std::ios::binary|std::ios::app);
+            result.recovered_chunks=result.chunks;result.recovered_notes=result.notes;
+        }else{
+            out.open(prefix_path,std::ios::binary);check(bool(out),"cannot create stage prefix");write(out,header);
+            if(resumable)commit(out,0,0);
+        }
+        check(bool(out),"cannot append stage prefix");
         Parser parser(in,records,metadata,[&](const NoteRecord& n){
             check(result.notes<budget,"stage note budget exceeded");validate_note_json(n.json);event(0,n.section,n.json);
-        },[&](std::uint32_t ordinal,V payload){
-            S len;journal_le(len,payload.size(),8);metadata.bytes(len);metadata.bytes(payload);
-            event(1,ordinal,payload);
-        });
-        root=parser.parse();check(!pending,"stage missing final section");
+        },[&](std::uint32_t ordinal,V payload){event(1,ordinal,payload);},resumable?&cursor:nullptr);
+        try{root=parser.parse();}catch(const PauseResume&){
+            out.close();table.close();check(bool(out)&&bool(table),"stage pause close failed");
+            check(source_digest(source)==binding,"source changed during staging");
+            result.paused=true;result.stage_bytes=pos;return result;
+        }
+        check(!pending,"stage missing final section");
         flush();footer="GXSE";journal_le(footer,pos,8);journal_le(footer,root.size(),8);
         journal_le(footer,result.notes,8);journal_le(footer,result.sections,8);
         footer+=bytes(events.finish());footer+=binary_digest(root);
         check(footer.size()==100,"invalid native stage footer");
-        write(out,root);write(out,footer);whole.bytes(root);whole.bytes(footer);
+        if(!resumable){write(out,root);write(out,footer);}
+        whole.bytes(root);whole.bytes(footer);
         out.close();table.close();check(bool(out)&&bool(table),"stage candidate close failed");
+        if(resumable){
+            // Never hard-link mutable workspace data into a published stage.
+            fs::copy_file(prefix_path,st_path);
+            std::ofstream final(st_path,std::ios::binary|std::ios::app);check(bool(final),"cannot finalize stage");
+            write(final,root);write(final,footer);final.close();check(bool(final),"stage finalization close failed");
+        }
     }
     result.stage_bytes=fs::file_size(st_path);auto stage_digest=whole.finish();
     {
@@ -555,21 +734,13 @@ StageBuild build_stage_pair(const fs::path& source,const fs::path& stage,const f
         result.record_sha256=hex(expected);
     }
     check(source_digest(source)==binding,"source changed during staging");
-    auto sync=[](const fs::path& path){
-#ifdef _WIN32
-        std::unique_ptr<std::FILE,decltype(&std::fclose)> f(_wfopen(path.c_str(),L"r+b"),std::fclose);
-        check(f && _commit(_fileno(f.get()))==0,"stage sync failed");
-#else
-        std::unique_ptr<std::FILE,decltype(&std::fclose)> f(std::fopen(path.c_str(),"r+b"),std::fclose);
-        check(f && ::fsync(fileno(f.get()))==0,"stage sync failed");
-#endif
-    };
-    sync(st_path);sync(ix_path);
+    sync_stage_file(st_path);sync_stage_file(ix_path);
     // No overwrite. Two different filenames cannot be published atomically
     // as a pair; on ordinary failure undo only our own first hard link.
     fs::create_hard_link(st_path,stage);
     try{fs::create_hard_link(ix_path,index);}
     catch(...){std::error_code ec;fs::remove(stage,ec);throw;}
+    result.new_chunks=result.chunks-result.recovered_chunks;
     return result;
 }
 ResumeResult resume_pack_json(const fs::path& source,const fs::path& destination,const fs::path& journal,

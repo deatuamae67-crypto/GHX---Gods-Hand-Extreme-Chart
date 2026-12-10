@@ -83,7 +83,7 @@ void record(const ghx::NoteRecord& note) {
 }
 void usage() {
     std::cerr << "Usage: ghx-native pack chart.json chart.ghx [--profile fast|balanced|max|v11-absolute|v12-absolute|v13-absolute|v14-absolute|v20-absolute|v21-absolute|v22-absolute|v23-absolute|v25-absolute|v26-absolute|v38-absolute|absolute] [--indexed] [--compressed-manifest] [--page-rows N | --optimize-layouts] [--compact-blocks | --optimize-headers] [--section-rows N | --section-targets N N ...] [--group-targets 16 64 256] [--train-models | --force-trained] [--adaptive-blocks | --optimize-segments] [--workers N] [--no-block-cache] [--checkpoint PATH] [--stage PATH] [--stop-after-blocks N] [--block-size N | --optimize-blocks N N ...] [--max-notes N]\n"
-              << "       ghx-native stage-build SOURCE STAGE INDEX [--target-bytes N] [--max-notes N]\n"
+              << "       ghx-native stage-build SOURCE STAGE INDEX [--target-bytes N] [--max-notes N] [--checkpoint WORKSPACE] [--stop-after-chunks N]\n"
               << "       ghx-native stage-index-verify SOURCE STAGE INDEX [--max-notes N]\n"
               << "       ghx-native stage-index-records SOURCE STAGE INDEX BEGIN END [--trusted-index] [--max-notes N]\n"
               << "       ghx-native checkpoint-init SOURCE STAGE INDEX WORKSPACE [--profile PROFILE] [--block-size N] [--page-rows N] [--section-rows N] [--group-width N] [--no-index] [--noncompact] [--adaptive-blocks] [--persist-pages] [--max-notes N]\n"
@@ -116,18 +116,23 @@ int main(int argc,char** argv) {
         std::string_view command=argv[1];
         if(command=="stage-build"){
             if(argc<5)throw std::runtime_error("missing native stage paths");
-            std::uint64_t target=1048576,budget=ghx::default_note_budget;
+            std::uint64_t target=1048576,budget=ghx::default_note_budget,stop=0;
+            std::filesystem::path workspace;
             for(int i=5;i<argc;){
                 std::string_view flag=argv[i++];if(i>=argc)throw std::runtime_error("missing stage option value");
+                if(flag=="--checkpoint"){workspace=argv[i++];if(workspace.empty())throw std::runtime_error("empty stage checkpoint");continue;}
                 auto n=number(argv[i++]);
                 if(flag=="--target-bytes")target=n;
                 else if(flag=="--max-notes")budget=n;
+                else if(flag=="--stop-after-chunks" && n)stop=n;
                 else throw std::runtime_error("invalid stage build option");
             }
-            auto r=ghx::build_stage_pair(argv[2],argv[3],argv[4],target,budget);
+            auto r=ghx::build_stage_pair(argv[2],argv[3],argv[4],target,budget,workspace,stop);
             std::cout << "{\"actual_notes\":" << r.notes << ",\"sections\":" << r.sections << ",\"chunks\":" << r.chunks
                       << ",\"stage_bytes\":" << r.stage_bytes << ",\"index_bytes\":" << r.index_bytes
-                      << ",\"record_sha256\":\"" << r.record_sha256 << "\",\"valid\":true}\n";return 0;
+                      << ",\"record_sha256\":\"" << r.record_sha256 << "\",\"recovered_chunks\":" << r.recovered_chunks
+                      << ",\"recovered_notes\":" << r.recovered_notes << ",\"new_chunks\":" << r.new_chunks
+                      << ",\"paused\":" << (r.paused?"true":"false") << ",\"valid\":" << (r.paused?"false":"true") << "}\n";return 0;
         }
         if(command=="stage-index-verify" || command=="stage-index-records"){
             bool records=command=="stage-index-records",trusted=false;

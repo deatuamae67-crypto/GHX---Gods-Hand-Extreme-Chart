@@ -417,3 +417,7 @@ v0.70 all three workflows passed; v0.71 native section workflow passed, referenc
 ## v0.73 — native schema-2 persisted pages
 
 v0.71 and v0.72 all three workflows each passed. Added opt-in schema-2 native initialization, incremental append/hash for all seven streams, bounded pending-page restoration and native finalization using existing compressed page bytes. Tests cover grouped/ordinary layouts, Python finalization, corruption and physical reuse. CI pending; resumable stage building and larger benchmarks remain open. No GHX wire change.
+
+## v0.74 — resumable native staging
+
+v0.73 all three workflows passed. Added opt-in GXSJ v1 private workspace for stage-build, complete-chunk checkpoints, SHA-256-bound source cursor, verified prefix recovery and direct source seek inside note arrays or at section boundaries. Rebuilds hash contexts/table from committed event bytes; no reparse of completed source notes. Full final validation preserved. Tests check exact pair identity and corruption rollback. CI pending; larger-scale timing and crash tests remain open. No GHX wire change.
