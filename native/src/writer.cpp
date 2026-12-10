@@ -8,6 +8,9 @@
 #include <zlib.h>
 #include <deque>
 #include <future>
+#include <thread>
+#include <mutex>
+#include <condition_variable>
 #include <limits>
 #include <map>
 #include <stdexcept>
@@ -30,7 +33,7 @@ struct Result {
     S bytes;
     std::array<S,3> bounds;
 };
-Result encode(S raw,U rows,WriterOptions options) {
+Result encode(V raw,U rows,WriterOptions options) {
     auto encoded=options.checkpoint_encoder?options.checkpoint_encoder(raw,rows):encode_block(raw,options.profile);
     if(options.models){auto candidate=encode_trained(raw,*options.models);
         if(!candidate.empty() && candidate.size()<encoded.payload.size())encoded={27,std::move(candidate)};
@@ -48,7 +51,7 @@ Result encode(S raw,U rows,WriterOptions options) {
     return result;
 }
 std::vector<Result> segment(V raw,U rows,WriterOptions options,unsigned depth=2) {
-    std::vector<Result> whole;whole.push_back(encode(S(raw),rows,options));
+    std::vector<Result> whole;whole.push_back(encode(raw,rows,options));
     if(!options.adaptive_blocks || !depth || raw.size()<2048)return whole;
     std::size_t p=0,cut=0,section_cut=0,distance=std::numeric_limits<std::size_t>::max(),section_distance=distance;
     U count=0,left=0,section_left=0,previous=0;
@@ -89,9 +92,9 @@ std::vector<Result> segment(V raw,U rows,WriterOptions options,unsigned depth=2)
 }
 // Recover ordinary physical frames and recompute their index bounds from
 // exact source slices. No checkpoint-supplied temporal metadata is trusted.
-std::vector<Result> recover_window(V raw,U rows,const std::vector<S>& frames,const WriterOptions& options){
+std::vector<std::array<S,3>> verify_window(V raw,U rows,const std::vector<V>& frames,const WriterOptions& options){
     check(!frames.empty() && frames.size()<=4,"invalid checkpoint partition");
-    std::vector<Result> results;std::size_t offset=0;U total=0;
+    std::vector<std::array<S,3>> results;std::size_t offset=0;U total=0;
     for(const auto& frame:frames){
         V data(frame);std::size_t pos=0;U n=0,size=0;unsigned codec=0;V checksum;
         auto integer=[&](unsigned width){
@@ -127,11 +130,18 @@ std::vector<Result> recover_window(V raw,U rows,const std::vector<S>& frames,con
             cursor+=8+static_cast<std::size_t>(length);++count;
         }
         check(count==n,"checkpoint partition row mismatch");
-        Result result;result.bytes=frame;if(options.indexed)result.bounds=temporal_bounds(part);
-        results.push_back(std::move(result));offset+=static_cast<std::size_t>(size);total+=n;
+        results.push_back(options.indexed?temporal_bounds(part):std::array<S,3>{});
+        offset+=static_cast<std::size_t>(size);total+=n;
     }
     check(offset==raw.size() && total==rows,"checkpoint partition coverage mismatch");
     return results;
+}
+std::vector<Result> recover_window(V raw,U rows,const std::vector<S>& frames,const WriterOptions& options){
+    std::vector<V> views;for(const auto& frame:frames)views.push_back(frame);
+    auto bounds=verify_window(raw,rows,views,options);
+    std::vector<Result> result;result.reserve(frames.size());
+    for(std::size_t i=0;i<frames.size();++i)result.push_back(Result{frames[i],std::move(bounds[i])});
+    return result;
 }
 // Keep only a smaller compressed envelope; avoid compressBound-sized
 // allocations and platform-dependent 32-bit zlib aggregate counters.
@@ -434,24 +444,83 @@ U write_trained_archive(Reader& reader,std::ostream& out,U limit){
     out.flush();check(bool(out),"archive flush failed");
     return used;
 }
-PrefixChunkResult encode_prefix_chunk(std::istream& in,std::ostream& frames,std::ostream& rows,WriterOptions options,const PrefixFrameVisitor& visitor){
+namespace {
+// Tasks never touch output or checkpoint state. The caller limits the
+// number of outstanding futures and drains them in source order.
+class PrefixPool {
+    std::mutex mutex_;
+    std::condition_variable ready_;
+    std::deque<std::function<void()>> jobs_;
+    std::vector<std::thread> threads_;
+    bool stopping_=false;
+    void stop(){
+        {std::lock_guard<std::mutex> lock(mutex_);stopping_=true;}
+        ready_.notify_all();
+        for(auto& thread:threads_)if(thread.joinable())thread.join();
+    }
+public:
+    explicit PrefixPool(unsigned count){
+        try{
+            for(unsigned i=0;i<count;++i)threads_.emplace_back([this](){
+                for(;;){
+                    std::function<void()> job;
+                    {std::unique_lock<std::mutex> lock(mutex_);
+                     ready_.wait(lock,[&](){return stopping_ || !jobs_.empty();});
+                     if(jobs_.empty())return;
+                     job=std::move(jobs_.front());jobs_.pop_front();}
+                    job();
+                }
+            });
+        }catch(...){stop();throw;}
+    }
+    ~PrefixPool(){stop();}
+    std::future<std::vector<Result>> submit(std::shared_ptr<const S> raw,U count,WriterOptions options){
+        auto task=std::make_shared<std::packaged_task<std::vector<Result>()>>(
+            [raw=std::move(raw),count,options=std::move(options)](){return segment(*raw,count,options);});
+        auto result=task->get_future();
+        {std::lock_guard<std::mutex> lock(mutex_);
+         check(!stopping_ && jobs_.size()<4,"prefix worker queue exhausted");
+         jobs_.emplace_back([task](){(*task)();});}
+        ready_.notify_one();return result;
+    }
+};
+}
+struct PrefixChunkEncoder::Impl {
+    WriterOptions options;
+    std::unique_ptr<PrefixPool> pool;
+    bool failed=false;
+    Impl(WriterOptions settings,bool persistent):options(std::move(settings)){
+        check(options.workers>=1 && options.workers<=4,"invalid prefix worker count");
+        if(persistent && options.workers>1)pool=std::make_unique<PrefixPool>(options.workers);
+    }
+};
+PrefixChunkEncoder::PrefixChunkEncoder(WriterOptions options,bool persistent_workers):
+    impl_(std::make_unique<Impl>(std::move(options),persistent_workers)){}
+PrefixChunkEncoder::~PrefixChunkEncoder()=default;
+PrefixChunkResult PrefixChunkEncoder::encode(std::istream& in,std::ostream& frames,std::ostream& rows,U note_budget,const PrefixFrameVisitor& visitor){
+    auto& session=*impl_;check(!session.failed,"prefix encoder session failed");
+    auto options=session.options;check(note_budget<=options.max_notes,"prefix chunk note budget exceeds session budget");
+    options.max_notes=note_budget;
+    // If any input, callback or worker fails, prohibit reuse of the session.
+    // Pool destruction drains bounded outstanding work and joins threads.
+    session.failed=true;
     check(options.block_size>0 && options.block_size<=max_block && options.workers>=1 && options.workers<=4 &&
           !options.models && !options.checkpoint_encoder && !options.checkpoint_recover && !options.checkpoint_commit,
           "invalid prefix chunk encoder settings");
     PrefixChunkResult result;S raw;U count=0,previous=0;
-    struct Task {S raw;U count;std::future<std::vector<Result>> future;};
+    struct Task {std::shared_ptr<const S> raw;U count;std::future<std::vector<Result>> future;};
     std::deque<Task> pending;
     auto write=[&](std::ostream& out,V bytes){
         out.write(bytes.data(),static_cast<std::streamsize>(bytes.size()));check(bool(out),"prefix chunk write failed");
     };
     auto publish=[&](V input,U n,const std::vector<Result>& parts){
-        std::vector<S> physical;for(const auto& part:parts)physical.push_back(part.bytes);
-        // Verify exact source coverage and recompute index bounds before
-        // emitting any selected physical frame from this window.
-        auto verified=recover_window(input,n,physical,options);
-        for(const auto& part:verified){
+        std::vector<V> physical;for(const auto& part:parts)physical.push_back(part.bytes);
+        // Verify the whole partition without copying any physical frame.
+        auto bounds=verify_window(input,n,physical,options);
+        for(std::size_t i=0;i<parts.size();++i){
+            const auto& part=parts[i];const auto& bound=bounds[i];
             S row="["+std::to_string(result.bytes)+",";
-            if(options.indexed)row+="[\""+part.bounds[0]+"\",\""+part.bounds[1]+"\",\""+part.bounds[2]+"\"]";
+            if(options.indexed)row+="[\""+bound[0]+"\",\""+bound[1]+"\",\""+bound[2]+"\"]";
             else row+="null";
             row+="]";
             check(row.size()<=max_block && part.bytes.size()<=std::numeric_limits<U>::max()-result.bytes &&
@@ -463,15 +532,17 @@ PrefixChunkResult encode_prefix_chunk(std::istream& in,std::ostream& frames,std:
     };
     auto drain=[&](){
         auto& task=pending.front();auto parts=task.future.get();
-        publish(task.raw,task.count,parts);pending.pop_front();
+        publish(*task.raw,task.count,parts);pending.pop_front();
     };
     auto flush=[&](){
         if(!count)return;
         S data;data.swap(raw);auto n=count;count=0;
         if(options.workers==1)publish(data,n,segment(data,n,options));
         else{
-            auto future=std::async(std::launch::async,[data,n,options](){return segment(data,n,options);});
-            pending.push_back(Task{std::move(data),n,std::move(future)});
+            auto shared=std::make_shared<const S>(std::move(data));
+            auto future=session.pool?session.pool->submit(shared,n,options):
+                std::async(std::launch::async,[shared,n,options](){return segment(*shared,n,options);});
+            pending.push_back(Task{std::move(shared),n,std::move(future)});
             if(pending.size()>=options.workers)drain();
         }
     };
@@ -494,7 +565,11 @@ PrefixChunkResult encode_prefix_chunk(std::istream& in,std::ostream& frames,std:
     }
     flush();while(!pending.empty())drain();
     frames.flush();rows.flush();check(bool(frames) && bool(rows),"prefix chunk flush failed");
-    return result;
+    session.failed=false;return result;
+}
+PrefixChunkResult encode_prefix_chunk(std::istream& in,std::ostream& frames,std::ostream& rows,WriterOptions options,const PrefixFrameVisitor& visitor){
+    PrefixChunkEncoder encoder(options);
+    return encoder.encode(in,frames,rows,options.max_notes,visitor);
 }
 struct Writer::Impl {
     std::ostream& out;

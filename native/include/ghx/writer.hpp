@@ -54,6 +54,18 @@ std::uint64_t pack_json(const std::filesystem::path&, const std::filesystem::pat
 // The two outputs are temporary streams, not complete archives.
 struct PrefixChunkResult {std::uint64_t notes=0,blocks=0,bytes=0;};
 using PrefixFrameVisitor=std::function<void(std::string_view row,std::string_view frame)>;
+// One caller, fixed settings; worker threads are retained between chunks.
+class PrefixChunkEncoder {
+public:
+    explicit PrefixChunkEncoder(WriterOptions={},bool persistent_workers=true);
+    ~PrefixChunkEncoder();
+    PrefixChunkEncoder(const PrefixChunkEncoder&)=delete;
+    PrefixChunkEncoder& operator=(const PrefixChunkEncoder&)=delete;
+    PrefixChunkResult encode(std::istream&,std::ostream& frames,std::ostream& rows,
+                             std::uint64_t note_budget,const PrefixFrameVisitor& visitor={});
+private:
+    struct Impl;std::unique_ptr<Impl> impl_;
+};
 PrefixChunkResult encode_prefix_chunk(std::istream&,std::ostream& frames,std::ostream& rows,WriterOptions={},const PrefixFrameVisitor& visitor={});
 struct ResumeResult {std::uint64_t notes=0,reused_blocks=0,new_blocks=0;bool paused=false,repaired_tail=false;};
 ResumeResult resume_pack_json(const std::filesystem::path&,const std::filesystem::path&,

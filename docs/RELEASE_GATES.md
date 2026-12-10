@@ -385,3 +385,7 @@ v0.63 all four workflows passed. Added C++ explicit-record chunk encoder (ordere
 ## v0.65 — persistent native session
 
 v0.64 resume, adaptive and native section workflows passed; full native/reference still running at inspection. Added bounded binary half-duplex native session and default pipe transport, retaining file transport. New tests cover transport identity, child failure rollback, protocol rejection and completed recovery without child launch. Added timed 16k-note comparative benchmark, no speedup claimed before results. See [PREFIX_RESUME.md](PREFIX_RESUME.md). CI pending; fully native checkpoint manager remains open. No GHX wire change.
+
+## v0.66 — persistent native worker pool
+
+v0.65 five workflows passed, benchmark archives identical on Windows/Linux. Pipe transport reduced observed total interrupted packing time at 4 workers by 20.0% Windows and 4.8% Linux. Added persistent native PrefixChunkEncoder pool, bounded ordered tasks, shared immutable raw buffers and no-copy physical frame verification. New comparison against async-window control checks exact protocol responses and timing. CI pending; no pool speedup claim and fully native checkpoint manager remains open. See [PREFIX_RESUME.md](PREFIX_RESUME.md).

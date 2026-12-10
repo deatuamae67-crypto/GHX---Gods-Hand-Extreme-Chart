@@ -36,7 +36,7 @@ void pipe_write(std::string_view bytes) {
     std::cout.write(bytes.data(),static_cast<std::streamsize>(bytes.size()));
     if(!std::cout)throw std::runtime_error("prefix session output failed");
 }
-void serve_prefix_chunks(ghx::WriterOptions options) {
+void serve_prefix_chunks(ghx::WriterOptions options,bool persistent_workers) {
 #ifdef _WIN32
     if(_setmode(_fileno(stdin),_O_BINARY)==-1)throw std::runtime_error("could not enable binary stdin");
 #endif
@@ -46,6 +46,7 @@ void serve_prefix_chunks(ghx::WriterOptions options) {
     std::cin.tie(nullptr);
     pipe_write(std::string_view("GXPS\x01\0\0\0",8));std::cout.flush();
     constexpr std::uint64_t request_limit=ghx::max_block+ghx::max_note+13;
+    ghx::PrefixChunkEncoder encoder(options,persistent_workers);
     for(;;){
         char header[20];std::cin.read(header,sizeof header);auto got=std::cin.gcount();
         if(got==0 && std::cin.eof() && !std::cin.bad())return;
@@ -60,8 +61,7 @@ void serve_prefix_chunks(ghx::WriterOptions options) {
         if(!std::cin.read(payload.data(),static_cast<std::streamsize>(bytes)))throw std::runtime_error("truncated prefix session request");
         std::istringstream input(std::move(payload),std::ios::in|std::ios::binary);
         std::ostringstream unused_frames,unused_rows;
-        auto settings=options;settings.max_notes=count;
-        auto result=ghx::encode_prefix_chunk(input,unused_frames,unused_rows,settings,
+        auto result=encoder.encode(input,unused_frames,unused_rows,count,
             [&](std::string_view row,std::string_view frame){
                 if(row.empty() || row.size()>ghx::max_block || frame.empty() || frame.size()>ghx::max_block+52)
                     throw std::runtime_error("invalid prefix session frame extent");
@@ -107,11 +107,13 @@ int main(int argc,char** argv) {
         std::string_view command=argv[1];
         if(command=="encode-prefix-chunk" || command=="serve-prefix-chunks"){
             const bool serve=command=="serve-prefix-chunks";
+            bool persistent_workers=true;
             if(!serve && argc<5)throw std::runtime_error("missing prefix chunk paths");
             ghx::WriterOptions options;
             for(int i=serve?2:5;i<argc;){
                 std::string_view flag=argv[i++];
-                if(flag=="--indexed")options.indexed=true;
+                if(flag=="--async-windows" && serve)persistent_workers=false;
+                else if(flag=="--indexed")options.indexed=true;
                 else if(flag=="--compact-blocks")options.compact_blocks=true;
                 else if(flag=="--adaptive-blocks")options.adaptive_blocks=true;
                 else{
@@ -144,7 +146,7 @@ int main(int argc,char** argv) {
                     else throw std::runtime_error("unknown prefix chunk option");
                 }
             }
-            if(serve){serve_prefix_chunks(options);return 0;}
+            if(serve){serve_prefix_chunks(options,persistent_workers);return 0;}
             namespace fs=std::filesystem;
             fs::path input=argv[2],frames=argv[3],rows=argv[4];
             if(fs::weakly_canonical(input)==fs::weakly_canonical(frames) ||
