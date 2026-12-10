@@ -86,7 +86,7 @@ void usage() {
               << "       ghx-native stage-build SOURCE STAGE INDEX [--target-bytes N] [--max-notes N]\n"
               << "       ghx-native stage-index-verify SOURCE STAGE INDEX [--max-notes N]\n"
               << "       ghx-native stage-index-records SOURCE STAGE INDEX BEGIN END [--trusted-index] [--max-notes N]\n"
-              << "       ghx-native checkpoint-init SOURCE STAGE INDEX WORKSPACE [--profile PROFILE] [--block-size N] [--page-rows N] [--section-rows N] [--group-width N] [--no-index] [--noncompact] [--adaptive-blocks] [--max-notes N]\n"
+              << "       ghx-native checkpoint-init SOURCE STAGE INDEX WORKSPACE [--profile PROFILE] [--block-size N] [--page-rows N] [--section-rows N] [--group-width N] [--no-index] [--noncompact] [--adaptive-blocks] [--persist-pages] [--max-notes N]\n"
               << "       ghx-native checkpoint-finalize SOURCE STAGE INDEX WORKSPACE DESTINATION\n"
               << "       ghx-native checkpoint-advance SOURCE STAGE INDEX WORKSPACE [--workers N] [--stop-after-chunks N]\n"
               << "       ghx-native checkpoint-verify|checkpoint-recover|checkpoint-commit WORKSPACE\n"
@@ -156,6 +156,7 @@ int main(int argc,char** argv) {
                 if(flag=="--no-index")opts.indexed=false;
                 else if(flag=="--noncompact")opts.compact=false;
                 else if(flag=="--adaptive-blocks")opts.adaptive=true;
+                else if(flag=="--persist-pages")opts.persist_pages=true;
                 else{
                     if(i>=argc)throw std::runtime_error("missing checkpoint option value");
                     std::string_view value=argv[i++];

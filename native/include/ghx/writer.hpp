@@ -32,6 +32,16 @@ struct EditResult {
     std::uint64_t source_notes=0,actual_notes=0,copied_blocks=0,rewritten_source_blocks=0,new_blocks=0;
     std::array<unsigned char,32> record_sha256{};
 };
+struct SavedPageRow {std::uint64_t offset;std::array<std::string,3> bounds;};
+SavedPageRow parse_saved_page_row(std::string_view,bool indexed);
+struct SavedPage {std::string stored,entry;};
+SavedPage encode_saved_block_page(const std::vector<SavedPageRow>&,bool indexed,std::uint64_t position);
+SavedPage encode_saved_section_page(const std::vector<std::string>&,std::uint64_t position);
+struct SavedPageFiles {
+    std::filesystem::path workspace;
+    std::uint64_t block_pages=0,block_entries=0,section_pages=0,section_entries=0;
+    std::uint64_t block_pending=0,sections=0;
+};
 class Writer {
 public:
     explicit Writer(std::ostream&, WriterOptions={});
@@ -45,7 +55,7 @@ public:
     // Adopt a verified, complete ordinary physical prefix and its row log.
     // Requires a fresh paged writer; caller must independently verify output.
     void adopt_prefix(std::istream& prefix,std::istream& rows,std::uint64_t prefix_bytes,
-                      std::uint64_t row_bytes,std::uint64_t notes,std::uint64_t blocks);
+                      std::uint64_t row_bytes,std::uint64_t notes,std::uint64_t blocks,const SavedPageFiles* pages=nullptr);
 private:
     friend EditResult write_edited_archive(Reader&,std::ostream&,const std::vector<EditOperation>&,WriterOptions);
     struct Impl;
@@ -53,7 +63,7 @@ private:
 };
 class StageIndex;
 std::string stage_skeleton(StageIndex&,Writer&,std::size_t section_rows,const NoteVisitor&,
-                           const std::function<void(std::uint32_t,std::string_view)>&);
+                           const std::function<void(std::uint32_t,std::string_view)>&,std::uint64_t completed_sections=0);
 // Convert a Psych JSON source incrementally to a new GHX path. Destination
 // must not exist. Validates the completed temporary file before publication.
 std::uint64_t pack_json(const std::filesystem::path&, const std::filesystem::path&, WriterOptions={});

@@ -178,7 +178,7 @@ struct Temp {
 };
 }
 S stage_skeleton(StageIndex& stage,Writer& writer,std::size_t section_rows,const NoteVisitor& note,
-                 const std::function<void(std::uint32_t,V)>& section){
+                 const std::function<void(std::uint32_t,V)>& section,U completed_sections){
     std::istringstream input{S(stage.root_json())};RecordDigest unused1,unused2;
     Parser parser(input,writer,unused1,unused2,section_rows);
     return parser.parse([&](){
@@ -186,7 +186,7 @@ S stage_skeleton(StageIndex& stage,Writer& writer,std::size_t section_rows,const
         for(U i=0;i<stage.chunks();++i)stage.visit_chunk(i,note,[&](std::uint32_t ordinal,V payload){
             check(ordinal==count,"stage section order mismatch");
             if(section)section(ordinal,payload);
-            if(section_rows)writer.append_section(ordinal,payload);
+            if(section_rows){if(count>=completed_sections)writer.append_section(ordinal,payload);}
             else{if(count)append(skeletons,",",limits::manifest_bytes());append(skeletons,payload,limits::manifest_bytes());}
             ++count;
         });

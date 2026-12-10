@@ -194,7 +194,7 @@ public:
     }
 };
 void var(S& s,U n){while(n>=128){s.push_back(char((n&127)|128));n>>=7;}s.push_back(char(n));}
-struct PageRow {U offset;std::array<S,3> bounds;};
+using PageRow=SavedPageRow;
 struct PageSpool {
     Spool pages,entries;
     std::vector<PageRow> rows;
@@ -212,28 +212,8 @@ struct PageSpool {
     }
     void flush(){
         if(rows.empty())return;
-        S json="[",binary="PGD1";
-        for(std::size_t i=0;i<rows.size();++i){
-            const auto& row=rows[i];
-            if(i){json+=",";var(binary,row.offset-rows[i-1].offset);}
-            json+="["+std::to_string(row.offset);
-            if(indexed)json+=",[\""+row.bounds[0]+"\",\""+row.bounds[1]+"\",\""+row.bounds[2]+"\"]";
-            json+="]";
-        }
-        json+="]";
-        if(indexed)for(unsigned j=0;j<3;++j)for(const auto& row:rows){var(binary,row.bounds[j].size());binary+=row.bounds[j];}
-        S best;std::size_t raw_size=0;
-        for(const auto* raw:{&json,&binary}){
-            check(raw->size()<=max_block,"page exceeds block limit");
-            auto compressed=compress_manifest(*raw,0);
-            auto& candidate=compressed.empty()?*raw:compressed;
-            if(best.empty() || candidate.size()<best.size() ||
-               (candidate.size()==best.size() && raw->size()<raw_size)){
-                best=candidate;raw_size=raw->size();
-            }
-        }
-        S entry;le(entry,bytes,8);le(entry,rows.front().offset,8);
-        le(entry,best.size());le(entry,raw_size);entry+=hash(best);
+        auto encoded=encode_saved_block_page(rows,indexed,bytes);
+        auto& best=encoded.stored;auto& entry=encoded.entry;
         check(best.size()<=std::numeric_limits<U>::max()-bytes,"page spool offset overflow");
         entries.write(entry);pages.write(best);bytes+=best.size();++entry_count;
         rows.clear();charge=0;
@@ -356,6 +336,66 @@ void append_bounded(S& dst,V value) {
     auto max_meta=limits::manifest_bytes();
     check(dst.size()<=max_meta && value.size()<=max_meta-dst.size(),"manifest exceeds limit");dst.append(value);
 }
+}
+SavedPage encode_saved_block_page(const std::vector<SavedPageRow>& rows,bool indexed,U bytes){
+    check(!rows.empty() && rows.size()<=4096,"invalid saved page rows");
+    std::size_t charge=0;U previous=0;
+    for(const auto& row:rows){
+        check(row.offset>previous,"saved page offset order");previous=row.offset;
+        std::size_t cost=96;
+        if(indexed)for(const auto& b:row.bounds){check(b.size()<=max_note,"page bound exceeds limit");cost+=b.size();}
+        check(cost<=max_block-charge,"page exceeds budget");charge+=cost;
+    }
+        S json="[",binary="PGD1";
+        for(std::size_t i=0;i<rows.size();++i){
+            const auto& row=rows[i];
+            if(i){json+=",";var(binary,row.offset-rows[i-1].offset);}
+            json+="["+std::to_string(row.offset);
+            if(indexed)json+=",[\""+row.bounds[0]+"\",\""+row.bounds[1]+"\",\""+row.bounds[2]+"\"]";
+            json+="]";
+        }
+        json+="]";
+        if(indexed)for(unsigned j=0;j<3;++j)for(const auto& row:rows){var(binary,row.bounds[j].size());binary+=row.bounds[j];}
+        S best;std::size_t raw_size=0;
+        for(const auto* raw:{&json,&binary}){
+            check(raw->size()<=max_block,"page exceeds block limit");
+            auto compressed=compress_manifest(*raw,0);
+            auto& candidate=compressed.empty()?*raw:compressed;
+            if(best.empty() || candidate.size()<best.size() ||
+               (candidate.size()==best.size() && raw->size()<raw_size)){
+                best=candidate;raw_size=raw->size();
+            }
+        }
+
+    S entry;le(entry,bytes,8);le(entry,rows.front().offset,8);
+    le(entry,best.size());le(entry,raw_size);entry+=hash(best);
+    return {std::move(best),std::move(entry)};
+}
+SavedPage encode_saved_section_page(const std::vector<S>& rows,U position){
+    check(!rows.empty() && rows.size()<=4096,"invalid saved section page rows");
+    S raw="[";
+    for(std::size_t i=0;i<rows.size();++i){
+        check(raw.size()<max_block && rows[i].size()<=max_block-raw.size()-1 &&
+              (!i || rows[i].size()<max_block-raw.size()-1),"section page exceeds limit");
+        if(i)raw+=',';raw+=rows[i];
+    }
+    raw+=']';auto packed=compress_manifest(raw,0);S stored=packed.empty()?raw:std::move(packed);
+    S entry;le(entry,position,8);le(entry,stored.size());le(entry,raw.size());entry+=hash(stored);
+    return {std::move(stored),std::move(entry)};
+}
+SavedPageRow parse_saved_page_row(V data,bool indexed){
+    rapidjson::Document d;d.Parse<rapidjson::kParseValidateEncodingFlag|rapidjson::kParseIterativeFlag>(data.data(),data.size());
+    check(!d.HasParseError() && d.IsArray() && d.Size()==2 && d[0].IsUint64(),"invalid saved row");
+    SavedPageRow row{d[0].GetUint64(),{}};
+    if(indexed){
+        check(d[1].IsArray() && d[1].Size()==3,"invalid saved indexed bounds");
+        for(unsigned j=0;j<3;++j){
+            const auto& value=d[1][j];check(value.IsString() && value.GetStringLength()>0 && value.GetStringLength()<=max_note,"invalid saved bound");
+            row.bounds[j].assign(value.GetString(),value.GetStringLength());
+            check(row.bounds[j].find_first_not_of("0123456789eE+-.")==S::npos,"invalid saved decimal bound");
+        }
+    }else check(d[1].IsNull(),"unexpected saved index bounds");
+    return row;
 }
 U write_trained_archive(Reader& reader,std::ostream& out,U limit){
     auto base=reader.base_revision();auto group_width=reader.directory_group_width();
@@ -705,7 +745,7 @@ void Writer::append_section(std::uint32_t section,V skeleton){
         p.section_spool->append(section,skeleton);
     }catch(...){p.failed=true;throw;}
 }
-void Writer::adopt_prefix(std::istream& prefix,std::istream& rows,U prefix_bytes,U row_bytes,U notes,U blocks){
+void Writer::adopt_prefix(std::istream& prefix,std::istream& rows,U prefix_bytes,U row_bytes,U notes,U blocks,const SavedPageFiles* saved){
     auto& p=*impl_;
     check(!p.finished && !p.failed && p.spool && p.position==8 && !p.total && !p.rows && !p.spool->blocks &&
           !p.options.models && prefix_bytes>=8 && notes<=p.options.max_notes && blocks<=notes,
@@ -718,26 +758,36 @@ void Writer::adopt_prefix(std::istream& prefix,std::istream& rows,U prefix_bytes
         check(read(prefix,8)==expected,"saved prefix revision mismatch");
         U left=prefix_bytes-8;
         while(left){auto data=read(prefix,static_cast<std::size_t>(std::min<U>(left,1u<<20)));p.write(data);left-=data.size();}
-        U used=0,previous=0;
-        for(U i=0;i<blocks;++i){
+        U used=0,previous=0,completed=0;
+        if(saved){
+            auto copy=[&](Spool& dest,const char* name,U length){
+                std::ifstream in(saved->workspace/name,std::ios::binary);check(bool(in),"cannot open saved page spool");
+                while(length){auto data=read(in,static_cast<std::size_t>(std::min<U>(length,1u<<20)));dest.write(data);length-=data.size();}
+            };
+            auto pages=blocks/p.options.page_rows;completed=pages*p.options.page_rows;
+            check(pages<=std::numeric_limits<U>::max()/56 && saved->block_entries==pages*56 &&
+                  saved->block_pending<=row_bytes,"invalid saved block page state");
+            copy(p.spool->pages,"block_pages.bin",saved->block_pages);copy(p.spool->entries,"block_entries.bin",saved->block_entries);
+            p.spool->bytes=saved->block_pages;p.spool->entry_count=pages;p.spool->blocks=completed;
+            used=saved->block_pending;check(used<=U(std::numeric_limits<std::streamoff>::max()),"saved row seek range");
+            rows.seekg(static_cast<std::streamoff>(used));check(bool(rows),"saved pending row seek failed");
+            if(p.section_spool){
+                U count=saved->sections/p.options.section_rows;
+                check(saved->section_entries==count*48,"invalid saved section page state");
+                copy(p.section_spool->pages,"section_pages.bin",saved->section_pages);
+                copy(p.section_spool->entries,"section_entries.bin",saved->section_entries);
+                p.section_spool->bytes=saved->section_pages;p.section_spool->entry_count=count;
+                p.section_spool->count=count*p.options.section_rows;
+            }
+        }
+        for(U i=completed;i<blocks;++i){
             check(row_bytes-used>=4,"truncated saved row length");auto head=read(rows,4);used+=4;U n=0;
             for(unsigned j=0;j<4;++j)n|=U(static_cast<unsigned char>(head[j]))<<(8*j);
             check(n && n<=max_block && n<=row_bytes-used,"invalid saved row extent");
             auto data=read(rows,static_cast<std::size_t>(n));used+=n;
-            rapidjson::Document d;d.Parse<rapidjson::kParseValidateEncodingFlag|rapidjson::kParseIterativeFlag>(data.data(),data.size());
-            check(!d.HasParseError() && d.IsArray() && d.Size()==2 && d[0].IsUint64(),"invalid saved row");
-            U offset=d[0].GetUint64();
+            auto row=parse_saved_page_row(data,p.options.indexed);auto offset=row.offset;
             check(offset>previous && offset<prefix_bytes && (i || offset==8),"invalid saved block offset");
-            std::array<S,3> bounds{};
-            if(p.options.indexed){
-                check(d[1].IsArray() && d[1].Size()==3,"invalid saved indexed bounds");
-                for(unsigned j=0;j<3;++j){
-                    const auto& value=d[1][j];check(value.IsString() && value.GetStringLength()>0 && value.GetStringLength()<=max_note,"invalid saved bound");
-                    bounds[j].assign(value.GetString(),value.GetStringLength());
-                    check(bounds[j].find_first_not_of("0123456789eE+-.")==S::npos,"invalid saved decimal bound");
-                }
-            }else check(d[1].IsNull(),"unexpected saved index bounds");
-            p.spool->append(offset,bounds);previous=offset;
+            p.spool->append(offset,row.bounds);previous=offset;
         }
         check(used==row_bytes && (blocks || prefix_bytes==8),"saved prefix/row count mismatch");
         p.total=notes;

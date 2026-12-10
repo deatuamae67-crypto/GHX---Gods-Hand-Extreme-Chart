@@ -21,7 +21,7 @@ struct PrefixAdvance {
 struct PrefixInitOptions {
     std::string profile="absolute";
     std::uint64_t block_size=8u<<20,page_rows=256,section_rows=0,group_width=0,max_notes=10000000;
-    bool indexed=true,compact=true,adaptive=false;
+    bool indexed=true,compact=true,adaptive=false,persist_pages=false;
 };
 void init_prefix_workspace(const std::filesystem::path& source,const std::filesystem::path& stage,
                            const std::filesystem::path& index,const std::filesystem::path& workspace,

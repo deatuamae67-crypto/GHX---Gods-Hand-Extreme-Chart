@@ -335,7 +335,7 @@ void init_prefix_workspace(const fs::path& source,const fs::path& stage,const fs
     auto source_hash=fingerprint(source),stage_hash=fingerprint(stage),index_hash=fingerprint(index),encoder_hash=fingerprint(executable);
     string("profile",options.profile);(void)profile(config["profile"]);
     string("source_sha256",source_hash);string("stage_sha256",stage_hash);string("index_sha256",index_hash);string("encoder_sha256",encoder_hash);
-    string("encoder","native-prefix-v1");string("partition","gxsi-chunks");integer("schema",1);integer("prefix_schema",1);
+    string("encoder","native-prefix-v1");string("partition","gxsi-chunks");integer("schema",1);integer("prefix_schema",options.persist_pages?2:1);
     integer("block_size",options.block_size);integer("page_rows",options.page_rows);integer("group_width",options.group_width);integer("max_notes",options.max_notes);
     bool compact=options.compact || options.group_width || options.section_rows;
     flag("indexed",options.indexed);flag("compact",compact);flag("adaptive",options.adaptive);
@@ -357,6 +357,12 @@ void init_prefix_workspace(const fs::path& source,const fs::path& stage,const fs
     auto prefix=create("prefix.bin",header),rows=create("rows.bin",std::string_view(""));
     doc.AddMember("config",config,a);doc.AddMember("chunk",0,a);doc.AddMember("notes",0,a);doc.AddMember("blocks",0,a);
     doc.AddMember("prefix",prefix,a);doc.AddMember("rows",rows,a);
+    if(options.persist_pages){
+        V pages(rapidjson::kObjectType),data(rapidjson::kObjectType);
+        pages.AddMember("sections",0,a);pages.AddMember("block_pending",0,a);pages.AddMember("section_pending",0,a);
+        for(auto name:page_names){V key(name,a);auto desc=create((S(name)+".bin").c_str(),"");data.AddMember(key,desc,a);}
+        pages.AddMember("files",data,a);doc.AddMember("pages",pages,a);
+    }
     publish_state(work,doc);
 }
 PrefixFinal finalize_prefix_workspace(const fs::path& source,const fs::path& stage,const fs::path& index,
@@ -364,7 +370,7 @@ PrefixFinal finalize_prefix_workspace(const fs::path& source,const fs::path& sta
     for(const auto& input:{source,stage,index,executable,destination})outside(work,input);
     check(fs::symlink_status(destination).type()==fs::file_type::not_found,"destination already exists");
     Lock lock(work);State state(work/"state.json");
-    check(state.schema==1,"native finalization requires schema 1");
+
     const auto& config=member(state.json,"config");
     check(string_value(member(config,"encoder"))=="native-prefix-v1" &&
           string_value(member(config,"partition"))=="gxsi-chunks","native encoder workspace required");
@@ -380,7 +386,7 @@ PrefixFinal finalize_prefix_workspace(const fs::path& source,const fs::path& sta
     opts.compact_blocks=boolean(member(config,"compact"));opts.indexed=boolean(member(config,"indexed"));
     opts.max_notes=uint(member(config,"max_notes"));
     StageIndex input(stage,index);input.verify(source,opts.max_notes);
-    check(state.chunks==input.chunks() && state.notes==input.notes(),"checkpoint not complete");
+    check(state.chunks==input.chunks() && state.notes==input.notes() && (state.schema==1 || state.sections==input.sections()),"checkpoint not complete");
     {auto streams=open_streams(work,state,false);(void)verify(streams,state);}
     // The source prefix and rows are not modified; only committed extents are copied.
     auto parent=destination.parent_path();if(parent.empty())parent=".";
@@ -395,7 +401,13 @@ PrefixFinal finalize_prefix_workspace(const fs::path& source,const fs::path& sta
         std::ifstream prefix(work/"prefix.bin",std::ios::binary),rows(work/"rows.bin",std::ios::binary);
         std::ofstream out(candidate,std::ios::binary);check(bool(prefix)&&bool(rows)&&bool(out),"cannot open finalization streams");
         Writer writer(out,opts);
-        writer.adopt_prefix(prefix,rows,state.files.at("prefix").length,state.files.at("rows").length,state.notes,state.blocks);
+        SavedPageFiles saved;U completed_sections=0;
+        if(state.schema==2){
+            saved={work,state.files.at("block_pages").length,state.files.at("block_entries").length,
+                   state.files.at("section_pages").length,state.files.at("section_entries").length,state.block_pending,state.sections};
+            if(opts.section_rows)completed_sections=state.sections/opts.section_rows*opts.section_rows;
+        }
+        writer.adopt_prefix(prefix,rows,state.files.at("prefix").length,state.files.at("rows").length,state.notes,state.blocks,state.schema==2?&saved:nullptr);
         skeleton=stage_skeleton(input,writer,opts.section_rows,[&](const NoteRecord& n){
             S header;le32(header,n.section);le32(header,n.json.size());expected.update(header.data(),header.size());expected.update(n.json.data(),n.json.size());++seen;
         },[&](std::uint32_t ordinal,std::string_view payload){
@@ -406,7 +418,7 @@ PrefixFinal finalize_prefix_workspace(const fs::path& source,const fs::path& sta
                 if((sections+1)%opts.section_rows==0 || sections+1==input.sections())expected_sections.update("]",1);
             }
             ++sections;
-        });
+        },completed_sections);
         check(seen==state.notes && sections==input.sections() && writer.finish(skeleton)==state.notes,"final checkpoint count mismatch");
         out.close();check(bool(out),"final checkpoint write failed");
     }
@@ -438,7 +450,7 @@ PrefixAdvance advance_prefix_workspace(const fs::path& source,const fs::path& st
     check(workers>=1 && workers<=4,"invalid worker count");
     for(const auto& input:{source,stage,index,executable})outside(work,input);
     Lock lock(work);State state(work/"state.json");
-    check(state.schema==1,"native incremental advance requires schema 1 (no persisted pages)");
+
     const auto& config=member(state.json,"config");
     check(string_value(member(config,"encoder"))=="native-prefix-v1" &&
           string_value(member(config,"partition"))=="gxsi-chunks","native encoder workspace required");
@@ -454,18 +466,68 @@ PrefixAdvance advance_prefix_workspace(const fs::path& source,const fs::path& st
     opts.block_size=static_cast<std::size_t>(block);opts.indexed=boolean(member(config,"indexed"));
     opts.compact_blocks=boolean(member(config,"compact"));opts.adaptive_blocks=boolean(member(config,"adaptive"));
     opts.max_notes=uint(member(config,"max_notes"));opts.workers=workers;
+    opts.page_rows=static_cast<std::size_t>(uint(member(config,"page_rows")));
+    const auto& section=member(config,"section_rows");opts.section_rows=section.IsNull()?0:static_cast<std::size_t>(uint(section));
     StageIndex input(stage,index);input.verify(source,opts.max_notes);
-    check(state.chunks<=input.chunks() && state.notes==(state.chunks?input.chunk(state.chunks-1).end_note:0),
+    check(state.chunks<=input.chunks() && state.notes==(state.chunks?input.chunk(state.chunks-1).end_note:0) &&
+          (state.schema==1 || state.sections==(state.chunks?input.chunk(state.chunks-1).end_section:0)),
           "checkpoint ordinal differs from GXSI");
     // Open and authenticate all committed prefixes before truncating any tail.
     auto streams=open_streams(work,state,true);auto& prefix=*streams.at("prefix");auto& rows=*streams.at("rows");
-    Digest ph,rh;prefix.verify(state.files.at("prefix"),state.revision,&ph);rows.verify(state.files.at("rows"),0,&rh);
+    std::map<S,std::unique_ptr<Digest>> hashes;
     PrefixAdvance result;result.recovered_chunks=state.chunks;result.notes=state.notes;result.blocks=state.blocks;
-    add(result.initial_hash_bytes,state.files.at("prefix").length);add(result.initial_hash_bytes,state.files.at("rows").length);
-    add(result.discarded_bytes,prefix.size-state.files.at("prefix").length);
-    add(result.discarded_bytes,rows.size-state.files.at("rows").length);
-    prefix.truncate(state.files.at("prefix").length);rows.truncate(state.files.at("rows").length);
-    prefix.seek_end();rows.seek_end();
+    for(const auto& item:state.files){
+        auto h=std::make_unique<Digest>();auto& stream=*streams.at(item.first);
+        stream.verify(item.second,item.first=="prefix"?state.revision:0,h.get());
+        add(result.initial_hash_bytes,item.second.length);add(result.discarded_bytes,stream.size-item.second.length);
+        hashes.emplace(item.first,std::move(h));
+    }
+    for(const auto& item:state.files){auto& stream=*streams.at(item.first);stream.truncate(item.second.length);stream.seek_end();}
+    auto append_stream=[&](const S& key,std::string_view bytes){
+        streams.at(key)->append(bytes,*hashes.at(key));add(result.append_hash_bytes,bytes.size());
+    };
+    U block_pending=state.block_pending,section_pending=state.section_pending,sections=state.sections;
+    std::vector<SavedPageRow> block_rows;std::vector<S> section_rows;
+    std::size_t block_charge=0,section_charge=2;
+    auto add_block=[&](std::string_view data){
+        auto row=parse_saved_page_row(data,opts.indexed);std::size_t cost=96;
+        if(opts.indexed)for(const auto& bound:row.bounds)cost+=bound.size();
+        check(cost<=max_block-block_charge,"checkpoint block page exceeds budget");
+        block_charge+=cost;block_rows.push_back(std::move(row));
+    };
+    auto add_section=[&](std::string_view data){
+        check(data.size()+bool(!section_rows.empty())<=max_block-section_charge,"checkpoint section page exceeds budget");
+        section_charge+=data.size()+bool(!section_rows.empty());section_rows.emplace_back(data);
+    };
+    auto restore=[&](const S& key,U start,U count,const auto& accept){
+        auto length=state.files.at(key).length;check(start<=length && start<=U(std::numeric_limits<std::streamoff>::max()),"invalid pending row offset");
+        std::ifstream in(work/(key+".bin"),std::ios::binary);in.seekg(static_cast<std::streamoff>(start));check(bool(in),"pending row seek failed");
+        U pos=start;
+        for(U i=0;i<count;++i){
+            char header[4];check(length-pos>=4 && bool(in.read(header,4)),"truncated pending row");pos+=4;
+            U n=0;for(unsigned j=0;j<4;++j)n|=U(static_cast<unsigned char>(header[j]))<<(8*j);
+            check(n && n<=max_block && n<=length-pos,"invalid pending row extent");
+            S data(static_cast<std::size_t>(n),'\0');check(bool(in.read(data.data(),static_cast<std::streamsize>(n))),"truncated pending row data");
+            pos+=n;accept(data);
+        }
+        check(pos==length,"pending row coverage mismatch");
+    };
+    if(state.schema==2){
+        restore("rows",block_pending,state.blocks%opts.page_rows,add_block);
+        if(opts.section_rows)restore("section_log",section_pending,sections%opts.section_rows,add_section);
+    }
+    auto flush_block=[&](){
+        if(block_rows.size()!=opts.page_rows)return;
+        auto page=encode_saved_block_page(block_rows,opts.indexed,streams.at("block_pages")->size);
+        append_stream("block_pages",page.stored);append_stream("block_entries",page.entry);
+        block_rows.clear();block_charge=0;block_pending=rows.size;
+    };
+    auto flush_section=[&](){
+        if(section_rows.size()!=opts.section_rows)return;
+        auto page=encode_saved_section_page(section_rows,streams.at("section_pages")->size);
+        append_stream("section_pages",page.stored);append_stream("section_entries",page.entry);
+        section_rows.clear();section_charge=2;section_pending=streams.at("section_log")->size;
+    };
     PrefixChunkEncoder encoder(opts);
     for(U i=state.chunks;i<input.chunks();++i){
         auto chunk=input.chunk(i);check(chunk.begin_note==result.notes,"checkpoint chunk note gap");
@@ -474,6 +536,13 @@ PrefixAdvance advance_prefix_workspace(const fs::path& source,const fs::path& st
             constexpr U cap=max_block+max_note+13;
             check(raw.size()<=cap && n.json.size()+8<=cap-raw.size(),"native checkpoint chunk exceeds input budget");
             le32(raw,n.section);le32(raw,n.json.size());raw.append(n.json);
+        },[&](std::uint32_t ordinal,std::string_view payload){
+            if(state.schema!=2)return;
+            check(ordinal==sections,"checkpoint section ordinal mismatch");++sections;
+            if(opts.section_rows){
+                S log;le32(log,payload.size());log.append(payload);append_stream("section_log",log);
+                add_section(payload);flush_section();
+            }
         });
         check(scan.notes==chunk.end_note-chunk.begin_note,"native checkpoint chunk count mismatch");
         U relative=0,frames=0;
@@ -483,18 +552,24 @@ PrefixAdvance advance_prefix_workspace(const fs::path& source,const fs::path& st
                 auto comma=row.find(',');check(comma!=std::string_view::npos && row.substr(0,comma)=="["+std::to_string(relative),"invalid relative block offset");
                 S relocated="["+std::to_string(prefix.size);relocated.append(row.substr(comma));
                 S log;le32(log,relocated.size());log+=relocated;
-                prefix.append(frame,ph);rows.append(log,rh);
+                append_stream("prefix",frame);append_stream("rows",log);
+                if(state.schema==2){add_block(relocated);flush_block();}
                 add(relative,frame.size());add(frames,1);
-                add(result.append_hash_bytes,frame.size());add(result.append_hash_bytes,log.size());
             });
             check(encoded.notes==scan.notes && encoded.blocks==frames && encoded.bytes==relative,"native checkpoint encoder count mismatch");
         }
         add(result.blocks,frames);result.notes=chunk.end_note;
         check(result.blocks<=result.notes,"native checkpoint block count exceeds notes");
-        prefix.sync();rows.sync();
+        for(auto& item:streams)item.second->sync();
         auto& doc=state.json;doc["chunk"].SetUint64(i+1);doc["notes"].SetUint64(result.notes);doc["blocks"].SetUint64(result.blocks);
-        set_descriptor(doc["prefix"],prefix.size,ph.finish(),doc.GetAllocator());
-        set_descriptor(doc["rows"],rows.size,rh.finish(),doc.GetAllocator());
+        set_descriptor(doc["prefix"],prefix.size,hashes.at("prefix")->finish(),doc.GetAllocator());
+        set_descriptor(doc["rows"],rows.size,hashes.at("rows")->finish(),doc.GetAllocator());
+        if(state.schema==2){
+            check(sections==chunk.end_section,"checkpoint section coverage mismatch");
+            auto& pages=doc["pages"];pages["sections"].SetUint64(sections);
+            pages["block_pending"].SetUint64(block_pending);pages["section_pending"].SetUint64(section_pending);
+            for(auto name:page_names)set_descriptor(pages["files"][name],streams.at(name)->size,hashes.at(name)->finish(),doc.GetAllocator());
+        }
         publish_state(work,doc);++result.new_chunks;
         if(stop_after && result.new_chunks>=stop_after)break;
     }
