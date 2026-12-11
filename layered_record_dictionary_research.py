@@ -111,6 +111,28 @@ def candidates(raw):
                     layers=1+bool(inner),body_bytes=len(data),intermediate_bytes=len(mid))))
     return result
 
+def symbol_metrics(raw):
+    """Measure complete-record symbols before any generic byte codec.
+
+    Entropy is an empirical model estimate, not stored bytes or an
+    alternative chart representation. The fixed-width stream always
+    has at least one explicit ID bit per original record.
+    """
+    from collections import Counter
+    from math import log2, fsum
+    check(0<len(raw)<=MAX,"invalid symbol metric extent")
+    counts=Counter((section,note) for section,note in base.records(raw))
+    rows=sum(counts.values());distinct=len(counts)
+    check(rows>0,"empty symbol metrics")
+    width=base.width(distinct)
+    id_bits=rows*width
+    dictionary_bytes=base.BODY.size+sum(8+len(note) for section,note in counts)
+    return dict(rows=rows,distinct=distinct,explicit_id_bits=id_bits,
+                dictionary_bytes=dictionary_bytes,
+                body_bytes=dictionary_bytes+(id_bits+7)//8,
+                empirical_zero_order_bits=fsum(n*log2(rows/n) for n in counts.values()))
+
+
 class DictionaryView:
     """Bounded block-local direct ID access; input must be verified first.
 
