@@ -1,5 +1,6 @@
 #include "ghx/indexed_entropy_research.hpp"
 #include "ghx/codec.hpp"
+#include "ghx/mapped_payload_research.hpp"
 #include <algorithm>
 #include <array>
 #include <limits>
@@ -78,7 +79,9 @@ struct State{U x;std::size_t pos;unsigned prev;};
 
 struct IndexedEntropyView::Impl {
     unsigned tag,p,ctx,width=0,offset_bits=0;
-    std::string payload;
+    std::string owned;
+    std::unique_ptr<MappedPayload> mapped;
+    V payload;
     std::size_t expected,rows=0,stride=0,count=0;
     std::array<U,2> freq{};
     std::array<V,2> keys{};
@@ -86,7 +89,10 @@ struct IndexedEntropyView::Impl {
     std::vector<Column> columns;
     State initial{};
     bool verified=false;
-    Impl(unsigned t,std::string w,std::size_t n):tag(t),payload(std::move(w)),expected(n){
+    Impl(unsigned t,std::string w,std::size_t n):tag(t),owned(std::move(w)),payload(owned),expected(n){parse();}
+    Impl(unsigned t,const std::filesystem::path& path,U offset,std::size_t length,std::size_t n)
+        :tag(t),mapped(std::make_unique<MappedPayload>(path,offset,length)),payload(mapped->bytes()),expected(n){parse();}
+    void parse(){
         need((tag==43||tag==44)&&expected>0&&expected<=max_block&&payload.size()>8&&payload.size()<=max_block,"indexed frame extent");
         Cursor outer{payload};stride=std::size_t(outer.get(4));auto body_n=outer.get(4);
         need(stride==256||stride==1024||stride==4096,"index stride");
@@ -163,6 +169,9 @@ struct IndexedEntropyView::Impl {
 };
 IndexedEntropyView::IndexedEntropyView(unsigned tag,std::string payload,std::size_t expected)
     :impl_(std::make_unique<Impl>(tag,std::move(payload),expected)){}
+IndexedEntropyView::IndexedEntropyView(unsigned tag,const std::filesystem::path& path,U offset,
+                                      std::size_t length,std::size_t expected)
+    :impl_(std::make_unique<Impl>(tag,path,offset,length,expected)){}
 IndexedEntropyView::~IndexedEntropyView()=default;
 void IndexedEntropyView::verify(V digest){impl_->verify(digest);}
 std::size_t IndexedEntropyView::rows()const{return impl_->rows;}
