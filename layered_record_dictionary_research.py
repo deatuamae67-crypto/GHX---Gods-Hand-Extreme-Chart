@@ -47,7 +47,7 @@ def body_bytes(wire):
     check(HEADER.size<len(wire)<=MAX,"layered payload extent")
     mode,inner,outer,n,mid=HEADER.unpack_from(wire)
     check(mode in (0,1) and inner in (0,*CODECS) and outer in CODECS
-          and 8<=n<=MAX and 0<mid<=MAX,"layered header")
+          and 8<=n<=MAX-6 and 0<mid<=MAX,"layered header")
     check((inner==0 and mid==n) or (inner!=0 and mid<n),"noncanonical first layer")
     stored=wire[HEADER.size:]
     check(len(stored)<mid,"noncanonical final layer")
@@ -65,7 +65,7 @@ def decode_independent(wire,expected):
     mode,inner,outer=wire[:3]
     n=int.from_bytes(wire[3:7],"little");mid=int.from_bytes(wire[7:11],"little")
     independent.need(mode in (0,1) and inner in (0,1,2,21) and outer in (1,2,21)
-                     and 8<=n<=MAX and 0<mid<=MAX and len(wire)-11<mid
+                     and 8<=n<=MAX-6 and 0<mid<=MAX and len(wire)-11<mid
                      and ((inner==0 and mid==n) or (inner!=0 and mid<n)))
     def inverse(payload,c,size):
         try:
@@ -95,6 +95,7 @@ def candidates(raw):
     for mode in base.MODES:
         try:data,rows,distinct,width=base.body(raw,mode)
         except ValueError:continue
+        if len(data)>MAX-6:continue
         first={c:compress(data,c) for c in CODECS}
         for inner,mid in ((0,data),*first.items()):
             if inner and len(mid)>=len(data):continue
