@@ -224,3 +224,7 @@ trained model bank. Python train_models.py accepts revision 6 sources
 and selects by complete file size. Native reading and Python global
 section/training search are supported. Native training remains pending.
 See [COMBINED.md](COMBINED.md). No new codec or change to earlier revisions.
+
+## Codec 35 (v0.78 development)
+
+See [RECORD_DICTIONARY.md](RECORD_DICTIONARY.md). Ordinary block codec 35 adds an exact dictionary of full records or notes with an explicit fixed-width ID for every record, followed by ordinary byte compression. Earlier wire IDs and container revisions are unchanged. Older readers cannot decode ID 35. The absolute profile may select it; v38-absolute excludes both 30 and 35. Production encoder/decoder integration pending CI certification.

@@ -433,3 +433,7 @@ v0.75 1M real process kill/recovery benchmark succeeded: resumed 5719061 B, 5.71
 ## v0.77 — explicit record dictionary research
 
 v0.76 Linux tuning test passed at inspection; full native/reference still running, tuning gains not yet retrieved. Added hypothetical tag 35 with exact full-record or note dictionary and at least one ID bit per explicit note before ordinary byte compression; no counts replacing records. Two bounded inverses, corruption tests and full ordinary/grouped archive counting gate versus current native Absolute, 20k and 100k synthetic fixtures. No production codec change or published experimental archive. See [RECORD_DICTIONARY.md](RECORD_DICTIONARY.md). CI pending.
+
+## v0.78 — codec 35 development production integration
+
+v0.74, v0.76, v0.77 all workflows passed. v0.77 whole-file counting gate demonstrated 414 -> 394 B (20k identical) and 449 -> 412 B (100k identical), ties for other fixtures. v0.76 tuning gave no size reduction in either platform's five 4k fixtures. Added ordinary codec 35 to Python/C++ Absolute candidate search, independent validation, resume allowlists, packaging and differential security seeds. Actual cross-language file tests pending. No new GHX container revision, but older decoders do not support the new ID. 30 production codec IDs in development, not yet certified. No external acceptance claim or engine integration.

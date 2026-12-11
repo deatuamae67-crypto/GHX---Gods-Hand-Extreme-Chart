@@ -757,6 +757,46 @@ PredictorChoice predictor_choose(V data){
     };
     offer(1,deflate_bytes(data,9));offer(2,bzip(data,9));offer(3,xz(data,6));return best;
 }
+S dictionary_records(V raw){
+    S best;
+    for(unsigned mode=0;mode<2;++mode){
+        std::map<S,U> ids;std::vector<S> entries;std::vector<U> sequence;S sections;
+        std::size_t pos=0,charge=8;bool fits=true;
+        while(pos<raw.size()){
+            check(raw.size()-pos>=8,"short source dictionary record");
+            U section=read32(raw,pos),n=read32(raw,pos+4);pos+=8;
+            check(n>0 && n<=max_note && n<=raw.size()-pos,"invalid dictionary source record");
+            S key;if(!mode)le(key,section);key.append(raw.substr(pos,static_cast<std::size_t>(n)));pos+=static_cast<std::size_t>(n);
+            auto it=ids.find(key);
+            U id=0;
+            if(it==ids.end()){
+                if(4+key.size()>max_block-charge){fits=false;break;}
+                charge+=4+key.size();id=entries.size();ids.emplace(key,id);entries.push_back(std::move(key));
+            }else id=it->second;
+            sequence.push_back(id);if(mode)le(sections,section);
+            unsigned w=1;while((U(1)<<w)<entries.size())++w;
+            if(sections.size()>max_block-charge || (sequence.size()*U(w)+7)/8>max_block-charge-sections.size()){fits=false;break;}
+        }
+        if(!fits || sequence.empty())continue;
+        S body;le(body,sequence.size());le(body,entries.size());
+        for(const auto& key:entries){le(body,key.size());body+=key;}
+        body+=sections;unsigned w=1;while((U(1)<<w)<entries.size())++w;
+        U acc=0;unsigned used=0;
+        for(auto id:sequence){
+            acc|=id<<used;used+=w;
+            while(used>=8){body.push_back(char(acc&255));acc>>=8;used-=8;}
+        }
+        if(used)body.push_back(char(acc));
+        check(body.size()<=max_block,"dictionary body limit");
+        auto offer=[&](unsigned codec,V bytes){
+            if(bytes.empty() || bytes.size()>max_block-6)return;
+            S payload;payload.push_back(char(mode));payload.push_back(char(codec));le(payload,body.size());payload.append(bytes);
+            if(best.empty() || payload.size()<best.size())best=std::move(payload);
+        };
+        offer(0,body);offer(1,deflate_bytes(body,9));offer(21,compact_lzma(body));
+    }
+    return best;
+}
 S predictor_encode(V raw){
     std::vector<std::array<V,3>> rows;S section,tail;std::size_t p=0;I previous=0;
     while(p<raw.size()){
@@ -1041,6 +1081,13 @@ static EncodedBlock encode_block_impl(V raw,CompressionProfile profile,bool tune
         tune(raw,false);
         auto filtered=filter(raw);if(!filtered.empty())tune(filtered,true);
     }
+    if(higher && tuned){
+        try{
+            auto candidate=dictionary_records(raw);
+            if(!candidate.empty() && candidate.size()<best.payload.size() && decode_block(35,candidate,raw.size())==raw)
+                offer(35,std::move(candidate));
+        }catch(const std::runtime_error&){} // retain prior candidates
+    }
     check(decode_block(best.codec,best.payload,raw.size())==raw,"native encoder roundtrip mismatch");
     return best;
 }
@@ -1066,6 +1113,7 @@ std::string encode_block_as(unsigned codec,V raw) {
     else if(codec==19) result=cross_encode(raw,1);
     else if(codec==25) result=cross_encode(raw,13,true);
     else if(codec==30) result=predictor_encode(raw);
+    else if(codec==35) result=dictionary_records(raw);
     else if(codec==11 || codec==15 || codec==16 || codec==17 || codec==18 || codec==20 || codec==22 || codec==23 || codec==24 || codec==26 || (codec>=4 && codec<=6) || codec==8 || codec==10 || codec==14) {
         auto filtered=filter(raw);
         check(!filtered.empty() && filtered.size()<=max_block,"unavailable column transform");

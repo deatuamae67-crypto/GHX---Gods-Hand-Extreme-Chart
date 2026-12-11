@@ -28,3 +28,9 @@ at 20k notes (identical/stacks/periodic/irregular) and 100k (identical/stacks).
 No promotion or compression gain claimed before results; no engine
 integration or external record list evaluation. 10M/100M pipeline scale
 tests still unexecuted.
+
+## v0.78 production integration (CI pending)
+
+The v0.77 research gate passed. Whole-archive counting results (existing -> hypothetical): 20k identical 414 -> 394 B, stacks 446 -> 446, periodic 445 -> 445, irregular 36535 -> 36535; 100k identical 449 -> 412, stacks 514 -> 514. No experimental archives were emitted in that gate. Both v0.76 native tuning suites passed, zero size gain in five 4000-note fixtures.
+
+Codec 35 now has native and Python encoder/decoder dispatch and a separate independent validator. The grammar above is unchanged; the historical v0.77 restriction on production emission is superseded by this development integration. Absolute offers 35 only when strictly smaller than the prior chosen payload. Earlier compatibility profiles do not emit it. Native and Python journal allowlists, package modules and security seed coverage are updated. Cross-language tests force both modes and byte codecs, compare real complete GHX archives, reject malformed inputs, test native resume and measure actual sizes. New readers required for files using 35; no container revision increment. Integration tests and sanitizer results pending. External record-list acceptance is not established.

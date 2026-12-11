@@ -24,6 +24,7 @@ import ghx_context
 import ghx_lzma
 import ghx_cross
 import ghx_predictor
+import ghx_record_dictionary
 import ghx_preset
 import ghx_segment
 from ghx_limits import manifest_budget, DEFAULT_MANIFEST_BYTES, COMPRESSED_MANIFEST_MAX
@@ -441,12 +442,19 @@ def compress(raw, profile):
                 if len(candidate)<len(best[1]) and ghx_predictor.decode(candidate,len(raw),decompress)==raw:
                     offer(30,candidate)
             except ValueError:pass
+    if new_predictor:
+        try:
+            candidate=ghx_record_dictionary.encode(raw,len(best[1]))
+            if candidate is not None:offer(35,candidate)
+        except ValueError:pass
     return best
 
 
 def decompress(codec, packed, size):
     if type(size) is not int or not 0 < size <= MAX_BLOCK or not 0 < len(packed) <= MAX_BLOCK:
         fail("invalid block extent")
+    if codec == 35:
+        return ghx_record_dictionary.decode(packed,size)
     if codec == 30:
         return ghx_predictor.decode(packed,size,decompress)
     if codec == 21:

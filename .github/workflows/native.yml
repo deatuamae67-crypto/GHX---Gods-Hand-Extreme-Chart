@@ -43,6 +43,7 @@ on:
       - 'tests/native_checkpoint_pages.py'
       - 'tests/native_stage_resume.py'
       - 'tests/native_absolute_tuning.py'
+      - 'tests/native_record_dictionary.py'
       - 'ghx_prefix_resume.py'
       - 'ghx_stage_index.py'
       - 'ghx_stage.py'
@@ -115,6 +116,7 @@ jobs:
       - run: PYTHONPATH=. python tests/native_checkpoint_pages.py build/native/ghx-native
       - run: PYTHONPATH=. python tests/native_stage_resume.py build/native/ghx-native
       - run: PYTHONPATH=. python tests/native_absolute_tuning.py build/native/ghx-native build/native/ghx-encoder-test
+      - run: PYTHONPATH=. python tests/native_record_dictionary.py build/native/ghx-native build/native/ghx-encoder-test
       - name: Adaptive segmentation benchmark
         run: python segment_benchmark.py --notes 20000 --native build/native/ghx-native
       - name: Mixed numeric segmentation benchmark
@@ -212,3 +214,4 @@ jobs:
           python tests/native_checkpoint_pages.py build/native/ghx-native.exe
           python tests/native_stage_resume.py build/native/ghx-native.exe
           python tests/native_absolute_tuning.py build/native/ghx-native.exe build/native/ghx-encoder-test.exe
+          python tests/native_record_dictionary.py build/native/ghx-native.exe build/native/ghx-encoder-test.exe

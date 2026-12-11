@@ -24,7 +24,7 @@ import train_models
 import validate_ghx
 import validate_paged
 
-IDS=tuple(range(28))+(30,)
+IDS=tuple(range(28))+(30,35)
 BANK=[[16]*256 for _ in range(5)]
 REJECT=(ValueError,EOFError,OSError,zlib.error,lzma.LZMAError,UnicodeError,struct.error,OverflowError)
 SEED=0x47485843

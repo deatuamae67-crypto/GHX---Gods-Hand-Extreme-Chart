@@ -73,7 +73,7 @@ class Journal:
         if left<FRAME.size:
             self.truncate_tail(start);return None
         codec,n,size,stored,digest,packed_digest=FRAME.unpack(ghx.exact_read(f,FRAME.size))
-        require(codec in (*range(27),30) and 0<n<=size//8 and 0<size<=ghx.MAX_BLOCK and 0<stored<=ghx.MAX_BLOCK,
+        require(codec in (*range(27),30,35) and 0<n<=size//8 and 0<size<=ghx.MAX_BLOCK and 0<stored<=ghx.MAX_BLOCK,
                 "invalid checkpoint frame")
         if left<FRAME.size+stored:
             self.truncate_tail(start);return None
@@ -96,7 +96,7 @@ def check_partition(raw,count,parts):
     require(1<=len(parts)<=4,"invalid adaptive partition")
     offset=rows=0
     for part,n,codec,packed in parts:
-        require(codec in (*range(27),30) and 0<len(packed)<=len(part)<=ghx.MAX_BLOCK
+        require(codec in (*range(27),30,35) and 0<len(packed)<=len(part)<=ghx.MAX_BLOCK
                 and 0<n<=count-rows and part==raw[offset:offset+len(part)],"invalid checkpoint partition")
         require(ghx.decompress(codec,packed,len(part))==part,"checkpoint decoded bytes differ from source")
         pos=found=0
@@ -124,7 +124,7 @@ class AdaptiveJournal(Journal):
             if self.original_end-f.tell()<FRAME.size:
                 self.truncate_tail(start);return None
             codec,n,size,stored,digest,packed_digest=FRAME.unpack(ghx.exact_read(f,FRAME.size))
-            require(codec in (*range(27),30) and 0<n<=min(size//8,count-rows)
+            require(codec in (*range(27),30,35) and 0<n<=min(size//8,count-rows)
                     and 0<stored<=size<=len(raw)-offset,"invalid checkpoint partition extent")
             if self.original_end-f.tell()<stored:
                 self.truncate_tail(start);return None
