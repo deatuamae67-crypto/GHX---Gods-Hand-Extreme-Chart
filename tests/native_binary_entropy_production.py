@@ -28,7 +28,7 @@ def run(binary,encoder):
                     bytes([0,1]+[int(rng.randrange(100)==0) for _ in range(9998)]),
                     bytes([0,1]+[rng.getrandbits(1) for _ in range(9998)]),
                     bytes([0]*99999+[1])):
-            keys=((0,br'[1e-2,1,-0.00,"\u0041\/"]'),(2,b"[0,1,0]"))
+            keys=((0,br'[1e-2,1,-0.00,"\u0041\/"]'),(0,b"[0,1,0]"))
             raw=b"".join(ghx.RECORD.pack(keys[i][0],len(keys[i][1]))+keys[i][1] for i in ids)
             raw_path.write_bytes(raw)
             options=reference.candidates(raw)
@@ -43,7 +43,7 @@ def run(binary,encoder):
             call(encoder,"--encode",40,raw_path,payload_path)
             payload=payload_path.read_bytes()
             assert ghx.decompress(40,payload,len(raw))==validate_ghx.decode(40,payload,len(raw))==raw
-            out.write_bytes(archive([(40,raw,payload,len(ids))],section_count=3))
+            out.write_bytes(archive([(40,raw,payload,len(ids))],section_count=1))
             assert call(binary,"records",out,"--max-notes",len(ids))==raw
             assert validate_ghx.validate(out,len(ids))["record_sha256"]==hashlib.sha256(raw).hexdigest()
             for bad in (payload[:-1],payload+b"\0",bytes([255])+payload[1:]):
