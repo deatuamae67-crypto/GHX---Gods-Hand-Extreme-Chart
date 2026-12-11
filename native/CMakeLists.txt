@@ -78,7 +78,7 @@ if(GHX_INDEXED_ENTROPY_RESEARCH)
     add_executable(ghx-indexed-entropy-research-test
         tests/indexed_entropy_research_test.cpp src/indexed_entropy_research.cpp src/mapped_payload_research.cpp)
     target_include_directories(ghx-indexed-entropy-research-test PRIVATE include)
-    target_link_libraries(ghx-indexed-entropy-research-test PRIVATE OpenSSL::Crypto)
+    target_link_libraries(ghx-indexed-entropy-research-test PRIVATE OpenSSL::Crypto ZLIB::ZLIB)
     if(MSVC)
         target_compile_options(ghx-indexed-entropy-research-test PRIVATE /W4)
     else()
