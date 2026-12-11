@@ -10,6 +10,7 @@ on:
       - 'adaptive_entropy_index_research.py'
       - 'indexed_multisymbol_entropy_research.py'
       - 'multisymbol_entropy_research.py'
+      - 'compact_frequency_entropy_research.py'
       - '.github/workflows/integrated-entropy-ordinal.yml'
   workflow_dispatch:
 permissions:
