@@ -1,0 +1,59 @@
+name: GHX integrated entropy ordinal research
+on:
+  push:
+    paths:
+      - 'integrated_entropy_ordinal_research.py'
+      - 'tests/test_integrated_entropy_ordinal.py'
+      - 'embedded_ordinal_index_research.py'
+      - 'compressed_ordinal_index_research.py'
+      - 'compact_entropy_index_research.py'
+      - 'adaptive_entropy_index_research.py'
+      - '.github/workflows/integrated-entropy-ordinal.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  research:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements-codecs.txt
+      - run: python -m unittest discover -s tests -p test_integrated_entropy_ordinal.py -v
+      - run: |
+          python - <<'PY'
+          import json, tempfile
+          from pathlib import Path
+          import ghx_paged as paged
+          import indexed_binary_entropy_benchmark as fixtures
+          import integrated_entropy_ordinal_research as r
+          import random
+          from time import perf_counter
+          for n in (20000,100000):
+              for kind in ("rare","skewed","alternating","uniform"):
+                  with tempfile.TemporaryDirectory() as tmp:
+                      root=Path(tmp);src=root/"src.json";base=root/"base.ghx"
+                      raw,ids,keys=fixtures.fixture(n,kind)
+                      # Preserve canonical section order in the chart fixture.
+                      src.write_bytes(b'{"song":{"notes":[{"sectionNotes":['+b",".join(keys[i][1] for i in ids)+b']}]}}')
+                      paged.pack(src,base,"fast",8388608,16,False,n,False,True)
+                      for stride in (256,4096):
+                          dest=root/f"indexed-{stride}.ghx"
+                          report=r.build(base,dest,4096,stride,n,True)
+                          assert report["indexed_notes"]==n
+                          rng=random.Random(921)
+                          start=perf_counter()
+                          with r.View(dest,n) as view:
+                              opened=perf_counter()-start;start=perf_counter()
+                              for _ in range(500):
+                                  i=rng.randrange(n)
+                                  assert view.record_at(i)==(0,keys[ids[i]][1])
+                              elapsed=perf_counter()-start
+                              assert view.cached is None
+                          print(json.dumps(dict(report,fixture=kind,local_stride=stride,verified=True,
+                              bits_per_note=8*report["total_bytes"]/n,verified_open_seconds=opened,
+                              mean_lookup_us=elapsed*2000)),flush=True)
+          PY
