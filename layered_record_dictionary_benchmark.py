@@ -9,6 +9,7 @@ import tempfile
 from time import perf_counter
 import ghx
 import ghx_grouped as grouped
+import ghx_paged as paged
 import validate_paged
 import record_dictionary_research as base
 import layered_record_dictionary_research as layered
@@ -48,12 +49,31 @@ def run(native,n,cases,targets):
                     if found["record_sha256"]!=expected or found["notes"]!=n:
                         raise ValueError("research digest")
                     reports.append(found)
+                # Independently report the joint-key fixed-width representation.
+                # This is a measurement, not an emitted alternate archive.
+                totals=dict(rows=0,explicit_id_bits=0,dictionary_bytes=0,
+                            body_bytes=0,empirical_zero_order_bits=0.0)
+                ordered=hashlib.sha256()
+                with paged.PagedReader(dst) as reader:
+                    for i in range(reader.block_count):
+                        codec,count,size,digest,payload=reader.block_payload(i)
+                        raw=reader.decode_payload(codec,payload,size)
+                        if ghx.digest(raw)!=digest:raise ValueError("metric block digest")
+                        ordered.update(raw);m=layered.symbol_metrics(raw)
+                        if m["rows"]!=count:raise ValueError("metric block count")
+                        for k in totals:totals[k]+=m[k]
+                if totals["rows"]!=n or ordered.hexdigest()!=expected:
+                    raise ValueError("metric source identity")
+                stages=dict(explicit_id_bits_per_note=totals["explicit_id_bits"]/n,
+                            dictionary_bytes=totals["dictionary_bytes"],
+                            uncompressed_body_bits_per_note=8*totals["body_bytes"]/n,
+                            empirical_zero_order_bits_per_note=totals["empirical_zero_order_bits"]/n)
                 baseline=min(r["source_bytes"] for r in reports)
                 best=min(r["best_bytes"] for r in reports)
                 row=dict(target=target,absolute_bytes=baseline,best_bytes=best,
                     absolute_bits_per_note=8*baseline/n,best_bits_per_note=8*best/n,
                     pack_seconds=packed-start,research_seconds=perf_counter()-packed,
-                    reports=reports)
+                    reports=reports,representation_metrics=stages)
                 results.append(row)
                 print(json.dumps(dict(fixture=kind,notes=n,**row),sort_keys=True),flush=True)
                 dst.unlink();group.unlink()
