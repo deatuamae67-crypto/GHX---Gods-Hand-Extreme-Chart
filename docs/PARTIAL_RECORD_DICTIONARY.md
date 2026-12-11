@@ -58,3 +58,25 @@ Compare against an otherwise identical run without --width-search.
 This opt-in experiment increases compute and temporary spool use;
 it is a finite search and not a universal compression gain. The new
 boundary and candidate-retention tests and benchmark are pending CI.
+
+## v0.83 — mixed block policy
+
+For every trained bank the evaluator now optionally counts a third
+complete archive layout. Every physical block independently competes
+between its existing production payload, tag 37 (full dictionary)
+and tag 38 (literal escapes). It pays for one shared bank, not two.
+Ties keep the existing payload, then the first research candidate.
+Both research inverses run before selection. The counting sink writes
+the real hypothetical numeric tag (37 or 38); "mixed" is only a report
+label, not a wire codec. No extra block-level selector is necessary.
+Candidate payloads are cached for only the current bank and block;
+the extra counting layout does not repeat the expensive encoders.
+
+The benchmark includes separate full, partial and mixed policy sizes
+and counts of each selected physical tag. Directory offsets and footer
+compression can change, so the lowest payload sum need not imply the
+smallest complete archive. The overall best includes all earlier
+candidates, and the original source remains the fallback.
+Selection and integration regressions test tie handling, row count,
+source digest, unchanged separate candidates and single-bank accounting.
+No promotion or measured gain is claimed until CI completes.
