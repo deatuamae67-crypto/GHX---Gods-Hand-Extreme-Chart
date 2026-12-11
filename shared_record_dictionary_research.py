@@ -151,8 +151,24 @@ def decode_block(wire,expected,mode,entries):
     check(pos==len(data) and not acc and len(out)==expected,"shared decoded extent or padding")
     return bytes(out)
 
-def evaluate(source,max_notes,*,variants=None,bank_sizes=BANK_SIZES):
+def select_candidate(codec,payload,candidates,rows):
+    """Keep the original on ties; choose the smallest verified candidate."""
+    selected,data,width=codec,payload,0
+    for tag,candidate in candidates:
+        if candidate is None:continue
+        wire,count,bits=candidate
+        check(count==rows,"shared block count")
+        if len(wire)<len(data):selected,data,width=tag,wire,bits
+    return selected,data,width
+
+
+def evaluate(source,max_notes,*,variants=None,bank_sizes=BANK_SIZES,mixed=False):
     if variants is None:variants=((TAG,encode_block),)
+    variants=tuple(variants)
+    check(0<len(variants)<=2 and len({tag for tag,_ in variants})==len(variants)
+          and all(type(tag) is int and tag in (37,38) for tag,_ in variants),"invalid research variants")
+    check(not mixed or len(variants)==2,"mixed search requires both variants")
+    policies=variants+(("mixed",None),) if mixed else variants
     bank_sizes=tuple(bank_sizes)
     check(0<len(bank_sizes)<=len(WIDTH_BANK_SIZES) and len(set(bank_sizes))==len(bank_sizes)
           and all(type(v) is int and 1<=v<=4096 for v in bank_sizes),"invalid bank size search")
@@ -178,7 +194,7 @@ def evaluate(source,max_notes,*,variants=None,bank_sizes=BANK_SIZES):
                     if not entries or entries in seen:continue
                     seen.add(entries);mode=trainer.mode;wire=encode_bank(mode,entries)
                     lookup={v:i for i,v in enumerate(entries)}
-                    for tag,encoder in variants:
+                    for tag,encoder in policies:
                         sink=CountingSink()
                         # Hypothetical extension: bank prelude immediately
                         # after header, with all subsequent offsets charged.
@@ -192,16 +208,25 @@ def evaluate(source,max_notes,*,variants=None,bank_sizes=BANK_SIZES):
                 raw=reader.decode_payload(codec,payload,size)
                 check(ghx.digest(raw)==digest,"source block hash mismatch");ordered.update(raw)
                 bounds=[str(v) for v in reader.temporal[i]] if reader.indexed else None
+                # Each bank's states are adjacent. Cache only that bank's
+                # at most two payloads, and reset on each physical block.
+                current_lookup=None;cached={}
                 for mode,entries,lookup,sink,spool,bank_bytes,stats,tag,encoder in states:
-                    selected,data=codec,payload
-                    candidate=encoder(raw,mode,entries,lookup)
-                    if candidate is not None:
-                        wire,rows,width=candidate;check(rows==n,"shared block count")
+                    if lookup is not current_lookup:
+                        current_lookup=lookup;cached={}
+                    if tag=="mixed":
+                        choices=tuple((t,cached[t]) for t,_ in variants)
+                    else:
+                        candidate=encoder(raw,mode,entries,lookup)
+                        cached[tag]=candidate;choices=((tag,candidate),)
+                    if any(c is not None for _,c in choices):
                         stats["covered_blocks"]+=1
-                        if len(wire)<len(payload):
-                            selected,data=tag,wire;stats["replaced_blocks"]+=1
-                            stats["payload_saved_bytes"]+=len(payload)-len(wire)
-                            stats["explicit_id_bits"]+=rows*width
+                    selected,data,width=select_candidate(codec,payload,choices,n)
+                    if selected!=codec:
+                        stats["replaced_blocks"]+=1
+                        stats["selected_tag_"+str(selected)]+=1
+                        stats["payload_saved_bytes"]+=len(payload)-len(data)
+                        stats["explicit_id_bits"]+=n*width
                     spool.append(sink.tell(),bounds);paged.write_block(sink,selected,n,size,digest,data,True)
             check(ordered.hexdigest()==report["record_sha256"],"evaluation digest mismatch")
             results=[]
