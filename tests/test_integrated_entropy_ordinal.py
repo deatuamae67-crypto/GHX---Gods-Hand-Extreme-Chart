@@ -1,0 +1,53 @@
+import hashlib
+from pathlib import Path
+import random
+import tempfile
+import unittest
+from unittest.mock import patch
+import ghx
+import ghx_paged as paged
+import integrated_entropy_ordinal_research as r
+import compact_entropy_index_research as compact
+import adaptive_entropy_index_research as adaptive
+
+class IntegratedEntropyOrdinal(unittest.TestCase):
+    def test_physical_archive_and_lookup_without_expansion(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);src=root/"src.json";base=root/"base.ghx";dest=root/"indexed.ghx"
+            notes=[b"[0,1,0]" if i%97 else b"[1,1,0]" for i in range(6000)]
+            src.write_bytes(b'{"song":{"notes":[{"sectionNotes":['+b",".join(notes)+b']}]}}')
+            expected=hashlib.sha256(b"".join(ghx.RECORD.pack(0,len(n))+n for n in notes)).hexdigest()
+            paged.pack(src,base,"fast",65536,16,False,len(notes),False,True)
+            original=base.read_bytes()
+            report=r.build(base,dest,256,256,len(notes),True)
+            self.assertEqual(report["record_sha256"],expected)
+            self.assertEqual(report["indexed_notes"],len(notes))
+            self.assertEqual(report["total_bytes"],dest.stat().st_size)
+            rng=random.Random(921)
+            with r.View(dest,len(notes)) as view:
+                # The verified reader must not expand the raw note block
+                # or invoke full entropy verification during a query.
+                with patch.object(view.reader,"decode_payload",side_effect=AssertionError("raw expansion")), \
+                     patch.object(compact.View,"verify",side_effect=AssertionError("full entropy verification")), \
+                     patch.object(adaptive.View,"verify",side_effect=AssertionError("full entropy verification")):
+                    for i in [0,len(notes)-1,255,256]+[rng.randrange(len(notes)) for _ in range(100)]:
+                        self.assertEqual(view.record_at(i),(0,notes[i]))
+                    self.assertIsNone(view.cached)
+            self.assertEqual(base.read_bytes(),original)
+            broken=root/"broken.ghx";wire=dest.read_bytes()
+            for data in (wire[:-1],wire+b"\0",wire[:8]+bytes([wire[8]^1])+wire[9:]):
+                broken.write_bytes(data)
+                with self.assertRaises((ValueError,EOFError)):r.View(broken,len(notes))
+            with self.assertRaises(ValueError):r.View(dest,len(notes)-1)
+    def test_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);src=root/"src.json";base=root/"base.ghx";dest=root/"indexed.ghx"
+            notes=[b"[%d,1,0]"%i for i in range(300)]
+            src.write_bytes(b'{"song":{"notes":[{"sectionNotes":['+b",".join(notes)+b']}]}}')
+            paged.pack(src,base,"fast",65536,16,False,len(notes),False,True)
+            report=r.build(base,dest,256,256,len(notes),True)
+            self.assertEqual(report["indexed_blocks"],0)
+            with r.View(dest,len(notes)) as view:
+                self.assertEqual(view.record_at(299),(0,notes[-1]))
+                self.assertIsNotNone(view.cached)
+if __name__=="__main__":unittest.main()
