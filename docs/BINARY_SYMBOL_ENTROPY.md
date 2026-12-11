@@ -54,3 +54,30 @@ ordinal access without checkpoints or decoding a bounded page.
 Future research must compare complete index costs and cold/cached
 access latency before integrating an entropy page format. No engine
 or production-format changes.
+
+## v0.88 — native C++ interoperability gate
+
+An opt-in C++17 research implementation now encodes and decodes the
+same tag-40 payload grammar, reusing native generic byte codecs
+0/1/2/21. It tests the two precisions, both contexts and shrinking
+outer layers, and verifies its selected payload by exact inverse.
+It is built only by explicitly enabling GHX_BINARY_ENTROPY_RESEARCH;
+the production library's dispatch, writers, readers, archive
+revision, resume format and default build remain unchanged.
+
+```sh
+cmake -S native -B build/native -DGHX_BINARY_ENTROPY_RESEARCH=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build build/native --target ghx-binary-entropy-research-test
+PYTHONPATH=. python tests/native_binary_entropy_research.py build/native/ghx-binary-entropy-research-test
+```
+
+The cross-language test compares all Python candidates with C++
+decoding and the best C++ candidate against both Python inverses,
+with malformed payload and ineligible-alphabet cases. It reports
+payload bytes and CLI elapsed time including file I/O and process
+startup. CI pending; no claim of native speedup or production
+promotion. A production integration needs independent validation
+dispatch, all writer/resume allowlists, packaging, security and
+cross-platform archive conformance. Global ordinal access remains
+outstanding. The v0.87 focused tests passed on Ubuntu at inspection;
+its whole-file benchmarks were still running.
