@@ -1,0 +1,25 @@
+name: GHX wide alphabet entropy research
+on:
+  push:
+    paths:
+      - 'wide_entropy*.py'
+      - 'tests/test_wide_entropy.py'
+      - '.github/workflows/wide-entropy.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  research:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s tests -p test_wide_entropy.py -v
+      - shell: bash
+        run: PYTHONPATH=tests python wide_entropy_benchmark.py --notes 100000
