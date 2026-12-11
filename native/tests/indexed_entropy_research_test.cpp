@@ -32,19 +32,20 @@ void write32(std::uint32_t n){
 }
 int main(int argc,char** argv){
     try{
-        if(argc!=5)throw std::runtime_error("usage: TAG PAYLOAD RAW_SIZE DIGEST; ordinals on stdin");
+        if(argc!=5&&argc!=7)throw std::runtime_error("usage: TAG PAYLOAD RAW_SIZE DIGEST [OFFSET LENGTH]; ordinals on stdin");
         auto tag=number(argv[1]);if(tag!=43&&tag!=44)throw std::runtime_error("invalid tag");
-        ghx::research::IndexedEntropyView view(unsigned(tag),read(argv[2],ghx::max_block),number(argv[3]));
+        auto view=argc==7?std::make_unique<ghx::research::IndexedEntropyView>(unsigned(tag),std::filesystem::path(argv[2]),number(argv[5]),number(argv[6]),number(argv[3])):
+            std::make_unique<ghx::research::IndexedEntropyView>(unsigned(tag),read(argv[2],ghx::max_block),number(argv[3]));
         bool rejected=false;
-        try{(void)view.record_at(0);}catch(const std::runtime_error&){rejected=true;}
+        try{(void)view->record_at(0);}catch(const std::runtime_error&){rejected=true;}
         if(!rejected)throw std::runtime_error("unverified lookup accepted");
-        view.verify(read(argv[4],32));
+        view->verify(read(argv[4],32));
 #ifdef _WIN32
         if(_setmode(_fileno(stdout),_O_BINARY)==-1)throw std::runtime_error("binary stdout");
 #endif
         std::string token;
         while(std::cin>>token){
-            auto record=view.record_at(number(token.c_str()));
+            auto record=view->record_at(number(token.c_str()));
             write32(record.section);write32(static_cast<std::uint32_t>(record.note.size()));
             std::cout.write(record.note.data(),static_cast<std::streamsize>(record.note.size()));
         }
