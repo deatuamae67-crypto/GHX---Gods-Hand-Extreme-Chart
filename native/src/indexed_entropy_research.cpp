@@ -9,6 +9,7 @@
 #include <stdexcept>
 #include <vector>
 #include <openssl/evp.h>
+#include <zlib.h>
 
 namespace ghx::research {
 namespace {
@@ -94,6 +95,65 @@ std::vector<U> compact_model(Cursor& c,std::size_t k,U scale,const std::vector<U
     need(sum==scale,"frequency normalization sum");
     return f;
 }
+// Tag 47 dictionary-only inverse. The entropy stream and checkpoints
+// remain in the original bounded payload. No whole raw record array.
+std::string dictionary_inflate(V data,std::size_t cap){
+    need(cap>0&&cap<=max_block&&data.size()<=max_block,"dictionary inflate budget");
+    std::string out(cap+1,'\0');z_stream z{};
+    need(inflateInit(&z)==Z_OK,"dictionary inflate init");
+    z.next_in=reinterpret_cast<Bytef*>(const_cast<char*>(data.data()));
+    z.avail_in=static_cast<uInt>(data.size());
+    z.next_out=reinterpret_cast<Bytef*>(out.data());z.avail_out=static_cast<uInt>(out.size());
+    auto status=inflate(&z,Z_FINISH);auto n=z.total_out;auto left=z.avail_in;inflateEnd(&z);
+    need(status==Z_STREAM_END&&left==0&&n<=cap,"dictionary inflate extent");
+    out.resize(n);return out;
+}
+U dictionary_var(Cursor& c){
+    U n=0;
+    for(unsigned j=0;j<4;++j){
+        auto b=c.get(1);n|=(b&127)<<(7*j);
+        if(b<128){need((!j||b)&&n<=max_block,"noncanonical dictionary integer");return n;}
+    }
+    throw std::runtime_error("oversized dictionary integer");
+}
+void put32(std::string& out,U value){
+    for(unsigned j=0;j<4;++j)out.push_back(char((value>>(8*j))&255));
+}
+void read_dictionary(Cursor& body,std::vector<V>& keys,std::string& storage,std::size_t expected){
+    auto mode=body.get(1),n=body.get(4),stored=body.get(4);
+    need(n>=9*keys.size()&&n<=expected&&stored>0&&stored<=body.data.size()-body.pos,"compressed dictionary extent");
+    auto data=body.take(std::size_t(stored));
+    if(mode==2){storage=dictionary_inflate(data,std::size_t(n));data=storage;}
+    else if(mode==1||mode==3){
+        std::string temp;
+        if(mode==3){temp=dictionary_inflate(data,std::min<std::size_t>(max_block,std::size_t(n)+4*keys.size()));data=temp;}
+        Cursor front{data};storage.reserve(std::size_t(n));V previous;
+        for(std::size_t j=0;j<keys.size();++j){
+            auto prefix=dictionary_var(front),suffix=dictionary_var(front);
+            need(prefix<=previous.size()&&suffix<=front.data.size()-front.pos
+                &&prefix+suffix>4&&prefix+suffix<=max_note+4,"front-coded key extent");
+            need(storage.size()<=n&&4+prefix+suffix<=n-storage.size(),"front-coded dictionary budget");
+            auto tail=front.take(std::size_t(suffix));
+            // Longest prefix must be used; if either string ends there,
+            // no extra comparison is needed.
+            if(prefix<previous.size()&&!tail.empty())need(previous[std::size_t(prefix)]!=tail.front(),"noncanonical dictionary prefix");
+            auto start=storage.size()+4;
+            put32(storage,prefix+suffix);
+            if(prefix)storage.append(previous.data(),std::size_t(prefix));
+            if(suffix)storage.append(tail.data(),std::size_t(suffix));
+            previous=V(storage).substr(start,std::size_t(prefix+suffix));
+        }
+        need(front.pos==front.data.size(),"trailing front-coded dictionary bytes");
+        data=storage;
+    }else need(mode==0,"unknown dictionary mode");
+    need(data.size()==n,"dictionary raw extent");
+    Cursor raw{data};
+    for(auto& key:keys){
+        auto len=raw.get(4);need(len>4&&len<=max_note+4,"dictionary key extent");
+        key=raw.take(std::size_t(len));
+    }
+    need(raw.pos==data.size(),"trailing dictionary bytes");
+}
 struct Column{
     unsigned mode=0,width=0;
     I intercept=0,slope=0;
@@ -137,6 +197,7 @@ struct IndexedEntropyView::Impl {
     std::size_t expected,rows=0,stride=0,count=0;
     std::array<U,2> freq{};
     std::vector<V> keys;
+    std::string dictionary_storage;
     std::vector<std::vector<U>> models,starts;
     std::vector<std::vector<unsigned char>> slots;
     V stream,index;
@@ -147,7 +208,7 @@ struct IndexedEntropyView::Impl {
     Impl(unsigned t,const std::filesystem::path& path,U offset,std::size_t length,std::size_t n)
         :tag(t),mapped(std::make_unique<MappedPayload>(path,offset,length)),payload(mapped->bytes()),expected(n){parse();}
     void parse(){
-        need((tag==43||tag==44||tag==45||tag==46)&&expected>0&&expected<=max_block&&payload.size()>8&&payload.size()<=max_block,"indexed frame extent");
+        need((tag==43||tag==44||tag==45||tag==46||tag==47)&&expected>0&&expected<=max_block&&payload.size()>8&&payload.size()<=max_block,"indexed frame extent");
         Cursor outer{payload};stride=std::size_t(outer.get(4));auto body_n=outer.get(4);
         need(stride==256||stride==1024||stride==4096,"index stride");
         Cursor body{outer.take(std::size_t(body_n))};index=outer.rest();
@@ -160,7 +221,7 @@ struct IndexedEntropyView::Impl {
             keys.resize(std::size_t(k));
             for(unsigned m=0;m<ctx;++m){
                 std::vector<U> f,start;
-                if(tag==46)f=compact_model(body,std::size_t(k),scale,models.empty()?nullptr:&models.back());
+                if(tag>=46)f=compact_model(body,std::size_t(k),scale,models.empty()?nullptr:&models.back());
                 else for(U j=0;j<k;++j)f.push_back(body.get(2));
                 std::vector<unsigned char> table;
                 U sum=0;table.reserve(std::size_t(scale));
@@ -178,11 +239,13 @@ struct IndexedEntropyView::Impl {
             need(ctx<=1&&freq[0]>0&&freq[0]<scale&&freq[1]>0&&freq[1]<scale&&(ctx||freq[0]==freq[1]),"entropy frequencies");
             keys.resize(2);
         }
-        std::unordered_set<V> unique;
-        for(auto& k:keys){
+        if(tag==47)read_dictionary(body,keys,dictionary_storage,expected);
+        else for(auto& k:keys){
             auto len=body.get(4);need(len>4&&len<=max_note+4,"dictionary extent");
-            k=body.take(std::size_t(len));need(unique.insert(k).second,"duplicate dictionary key");
+            k=body.take(std::size_t(len));
         }
+        std::unordered_set<V> unique;
+        for(auto k:keys)need(unique.insert(k).second,"duplicate dictionary key");
         stream=body.rest();need(stream.size()>=4,"short entropy stream");
         initial={le(stream.substr(0,4)),4,0};need(L<=initial.x&&initial.x<L*256,"initial state");
         count=(rows-1)/stride;Cursor c{index};
@@ -210,7 +273,7 @@ struct IndexedEntropyView::Impl {
         need(s.x>=L&&s.x<L*256&&s.pos>=4&&s.pos<=stream.size()&&s.prev<model_count(),"checkpoint bounds");
         return s;
     }
-    bool multisymbol()const{return tag==45||tag==46;}
+    bool multisymbol()const{return tag==45||tag==46||tag==47;}
     unsigned model_count()const{return multisymbol()?ctx:ctx+1;}
     unsigned model_for(unsigned prev)const{return prev%model_count();}
     unsigned step(State& s)const{
