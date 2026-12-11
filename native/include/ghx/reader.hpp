@@ -63,6 +63,9 @@ public:
     std::string chart_json() const;
     // Physical compact block and authenticated section page bytes.
     // These are not a substitute for full record validation.
+    // Header only: no payload read or decode. Useful for bounded ordinal lookup.
+    struct BlockHeader {unsigned codec; std::uint64_t count,payload_offset; std::size_t raw_size,stored_size; std::string checksum;};
+    BlockHeader block_header(std::size_t index,std::uint64_t budget=default_note_budget);
     std::string physical_block_bytes(std::size_t index);
     std::string compact_block_bytes(std::size_t index);
     const ModelBank& model_bank() const noexcept { return models_; }
