@@ -148,7 +148,8 @@ def decode_block(wire,expected,mode,entries):
     check(pos==len(data) and not acc and len(out)==expected,"shared decoded extent or padding")
     return bytes(out)
 
-def evaluate(source,max_notes):
+def evaluate(source,max_notes,*,variants=None):
+    if variants is None:variants=((TAG,encode_block),)
     source=Path(source);initial=train_models.fingerprint(source);report=validate_paged.validate(source,max_notes)
     trainers=[Trainer(0),Trainer(1)]
     with paged.PagedReader(source) as reader:
@@ -170,36 +171,37 @@ def evaluate(source,max_notes):
                     entries=trainer.bank(limit)
                     if not entries or entries in seen:continue
                     seen.add(entries);mode=trainer.mode;wire=encode_bank(mode,entries)
-                    sink=CountingSink()
-                    # Hypothetical extension: new bank prelude immediately
-                    # after header. Existing compact frames/pages/footer
-                    # charged with their relocated offsets. Not valid GHX.
-                    sink.write(ghx.HEADER.pack(b"GHX1",reader.revision));sink.write(wire)
-                    pages=stack.enter_context(tempfile.TemporaryFile());directory=stack.enter_context(tempfile.TemporaryFile())
-                    spool=paged.PageSpool(pages,directory,reader.page_rows,reader.indexed,True)
-                    states.append((mode,entries,{v:i for i,v in enumerate(entries)},sink,spool,len(wire),Counter()))
+                    lookup={v:i for i,v in enumerate(entries)}
+                    for tag,encoder in variants:
+                        sink=CountingSink()
+                        # Hypothetical extension: bank prelude immediately
+                        # after header, with all subsequent offsets charged.
+                        sink.write(ghx.HEADER.pack(b"GHX1",reader.revision));sink.write(wire)
+                        pages=stack.enter_context(tempfile.TemporaryFile());directory=stack.enter_context(tempfile.TemporaryFile())
+                        spool=paged.PageSpool(pages,directory,reader.page_rows,reader.indexed,True)
+                        states.append((mode,entries,lookup,sink,spool,len(wire),Counter(),tag,encoder))
             ordered=hashlib.sha256()
             for i in range(reader.block_count):
                 codec,n,size,digest,payload=reader.block_payload(i)
                 raw=reader.decode_payload(codec,payload,size)
                 check(ghx.digest(raw)==digest,"source block hash mismatch");ordered.update(raw)
                 bounds=[str(v) for v in reader.temporal[i]] if reader.indexed else None
-                for mode,entries,lookup,sink,spool,bank_bytes,stats in states:
+                for mode,entries,lookup,sink,spool,bank_bytes,stats,tag,encoder in states:
                     selected,data=codec,payload
-                    candidate=encode_block(raw,mode,entries,lookup)
+                    candidate=encoder(raw,mode,entries,lookup)
                     if candidate is not None:
                         wire,rows,width=candidate;check(rows==n,"shared block count")
                         stats["covered_blocks"]+=1
                         if len(wire)<len(payload):
-                            selected,data=TAG,wire;stats["replaced_blocks"]+=1
+                            selected,data=tag,wire;stats["replaced_blocks"]+=1
                             stats["payload_saved_bytes"]+=len(payload)-len(wire)
                             stats["explicit_id_bits"]+=rows*width
                     spool.append(sink.tell(),bounds);paged.write_block(sink,selected,n,size,digest,data,True)
             check(ordered.hexdigest()==report["record_sha256"],"evaluation digest mismatch")
             results=[]
-            for mode,entries,lookup,sink,spool,bank_bytes,stats in states:
+            for mode,entries,lookup,sink,spool,bank_bytes,stats,tag,encoder in states:
                 spool.finish(sink,reader.root_chart,reader.total,group_width=group)
-                results.append(dict(mode=mode,entries=len(entries),bank_bytes=bank_bytes,archive_bytes=sink.tell(),stats=dict(stats)))
+                results.append(dict(tag=tag,mode=mode,entries=len(entries),bank_bytes=bank_bytes,archive_bytes=sink.tell(),stats=dict(stats)))
     check(train_models.fingerprint(source)==initial,"archive changed during research")
     baseline=source.stat().st_size
     eligible=[r for r in results if r["stats"].get("replaced_blocks")]

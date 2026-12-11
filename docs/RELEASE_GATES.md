@@ -445,3 +445,7 @@ v0.78 15/16 workflows passed (including sanitizer fuzzing and distribution); nat
 ## v0.80 — shared record dictionary research
 
 v0.79 both dictionary gates passed. Tag 36 replaced zero blocks in seven cases, so remains experimental. Native Absolute baseline confirms actual 394 B/20k and 412 B/100k identical records with codec 35 available. Native/reference conformance still running at inspection. Added hypothetical tag 37, bounded cross-block training, full bank cost, explicit per-row IDs and two inverses; full ordinary/grouped counting gate with smaller block targets and repeated vocabulary fixture. No official codec or revision change. CI pending. See [SHARED_RECORD_DICTIONARY.md](SHARED_RECORD_DICTIONARY.md).
+
+## v0.81 — partial shared dictionaries and expanded block-target gate
+
+v0.80 shared dictionary gate passed with significant hypothetical gains at fixed small block targets; strongest repeated-vocabulary case 84974 -> 19261 B (20k). v0.79 reference and dictionary gates passed, native still running. Added hypothetical tag 38 literal escape per record, two inverses and corruption tests. Expanded comparison against actual native Absolute at 64 KiB/256 KiB/8 MiB, outlier fixtures, ordinary/grouped full accounting. No promotion or global optimum claim; CI pending. No GHX wire change. See [PARTIAL_RECORD_DICTIONARY.md](PARTIAL_RECORD_DICTIONARY.md).

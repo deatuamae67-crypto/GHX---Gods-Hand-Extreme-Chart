@@ -40,3 +40,7 @@ at 256 KiB, including a deliberately repeated 64-record vocabulary.
 These are synthetic inputs, not evidence for actual record charts.
 CI pending; no compression gain claimed. External eligibility
 remains unassessed.
+
+## v0.81 results and follow-up
+
+The shared dictionary gate passed. At fixed small block targets it reduced 20k identical notes from 946 to 834 B and repeated vocabulary from 84974 to 19261 B; 100k identical from 1197 to 1014 B and repeated vocabulary from 161982 to 79584 B. Other cases tied. These are hypothetical complete serialization sizes, not actual new GHX files or global optimum comparisons. See [PARTIAL_RECORD_DICTIONARY.md](PARTIAL_RECORD_DICTIONARY.md) for literal escapes and expanded target comparison.

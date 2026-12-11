@@ -1,0 +1,52 @@
+import tempfile
+from pathlib import Path
+import unittest
+import ghx
+import ghx_paged as paged
+import shared_record_dictionary_research as base
+import partial_record_dictionary as p
+import partial_record_dictionary_inverse as inv
+
+def raw(rows):
+    return b"".join(ghx.RECORD.pack(s,len(n))+n for s,n in rows)
+
+class PartialDictionary(unittest.TestCase):
+    def test_partial_coverage(self):
+        for mode in (0,1):
+            notes=[b"[0,1,0]",br'[1e-2,2,-0.00,"\u0041\/"]',b"[5,1,0]",b"[6,1,0]"]
+            entries=tuple(base.key_for(0,n,mode) for n in notes[:2])
+            lookup={v:i for i,v in enumerate(entries)}
+            data=raw([(0,notes[i%4]) for i in range(101)])
+            wire,rows,width=p.encode_block(data,mode,entries,lookup)
+            self.assertEqual((rows,width),(101,2))
+            self.assertIsNone(base.encode_block(data,mode,entries,lookup))
+            for fn in (p.decode_block,inv.decode):
+                self.assertEqual(fn(wire,len(data),mode,entries),data)
+                for bad in (wire[:-1],wire+b"\0",bytes([255])+wire[1:]):
+                    with self.assertRaises(ValueError):fn(bad,len(data),mode,entries)
+                with self.assertRaises(ValueError):fn(wire,len(data)-1,mode,entries)
+            self.assertIsNone(p.encode_block(raw([(0,notes[3])]),mode,entries,lookup))
+    def test_literal_padding_and_canonicality(self):
+        known=b"\0"*4+b"[0,1,0]";unknown=b"\0"*4+b"[9,1,0]";entries=(known,)
+        data=raw([(0,b"[0,1,0]"),(0,b"[9,1,0]")])
+        body=p.U32.pack(2)+b"\x02"+p.U32.pack(len(unknown))+unknown
+        for fn in (p.decode_block,inv.decode):
+            def decode(body):return fn(p.BLOCK.pack(0,len(body))+body,len(data),0,entries)
+            self.assertEqual(decode(body),data)
+            for bad in (body[:4]+b"\x82"+body[5:],body[:-1],body+b"x",
+                        body[:5]+p.U32.pack(len(known))+known):
+                with self.assertRaises(ValueError):decode(bad)
+    def test_whole_archive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src=Path(tmp)/"src";dest=Path(tmp)/"base"
+            notes=['[0,1,0]' if i%10 else '[%d,1,0]'%(i+1) for i in range(3000)]
+            src.write_text('{"song":{"notes":[{"sectionNotes":['+','.join(notes)+']}]}}')
+            paged.pack(src,dest,"fast",1024,16,False,3000,False,True)
+            before=dest.read_bytes()
+            r=base.evaluate(dest,3000,variants=((base.TAG,base.encode_block),(p.TAG,p.encode_block)))
+            self.assertEqual(dest.read_bytes(),before)
+            self.assertEqual(r["source_bytes"],len(before));self.assertLessEqual(r["best_bytes"],len(before))
+            self.assertEqual({x["tag"] for x in r["candidates"]},{37,38})
+            self.assertTrue(any(x["stats"].get("covered_blocks") for x in r["candidates"] if x["tag"]==38))
+            self.assertFalse(any(x["stats"].get("covered_blocks") for x in r["candidates"] if x["tag"]==37))
+if __name__=="__main__":unittest.main()
