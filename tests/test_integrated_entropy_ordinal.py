@@ -54,7 +54,7 @@ class IntegratedEntropyOrdinal(unittest.TestCase):
     def test_multisymbol_indexed_query(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);src=root/"src.json";base=root/"base.ghx";dest=root/"indexed.ghx"
-            notes=[b"[%d,1,0]"%(i%17) for i in range(6000)]
+            notes=[b'[123456789,1,0,"common metadata '+str(i%17).encode()+b'"]' for i in range(6000)]
             src.write_bytes(b'{"song":{"notes":[{"sectionNotes":['+b",".join(notes)+b']}]}}')
             expected=hashlib.sha256(b"".join(ghx.RECORD.pack(0,len(n))+n for n in notes)).hexdigest()
             paged.pack(src,base,"fast",65536,16,False,len(notes),False,True)
@@ -62,7 +62,7 @@ class IntegratedEntropyOrdinal(unittest.TestCase):
             self.assertEqual(report["indexed_notes"],len(notes))
             self.assertEqual(report["record_sha256"],expected)
             with r.View(dest,len(notes)) as view:
-                self.assertTrue(all(view.reader.block_payload(i)[0]==46 for i in range(view.blocks)))
+                self.assertTrue(all(view.reader.block_payload(i)[0]==47 for i in range(view.blocks)))
                 with patch.object(view.reader,"decode_payload",side_effect=AssertionError("raw expansion")), \
                      patch.object(multi.View,"verify",side_effect=AssertionError("full entropy verification")):
                     for i in (0,255,256,4095,4096,len(notes)-1):
