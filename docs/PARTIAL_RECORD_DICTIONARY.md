@@ -31,3 +31,30 @@ stacks 1756 unchanged, repeated vocabulary 161982->79584 B.
 These results include bank cost but are not compared to globally
 optimized block sizes. The v0.79 reference/dictionary workflows
 passed; native conformance still running at inspection.
+
+## v0.82 — escape-width-aware bank search
+
+The corrected v0.81.1 fixture independently checks actual full/partial
+coverage per physical block and exact source digest. Its three focused
+tests passed on Ubuntu; the large benchmark was still running when
+inspected.
+
+Tag 38 needs ceil(log2(K+1)) bits for K dictionary entries (at least
+one bit), because one symbol is reserved for literals. For example, 63
+entries need six bits, 64 need seven. Removing a rare key can save ID
+bits but costs exact literal bytes; outer byte compression and bank
+framing may reverse the result. The opt-in search retains all three
+old bank limits and tests 1,3,7,15,31,63,127,255,511,1023,2047,4095
+as additional limits. Actual trained bank sizes may be smaller.
+Each candidate is counted in full and two inverses verify every
+encoded block; no change to the record grammar or production codec IDs.
+
+```sh
+python partial_record_dictionary_benchmark.py --native build/native/ghx-native --notes 20000 --cases repeated-vocabulary outliers-1 --targets 65536 262144 --width-search
+```
+
+The benchmark prints individual candidate costs and actual bank sizes.
+Compare against an otherwise identical run without --width-search.
+This opt-in experiment increases compute and temporary spool use;
+it is a finite search and not a universal compression gain. The new
+boundary and candidate-retention tests and benchmark are pending CI.
