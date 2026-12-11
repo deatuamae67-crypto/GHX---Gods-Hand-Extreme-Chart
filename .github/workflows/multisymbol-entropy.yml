@@ -1,0 +1,28 @@
+name: GHX multialphabet symbol entropy research
+on:
+  push:
+    paths:
+      - 'multisymbol_entropy*.py'
+      - 'layered_record_dictionary_research.py'
+      - 'record_dictionary_research.py'
+      - 'tests/test_multisymbol_entropy.py'
+      - '.github/workflows/multisymbol-entropy.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  research:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zlib1g-dev libbz2-dev liblzma-dev libzstd-dev libssl-dev rapidjson-dev
+      - run: python -m pip install -r requirements-codecs.txt
+      - run: python -m unittest discover -s tests -p test_multisymbol_entropy.py -v
+      - run: cmake -S native -B build/native -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build/native
+      - run: python multisymbol_entropy_benchmark.py --native build/native/ghx-native --notes 20000
+      - run: python multisymbol_entropy_benchmark.py --native build/native/ghx-native --notes 100000 --cases ternary-skewed context-64
