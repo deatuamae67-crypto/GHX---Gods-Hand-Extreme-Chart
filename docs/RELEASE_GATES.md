@@ -441,3 +441,7 @@ v0.74, v0.76, v0.77 all workflows passed. v0.77 whole-file counting gate demonst
 ## v0.79 — native fixture correction and field dictionary research
 
 v0.78 15/16 workflows passed (including sanitizer fuzzing and distribution); native fixture failed on both platforms due to missing section metadata. Corrected fixture section count; rerun pending. Added hypothetical codec 36 with five explicit field-ID streams, direct/XOR variants, bounded raw/DEFLATE/LZMA2 and two independent inverses. Complete hypothetical file accounting vs current Absolute including codec 35. No production codec 36, no container revision change, no measured gain yet. See [FIELD_DICTIONARY.md](FIELD_DICTIONARY.md).
+
+## v0.80 — shared record dictionary research
+
+v0.79 both dictionary gates passed. Tag 36 replaced zero blocks in seven cases, so remains experimental. Native Absolute baseline confirms actual 394 B/20k and 412 B/100k identical records with codec 35 available. Native/reference conformance still running at inspection. Added hypothetical tag 37, bounded cross-block training, full bank cost, explicit per-row IDs and two inverses; full ordinary/grouped counting gate with smaller block targets and repeated vocabulary fixture. No official codec or revision change. CI pending. See [SHARED_RECORD_DICTIONARY.md](SHARED_RECORD_DICTIONARY.md).

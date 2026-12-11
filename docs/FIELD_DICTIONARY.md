@@ -24,3 +24,7 @@ the forced-codec fixture generated section ordinals above the two
 section skeletons in its shared archive helper. v0.79 gives the helper
 an explicit section count and additionally validates the fixture
 with the independent archive validator. Native retest pending.
+
+## v0.80 decision
+
+The v0.79 field dictionary gate passed, but no block was replaced in any of the seven tested cases. Current actual best baseline sizes: 20k identical 394 B, stacks 446 B, periodic 445 B, irregular 36535 B; 100k identical 412 B, stacks 514 B, periodic 518 B. Keep tag 36 research-only. The repeated record dictionary gate also passed with codec 35 in native Absolute. See [SHARED_RECORD_DICTIONARY.md](SHARED_RECORD_DICTIONARY.md) for cross-block experiments.
