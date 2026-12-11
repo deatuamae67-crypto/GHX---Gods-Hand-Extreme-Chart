@@ -14,6 +14,7 @@ on:
       - '*ordinal*research.py'
       - 'indexed_multisymbol_entropy_research.py'
       - 'multisymbol_entropy_research.py'
+      - 'compact_frequency_entropy_research.py'
       - '.github/workflows/native-ordinal-research.yml'
   workflow_dispatch:
 permissions:
