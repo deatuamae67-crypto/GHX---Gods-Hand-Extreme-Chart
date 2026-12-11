@@ -1,5 +1,6 @@
 #pragma once
 #include <cstddef>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -8,6 +9,8 @@ namespace ghx::research {
 class IndexedEntropyView {
 public:
     IndexedEntropyView(unsigned tag,std::string payload,std::size_t expected);
+    IndexedEntropyView(unsigned tag,const std::filesystem::path& path,std::uint64_t offset,
+                       std::size_t length,std::size_t expected);
     ~IndexedEntropyView();
     IndexedEntropyView(const IndexedEntropyView&)=delete;
     IndexedEntropyView& operator=(const IndexedEntropyView&)=delete;
