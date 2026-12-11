@@ -12,6 +12,8 @@ on:
       - 'multisymbol_entropy_research.py'
       - 'compact_frequency_entropy_research.py'
       - 'compact_dictionary_entropy_research.py'
+      - 'higher_order_entropy_research.py'
+      - 'higher_order_entropy_benchmark.py'
       - '.github/workflows/integrated-entropy-ordinal.yml'
   workflow_dispatch:
 permissions:
