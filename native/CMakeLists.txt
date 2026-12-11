@@ -89,3 +89,21 @@ if(GHX_INDEXED_ENTROPY_RESEARCH)
         target_link_options(ghx-indexed-entropy-research-test PRIVATE -fsanitize=address,undefined)
     endif()
 endif()
+
+# Opt-in global ordinal reader for research GHXO wrappers.
+option(GHX_ORDINAL_RESEARCH "Build native GHXO ordinal reader test" OFF)
+if(GHX_ORDINAL_RESEARCH)
+    add_executable(ghx-ordinal-research-test
+        tests/ordinal_research_test.cpp src/ordinal_research.cpp
+        src/indexed_entropy_research.cpp src/mapped_payload_research.cpp)
+    target_link_libraries(ghx-ordinal-research-test PRIVATE ghx_native OpenSSL::Crypto ZLIB::ZLIB)
+    if(MSVC)
+        target_compile_options(ghx-ordinal-research-test PRIVATE /W4)
+    else()
+        target_compile_options(ghx-ordinal-research-test PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if(GHX_FUZZ)
+        target_compile_options(ghx-ordinal-research-test PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all)
+        target_link_options(ghx-ordinal-research-test PRIVATE -fsanitize=address,undefined)
+    endif()
+endif()
