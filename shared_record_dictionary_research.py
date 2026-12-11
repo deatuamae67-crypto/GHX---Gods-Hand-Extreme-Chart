@@ -27,6 +27,9 @@ BANK_LIMIT=1<<20
 TRAIN_LIMIT=4<<20
 TRAIN_ENTRIES=16384
 BANK_SIZES=(16,256,4096)
+# Escape ID costs one extra bit at exact powers of two. Keep all
+# previous bank sizes and add bounded candidates immediately below them.
+WIDTH_BANK_SIZES=(1,3,7,15,16,31,63,127,255,256,511,1023,2047,4095,4096)
 BANK=struct.Struct("<4sBBII32s")
 BLOCK=struct.Struct("<BI")
 U32=struct.Struct("<I")
@@ -69,7 +72,7 @@ class Trainer:
             stat[0]+=1
             if stat[2]!=ordinal:stat[1]+=1;stat[2]=ordinal
     def bank(self,limit):
-        check(limit in BANK_SIZES,"invalid shared dictionary size")
+        check(type(limit) is int and 1<=limit<=4096,"invalid shared dictionary size")
         ranked=sorted((k for k,v in self.stats.items() if v[1]>=2),
                       key=lambda k:(-self.stats[k][1],-self.stats[k][0],k))
         entries=[];charge=4
@@ -148,8 +151,11 @@ def decode_block(wire,expected,mode,entries):
     check(pos==len(data) and not acc and len(out)==expected,"shared decoded extent or padding")
     return bytes(out)
 
-def evaluate(source,max_notes,*,variants=None):
+def evaluate(source,max_notes,*,variants=None,bank_sizes=BANK_SIZES):
     if variants is None:variants=((TAG,encode_block),)
+    bank_sizes=tuple(bank_sizes)
+    check(0<len(bank_sizes)<=len(WIDTH_BANK_SIZES) and len(set(bank_sizes))==len(bank_sizes)
+          and all(type(v) is int and 1<=v<=4096 for v in bank_sizes),"invalid bank size search")
     source=Path(source);initial=train_models.fingerprint(source);report=validate_paged.validate(source,max_notes)
     trainers=[Trainer(0),Trainer(1)]
     with paged.PagedReader(source) as reader:
@@ -167,7 +173,7 @@ def evaluate(source,max_notes,*,variants=None):
             states=[]
             for trainer in trainers:
                 seen=set()
-                for limit in BANK_SIZES:
+                for limit in bank_sizes:
                     entries=trainer.bank(limit)
                     if not entries or entries in seen:continue
                     seen.add(entries);mode=trainer.mode;wire=encode_bank(mode,entries)
