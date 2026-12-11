@@ -451,7 +451,7 @@ public:
             else{
                 auto frame=read(header_size);auto codec=static_cast<unsigned char>(frame[0]);
                 auto count=journal_int(frame,1,4),size=journal_int(frame,5,4),stored=journal_int(frame,9,4);
-                check((codec<=26 || codec==30 || codec==35) && size>0 && size<=max_block && count>0 && count<=size/8 &&
+                check((codec<=26 || codec==30 || codec==35 || codec==40) && size>0 && size<=max_block && count>0 && count<=size/8 &&
                     stored>0 && stored<=max_block,"invalid journal frame");
                 if(stored>old_end-position)repair(start);
                 else{
@@ -467,7 +467,7 @@ public:
         // Positioning between reads and writes is required for update streams.
         seek(position);
         auto result=encode_block(raw,profile);
-        check((result.codec<=26 || result.codec==30 || result.codec==35) && !result.payload.empty() && result.payload.size()<=max_block &&
+        check((result.codec<=26 || result.codec==30 || result.codec==35 || result.codec==40) && !result.payload.empty() && result.payload.size()<=max_block &&
               decode_block(result.codec,result.payload,raw.size())==raw,"new journal compression mismatch");
         S frame;frame.push_back(char(result.codec));journal_le(frame,rows,4);journal_le(frame,raw.size(),4);
         journal_le(frame,result.payload.size(),4);frame+=binary_digest(raw);frame+=binary_digest(result.payload);
