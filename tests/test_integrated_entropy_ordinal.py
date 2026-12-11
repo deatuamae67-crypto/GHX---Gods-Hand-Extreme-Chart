@@ -62,7 +62,7 @@ class IntegratedEntropyOrdinal(unittest.TestCase):
             self.assertEqual(report["indexed_notes"],len(notes))
             self.assertEqual(report["record_sha256"],expected)
             with r.View(dest,len(notes)) as view:
-                self.assertTrue(all(view.reader.block_payload(i)[0]==45 for i in range(view.blocks)))
+                self.assertTrue(all(view.reader.block_payload(i)[0]==46 for i in range(view.blocks)))
                 with patch.object(view.reader,"decode_payload",side_effect=AssertionError("raw expansion")), \
                      patch.object(multi.View,"verify",side_effect=AssertionError("full entropy verification")):
                     for i in (0,255,256,4095,4096,len(notes)-1):
