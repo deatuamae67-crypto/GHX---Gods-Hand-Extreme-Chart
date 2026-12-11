@@ -44,6 +44,56 @@ U extract(V data,std::size_t i,unsigned width){
     need(byte<=data.size()&&n<=data.size()-byte,"packed index extent");
     return (le(data.substr(byte,n))>>shift)&mask(width);
 }
+// Exact bounded tag-46 frequency metadata; dictionary and entropy
+// bytes remain mapped, not reconstructed into a tag-45 buffer.
+std::vector<U> compact_model(Cursor& c,std::size_t k,U scale,const std::vector<U>* previous){
+    auto mode=c.get(1);std::vector<U> f(k,1);
+    auto infer=[&](){
+        U sum=0;
+        for(std::size_t j=0;j+1<k;++j){need(f[j]>0&&f[j]<scale-sum,"inferred frequency extent");sum+=f[j];}
+        f.back()=scale-sum;
+    };
+    if(mode==0){
+        for(std::size_t j=0;j+1<k;++j)f[j]=c.get(2);
+        infer();
+    }else if(mode==1){
+        auto width=unsigned(c.get(1));need(width<=16,"frequency width");
+        auto data=packed(c,k-1,width);
+        for(std::size_t j=0;j+1<k;++j)f[j]=1+extract(data,j,width);
+        infer();
+    }else if(mode==2){
+        auto n=c.get(2);need(n<=k,"sparse frequency count");
+        I last=-1;
+        for(U j=0;j<n;++j){
+            auto i=c.get(1),v=c.get(2);
+            need(I(i)>last&&i<k&&v>0,"sparse frequency entry");
+            f[std::size_t(i)]+=v;last=I(i);
+        }
+    }else if(mode==3){
+        need(previous!=nullptr&&previous->size()==k,"missing previous frequency model");
+        f=*previous;
+    }else if(mode==4){
+        for(std::size_t j=0;j<k;++j)f[j]=scale/k+U(j<scale%k);
+    }else if(mode==5){
+        auto n=c.get(2);need(n>=1&&n<=k,"frequency vocabulary extent");
+        std::vector<U> table;table.reserve(std::size_t(n));
+        for(U j=0;j<n;++j){
+            auto v=c.get(2);need(v>0&&(table.empty()||v>table.back()),"frequency vocabulary order");
+            table.push_back(v);
+        }
+        auto width=bits(n-1);auto data=packed(c,k,width);
+        std::vector<bool> used(std::size_t(n),false);
+        for(std::size_t j=0;j<k;++j){
+            auto id=extract(data,j,width);need(id<n,"frequency vocabulary ID");
+            used[std::size_t(id)]=true;f[j]=table[std::size_t(id)];
+        }
+        need(std::all_of(used.begin(),used.end(),[](bool v){return v;}),"unused frequency vocabulary");
+    }else throw std::runtime_error("unknown frequency mode");
+    U sum=0;
+    for(auto v:f){need(v>0&&v<scale&&v<=scale-sum,"frequency normalization");sum+=v;}
+    need(sum==scale,"frequency normalization sum");
+    return f;
+}
 struct Column{
     unsigned mode=0,width=0;
     I intercept=0,slope=0;
@@ -97,25 +147,27 @@ struct IndexedEntropyView::Impl {
     Impl(unsigned t,const std::filesystem::path& path,U offset,std::size_t length,std::size_t n)
         :tag(t),mapped(std::make_unique<MappedPayload>(path,offset,length)),payload(mapped->bytes()),expected(n){parse();}
     void parse(){
-        need((tag==43||tag==44||tag==45)&&expected>0&&expected<=max_block&&payload.size()>8&&payload.size()<=max_block,"indexed frame extent");
+        need((tag==43||tag==44||tag==45||tag==46)&&expected>0&&expected<=max_block&&payload.size()>8&&payload.size()<=max_block,"indexed frame extent");
         Cursor outer{payload};stride=std::size_t(outer.get(4));auto body_n=outer.get(4);
         need(stride==256||stride==1024||stride==4096,"index stride");
         Cursor body{outer.take(std::size_t(body_n))};index=outer.rest();
         p=unsigned(body.get(1));ctx=unsigned(body.get(1));rows=std::size_t(body.get(4));
         need((p==12||p==16)&&rows>=2&&rows<=expected/9,"entropy model");
         auto scale=U(1)<<p;
-        if(tag==45){
+        if(multisymbol()){
             auto k=body.get(2);
             need((ctx==1||ctx==4)&&k>=3&&k<=256&&k<=rows,"multisymbol model");
             keys.resize(std::size_t(k));
             for(unsigned m=0;m<ctx;++m){
                 std::vector<U> f,start;
+                if(tag==46)f=compact_model(body,std::size_t(k),scale,models.empty()?nullptr:&models.back());
+                else for(U j=0;j<k;++j)f.push_back(body.get(2));
                 std::vector<unsigned char> table;
                 U sum=0;table.reserve(std::size_t(scale));
                 for(U j=0;j<k;++j){
-                    auto v=body.get(2);
+                    auto v=f[std::size_t(j)];
                     need(v>0&&v<=scale-sum,"multisymbol frequency");
-                    start.push_back(sum);sum+=v;f.push_back(v);
+                    start.push_back(sum);sum+=v;
                     table.insert(table.end(),std::size_t(v),static_cast<unsigned char>(j));
                 }
                 need(sum==scale,"multisymbol frequency sum");
@@ -140,7 +192,7 @@ struct IndexedEntropyView::Impl {
         }else if(count){
             columns.push_back(column(c,count,L*256-1));
             columns.push_back(column(c,count,stream.size()-4));
-            if(tag==45?ctx>1:ctx!=0)columns.push_back(column(c,count,tag==45?ctx-1:1));
+            if(multisymbol()?ctx>1:ctx!=0)columns.push_back(column(c,count,multisymbol()?ctx-1:1));
         }
         need(c.pos==index.size(),"trailing index bytes");
     }
@@ -153,17 +205,18 @@ struct IndexedEntropyView::Impl {
             s.prev=unsigned(v>>(31+offset_bits));
         }else{
             s.x=columns[0].at(i);s.pos=4+std::size_t(columns[1].at(i));
-            s.prev=(tag==45?ctx>1:ctx!=0)?unsigned(columns[2].at(i)):0;
+            s.prev=(multisymbol()?ctx>1:ctx!=0)?unsigned(columns[2].at(i)):0;
         }
         need(s.x>=L&&s.x<L*256&&s.pos>=4&&s.pos<=stream.size()&&s.prev<model_count(),"checkpoint bounds");
         return s;
     }
-    unsigned model_count()const{return tag==45?ctx:ctx+1;}
+    bool multisymbol()const{return tag==45||tag==46;}
+    unsigned model_count()const{return multisymbol()?ctx:ctx+1;}
     unsigned model_for(unsigned prev)const{return prev%model_count();}
     unsigned step(State& s)const{
         auto scale=U(1)<<p,slot=s.x&(scale-1);
         unsigned b;U f,start;
-        if(tag==45){
+        if(multisymbol()){
             auto m=model_for(s.prev);b=slots[m][std::size_t(slot)];
             f=models[m][b];start=starts[m][b];
         }else{
@@ -198,7 +251,7 @@ struct IndexedEntropyView::Impl {
         }
         need(s.x==L&&s.pos==stream.size()&&size==expected&&distinct==keys.size(),"entropy termination");
         auto scale=U(1)<<p;
-        if(tag==45){
+        if(multisymbol()){
             for(unsigned m=0;m<model_count();++m){
                 auto weights=counts[m];U n=std::accumulate(weights.begin(),weights.end(),U(0));
                 if(!n){std::fill(weights.begin(),weights.end(),U(1));n=weights.size();}
