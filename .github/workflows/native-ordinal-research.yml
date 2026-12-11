@@ -12,6 +12,8 @@ on:
       - 'native/CMakeLists.txt'
       - 'tests/native_ordinal_research.py'
       - '*ordinal*research.py'
+      - 'indexed_multisymbol_entropy_research.py'
+      - 'multisymbol_entropy_research.py'
       - '.github/workflows/native-ordinal-research.yml'
   workflow_dispatch:
 permissions:
