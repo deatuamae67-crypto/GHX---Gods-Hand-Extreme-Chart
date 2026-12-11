@@ -7,6 +7,9 @@ on:
       - 'native/tests/indexed_entropy_research_test.cpp'
       - 'native/CMakeLists.txt'
       - 'tests/native_indexed_entropy_research.py'
+      - 'tests/native_indexed_multisymbol_entropy.py'
+      - 'indexed_multisymbol_entropy*.py'
+      - 'multisymbol_entropy_research.py'
       - 'compact_entropy_index*.py'
       - 'adaptive_entropy_index*.py'
       - 'indexed_binary_entropy*.py'
@@ -30,3 +33,5 @@ jobs:
       - run: cmake --build build/native --target ghx-indexed-entropy-research-test
       - run: PYTHONPATH=. python tests/native_indexed_entropy_research.py build/native/ghx-indexed-entropy-research-test 6000
       - run: PYTHONPATH=. python tests/native_indexed_entropy_research.py build/native/ghx-indexed-entropy-research-test 100000
+      - run: PYTHONPATH=. python tests/native_indexed_multisymbol_entropy.py build/native/ghx-indexed-entropy-research-test 6000
+      - run: PYTHONPATH=. python tests/native_indexed_multisymbol_entropy.py build/native/ghx-indexed-entropy-research-test 100000
