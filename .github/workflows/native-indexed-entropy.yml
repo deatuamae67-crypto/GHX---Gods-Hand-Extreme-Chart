@@ -10,10 +10,13 @@ on:
       - 'tests/native_indexed_multisymbol_entropy.py'
       - 'tests/native_compact_frequency_entropy.py'
       - 'tests/native_compact_dictionary_entropy.py'
+      - 'tests/native_higher_order_entropy.py'
       - 'indexed_multisymbol_entropy*.py'
       - 'multisymbol_entropy_research.py'
       - 'compact_frequency_entropy_research.py'
       - 'compact_dictionary_entropy_research.py'
+      - 'higher_order_entropy_research.py'
+      - 'higher_order_entropy_benchmark.py'
       - 'compact_entropy_index*.py'
       - 'adaptive_entropy_index*.py'
       - 'indexed_binary_entropy*.py'
@@ -43,3 +46,5 @@ jobs:
       - run: PYTHONPATH=. python tests/native_compact_frequency_entropy.py build/native/ghx-indexed-entropy-research-test 100000
       - run: PYTHONPATH=. python tests/native_compact_dictionary_entropy.py build/native/ghx-indexed-entropy-research-test 6000
       - run: PYTHONPATH=. python tests/native_compact_dictionary_entropy.py build/native/ghx-indexed-entropy-research-test 100000
+      - run: PYTHONPATH=. python tests/native_higher_order_entropy.py build/native/ghx-indexed-entropy-research-test 6000
+      - run: PYTHONPATH=. python tests/native_higher_order_entropy.py build/native/ghx-indexed-entropy-research-test 100000
