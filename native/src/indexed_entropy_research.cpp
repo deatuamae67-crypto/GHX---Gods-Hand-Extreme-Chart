@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <array>
 #include <limits>
+#include <numeric>
+#include <unordered_set>
 #include <stdexcept>
 #include <vector>
 #include <openssl/evp.h>
@@ -84,7 +86,9 @@ struct IndexedEntropyView::Impl {
     V payload;
     std::size_t expected,rows=0,stride=0,count=0;
     std::array<U,2> freq{};
-    std::array<V,2> keys{};
+    std::vector<V> keys;
+    std::vector<std::vector<U>> models,starts;
+    std::vector<std::vector<unsigned char>> slots;
     V stream,index;
     std::vector<Column> columns;
     State initial{};
@@ -93,17 +97,40 @@ struct IndexedEntropyView::Impl {
     Impl(unsigned t,const std::filesystem::path& path,U offset,std::size_t length,std::size_t n)
         :tag(t),mapped(std::make_unique<MappedPayload>(path,offset,length)),payload(mapped->bytes()),expected(n){parse();}
     void parse(){
-        need((tag==43||tag==44)&&expected>0&&expected<=max_block&&payload.size()>8&&payload.size()<=max_block,"indexed frame extent");
+        need((tag==43||tag==44||tag==45)&&expected>0&&expected<=max_block&&payload.size()>8&&payload.size()<=max_block,"indexed frame extent");
         Cursor outer{payload};stride=std::size_t(outer.get(4));auto body_n=outer.get(4);
         need(stride==256||stride==1024||stride==4096,"index stride");
         Cursor body{outer.take(std::size_t(body_n))};index=outer.rest();
         p=unsigned(body.get(1));ctx=unsigned(body.get(1));rows=std::size_t(body.get(4));
-        freq={body.get(2),body.get(2)};
-        need((p==12||p==16)&&ctx<=1&&rows>=2&&rows<=expected/9,"entropy model");
+        need((p==12||p==16)&&rows>=2&&rows<=expected/9,"entropy model");
         auto scale=U(1)<<p;
-        need(freq[0]>0&&freq[0]<scale&&freq[1]>0&&freq[1]<scale&&(ctx||freq[0]==freq[1]),"entropy frequencies");
-        for(auto& k:keys){auto len=body.get(4);need(len>4&&len<=max_note+4,"dictionary extent");k=body.take(std::size_t(len));}
-        need(keys[0]!=keys[1],"duplicate dictionary key");
+        if(tag==45){
+            auto k=body.get(2);
+            need((ctx==1||ctx==4)&&k>=3&&k<=256&&k<=rows,"multisymbol model");
+            keys.resize(std::size_t(k));
+            for(unsigned m=0;m<ctx;++m){
+                std::vector<U> f,start;
+                std::vector<unsigned char> table;
+                U sum=0;table.reserve(std::size_t(scale));
+                for(U j=0;j<k;++j){
+                    auto v=body.get(2);
+                    need(v>0&&v<=scale-sum,"multisymbol frequency");
+                    start.push_back(sum);sum+=v;f.push_back(v);
+                    table.insert(table.end(),std::size_t(v),static_cast<unsigned char>(j));
+                }
+                need(sum==scale,"multisymbol frequency sum");
+                models.push_back(std::move(f));starts.push_back(std::move(start));slots.push_back(std::move(table));
+            }
+        }else{
+            freq={body.get(2),body.get(2)};
+            need(ctx<=1&&freq[0]>0&&freq[0]<scale&&freq[1]>0&&freq[1]<scale&&(ctx||freq[0]==freq[1]),"entropy frequencies");
+            keys.resize(2);
+        }
+        std::unordered_set<V> unique;
+        for(auto& k:keys){
+            auto len=body.get(4);need(len>4&&len<=max_note+4,"dictionary extent");
+            k=body.take(std::size_t(len));need(unique.insert(k).second,"duplicate dictionary key");
+        }
         stream=body.rest();need(stream.size()>=4,"short entropy stream");
         initial={le(stream.substr(0,4)),4,0};need(L<=initial.x&&initial.x<L*256,"initial state");
         count=(rows-1)/stride;Cursor c{index};
@@ -113,7 +140,7 @@ struct IndexedEntropyView::Impl {
         }else if(count){
             columns.push_back(column(c,count,L*256-1));
             columns.push_back(column(c,count,stream.size()-4));
-            if(ctx)columns.push_back(column(c,count,1));
+            if(tag==45?ctx>1:ctx!=0)columns.push_back(column(c,count,tag==45?ctx-1:1));
         }
         need(c.pos==index.size(),"trailing index bytes");
     }
@@ -126,14 +153,23 @@ struct IndexedEntropyView::Impl {
             s.prev=unsigned(v>>(31+offset_bits));
         }else{
             s.x=columns[0].at(i);s.pos=4+std::size_t(columns[1].at(i));
-            s.prev=ctx?unsigned(columns[2].at(i)):0;
+            s.prev=(tag==45?ctx>1:ctx!=0)?unsigned(columns[2].at(i)):0;
         }
-        need(s.x>=L&&s.x<L*256&&s.pos>=4&&s.pos<=stream.size()&&s.prev<=1,"checkpoint bounds");
+        need(s.x>=L&&s.x<L*256&&s.pos>=4&&s.pos<=stream.size()&&s.prev<model_count(),"checkpoint bounds");
         return s;
     }
+    unsigned model_count()const{return tag==45?ctx:ctx+1;}
+    unsigned model_for(unsigned prev)const{return prev%model_count();}
     unsigned step(State& s)const{
-        auto scale=U(1)<<p,zero=freq[ctx?s.prev:0],slot=s.x&(scale-1);
-        auto b=unsigned(slot>=zero);auto f=b?scale-zero:zero,start=b?zero:0;
+        auto scale=U(1)<<p,slot=s.x&(scale-1);
+        unsigned b;U f,start;
+        if(tag==45){
+            auto m=model_for(s.prev);b=slots[m][std::size_t(slot)];
+            f=models[m][b];start=starts[m][b];
+        }else{
+            auto zero=freq[model_for(s.prev)];b=unsigned(slot>=zero);
+            f=b?scale-zero:zero;start=b?zero:0;
+        }
         s.x=f*(s.x>>p)+slot-start;
         while(s.x<L){need(s.pos<stream.size(),"short entropy renormalization");s.x=(s.x<<8)|static_cast<unsigned char>(stream[s.pos++]);}
         s.prev=b;return b;
@@ -143,14 +179,16 @@ struct IndexedEntropyView::Impl {
         std::unique_ptr<EVP_MD_CTX,decltype(&EVP_MD_CTX_free)> md(EVP_MD_CTX_new(),EVP_MD_CTX_free);
         need(bool(md)&&EVP_DigestInit_ex(md.get(),EVP_sha256(),nullptr)==1,"digest init");
         auto hash=[&](V bytes){need(EVP_DigestUpdate(md.get(),bytes.data(),bytes.size())==1,"digest update");};
-        State s=initial;std::array<std::array<U,2>,2> counts{};std::size_t size=0;
+        State s=initial;std::vector<std::vector<U>> counts(model_count(),std::vector<U>(keys.size()));
+        std::vector<bool> seen(keys.size(),false);std::size_t distinct=0,size=0;
         for(std::size_t i=0;i<rows;++i){
             if(i&&i%stride==0){
                 auto q=point(i/stride-1);
-                need(q.x==s.x&&q.pos==s.pos&&q.prev==(ctx?s.prev:0),"checkpoint mismatch");
+                need(q.x==s.x&&q.pos==s.pos&&q.prev==model_for(s.prev),"checkpoint mismatch");
             }
-            auto model=ctx?s.prev:0;unsigned b=step(s);
-            need(i||b==0,"noncanonical first key");++counts[model][b];
+            auto model=model_for(s.prev);unsigned b=step(s);
+            if(!seen[b]){need(b==distinct,"noncanonical first key");seen[b]=true;++distinct;}
+            ++counts[model][b];
             auto k=keys[b];auto note=k.substr(4);
             need(size<=expected&&8+note.size()<=expected-size,"decoded budget");
             size+=8+note.size();
@@ -158,10 +196,29 @@ struct IndexedEntropyView::Impl {
             hash(k.substr(0,4));hash(V(length.data(),length.size()));hash(note);
             if(visitor)visitor({std::uint32_t(le(k.substr(0,4))),note});
         }
-        need(s.x==L&&s.pos==stream.size()&&size==expected&&counts[0][1]+counts[1][1]>0,"entropy termination");
+        need(s.x==L&&s.pos==stream.size()&&size==expected&&distinct==keys.size(),"entropy termination");
         auto scale=U(1)<<p;
-        auto quant=[&](const std::array<U,2>& c){U n=c[0]+c[1];return n?std::max<U>(1,std::min<U>(scale-1,(c[0]*scale+n/2)/n)):scale/2;};
-        need(freq[0]==quant(counts[0])&&freq[1]==(ctx?quant(counts[1]):freq[0]),"noncanonical model");
+        if(tag==45){
+            for(unsigned m=0;m<model_count();++m){
+                auto weights=counts[m];U n=std::accumulate(weights.begin(),weights.end(),U(0));
+                if(!n){std::fill(weights.begin(),weights.end(),U(1));n=weights.size();}
+                auto remaining=scale-weights.size();
+                std::vector<U> normalized(weights.size()),remainders(weights.size());
+                std::vector<std::size_t> order(weights.size());
+                U sum=0;
+                for(std::size_t j=0;j<weights.size();++j){
+                    auto product=weights[j]*remaining;
+                    normalized[j]=1+product/n;remainders[j]=product%n;sum+=normalized[j];order[j]=j;
+                }
+                std::stable_sort(order.begin(),order.end(),[&](auto a,auto b){return remainders[a]>remainders[b];});
+                need(sum<=scale&&scale-sum<=order.size(),"normalization remainder");
+                for(U j=0;j<scale-sum;++j)++normalized[order[std::size_t(j)]];
+                need(normalized==models[m],"noncanonical multisymbol model");
+            }
+        }else{
+            auto quant=[&](const std::vector<U>& c){U n=c[0]+c[1];return n?std::max<U>(1,std::min<U>(scale-1,(c[0]*scale+n/2)/n)):scale/2;};
+            need(freq[0]==quant(counts[0])&&freq[1]==(ctx?quant(counts[1]):freq[0]),"noncanonical model");
+        }
         std::array<unsigned char,EVP_MAX_MD_SIZE> result{};unsigned len=0;
         need(EVP_DigestFinal_ex(md.get(),result.data(),&len)==1&&len==32,"digest final");
         need(V(reinterpret_cast<const char*>(result.data()),len)==digest,"raw record digest mismatch");
