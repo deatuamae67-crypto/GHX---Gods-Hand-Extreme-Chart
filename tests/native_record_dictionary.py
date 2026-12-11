@@ -32,8 +32,9 @@ def run(binary,encoder):
             call(encoder,"--encode",35,raw_path,payload_path)
             payload=payload_path.read_bytes()
             assert ghx.decompress(35,payload,len(raw))==validate_ghx.decode(35,payload,len(raw))==raw
-            out.write_bytes(archive([(35,raw,payload,len(rows))]))
+            out.write_bytes(archive([(35,raw,payload,len(rows))],section_count=max(s for s,_ in rows)+1))
             assert call(binary,"records",out,"--max-notes",len(rows))==raw
+            assert validate_ghx.validate(out,len(rows))["record_sha256"]==hashlib.sha256(raw).hexdigest()
             for bad in (payload[:-1],payload+b"\0",bytes([2])+payload[1:]):
                 payload_path.write_bytes(bad);call(encoder,"--decode",35,payload_path,raw_path,ok=False)
         src=root/"src.json";n=20000;note=b'[0,1,0,"Normal"]'

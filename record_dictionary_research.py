@@ -116,7 +116,7 @@ def candidates(raw):
             result.append((payload,dict(mode=mode,codec=codec,rows=rows,distinct=distinct,bits_per_id=w,body_bytes=len(data))))
     return result
 
-def evaluate(source,max_notes):
+def evaluate(source,max_notes,*,candidate_fn=candidates,tag=TAG):
     """Exact hypothetical archive serialization lengths; no tag-35 file."""
     initial=train_models.fingerprint(source);report=validate_paged.validate(source,max_notes)
     ordered=hashlib.sha256();stats=Counter()
@@ -130,7 +130,7 @@ def evaluate(source,max_notes):
                 codec,n,size,digest,payload=reader.block_payload(i)
                 raw=reader.decode_payload(codec,payload,size)
                 check(ghx.digest(raw)==digest,"source block checksum")
-                ordered.update(raw);options=candidates(raw)
+                ordered.update(raw);options=candidate_fn(raw)
                 if options:
                     candidate,info=min(options,key=lambda pair:(len(pair[0]),pair[0]))
                     check(info["rows"]==n,"source dictionary note count")
@@ -139,7 +139,7 @@ def evaluate(source,max_notes):
                         stats["replaced_blocks"]+=1;stats["payload_saved_bytes"]+=len(payload)-len(candidate)
                         stats["explicit_id_bits"]+=info["rows"]*info["bits_per_id"]
                         stats["mode_"+str(info["mode"])]+=1
-                        codec,payload=TAG,candidate
+                        codec,payload=tag,candidate
                 bounds=[str(v) for v in reader.temporal[i]] if reader.indexed else None
                 spool.append(sink.tell(),bounds)
                 paged.write_block(sink,codec,n,size,digest,payload,True)

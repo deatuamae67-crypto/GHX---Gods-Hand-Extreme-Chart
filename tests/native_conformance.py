@@ -29,7 +29,7 @@ from test_ieee import exact_tokens, forced as force_ieee
 from test_binary import make_rows, forced
 
 
-def archive(blocks, total=None):
+def archive(blocks, total=None, section_count=2):
     data = bytearray(struct.pack("<4sI", b"GHX1", 1))
     offsets = []
     count = 0
@@ -39,7 +39,7 @@ def archive(blocks, total=None):
         data.extend(struct.pack("<4sB3sIII32s", b"BLK1", codec, b"\0"*3,
                                 rows, len(raw), len(packed), hashlib.sha256(raw).digest()))
         data.extend(packed)
-    meta = json.dumps({"chart":{"song":{"notes":[{"sectionNotes":[]},{"sectionNotes":[]}]}},
+    meta = json.dumps({"chart":{"song":{"notes":[{"sectionNotes":[]} for _ in range(section_count)]}},
                        "blocks":offsets,"notes":count if total is None else total},
                       separators=(",",":")).encode()
     off = len(data)

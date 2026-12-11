@@ -437,3 +437,7 @@ v0.76 Linux tuning test passed at inspection; full native/reference still runnin
 ## v0.78 — codec 35 development production integration
 
 v0.74, v0.76, v0.77 all workflows passed. v0.77 whole-file counting gate demonstrated 414 -> 394 B (20k identical) and 449 -> 412 B (100k identical), ties for other fixtures. v0.76 tuning gave no size reduction in either platform's five 4k fixtures. Added ordinary codec 35 to Python/C++ Absolute candidate search, independent validation, resume allowlists, packaging and differential security seeds. Actual cross-language file tests pending. No new GHX container revision, but older decoders do not support the new ID. 30 production codec IDs in development, not yet certified. No external acceptance claim or engine integration.
+
+## v0.79 — native fixture correction and field dictionary research
+
+v0.78 15/16 workflows passed (including sanitizer fuzzing and distribution); native fixture failed on both platforms due to missing section metadata. Corrected fixture section count; rerun pending. Added hypothetical codec 36 with five explicit field-ID streams, direct/XOR variants, bounded raw/DEFLATE/LZMA2 and two independent inverses. Complete hypothetical file accounting vs current Absolute including codec 35. No production codec 36, no container revision change, no measured gain yet. See [FIELD_DICTIONARY.md](FIELD_DICTIONARY.md).
