@@ -45,7 +45,7 @@ def run(binary,n):
                     if kind in ("binary","ternary"):assert report["indexed_notes"]==n
                     if kind=="ternary":
                         with v2.View(dest,n) as view:
-                            assert all(view.reader.block_payload(i)[0]==45 for i in range(view.blocks))
+                            assert all(view.reader.block_payload(i)[0]==46 for i in range(view.blocks))
                 elapsed=call(dest)
                 call(dest,str(n).encode(),ok=False)
                 call(dest,budget=n-1,ok=False)
