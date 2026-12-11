@@ -1,6 +1,7 @@
 #pragma once
 #include <cstddef>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -14,8 +15,9 @@ public:
     ~IndexedEntropyView();
     IndexedEntropyView(const IndexedEntropyView&)=delete;
     IndexedEntropyView& operator=(const IndexedEntropyView&)=delete;
-    void verify(std::string_view sha256);
     struct Record {std::uint32_t section;std::string_view note;};
+    using Visitor=std::function<void(const Record&)>;
+    void verify(std::string_view sha256,const Visitor& visitor={});
     Record record_at(std::size_t ordinal) const;
     std::size_t rows() const;
     std::size_t stride() const;
