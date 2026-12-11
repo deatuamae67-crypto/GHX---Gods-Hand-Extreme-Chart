@@ -138,7 +138,7 @@ struct IndexedEntropyView::Impl {
         while(s.x<L){need(s.pos<stream.size(),"short entropy renormalization");s.x=(s.x<<8)|static_cast<unsigned char>(stream[s.pos++]);}
         s.prev=b;return b;
     }
-    void verify(V digest){
+    void verify(V digest,const IndexedEntropyView::Visitor& visitor){
         verified=false;need(digest.size()==32,"expected digest extent");
         std::unique_ptr<EVP_MD_CTX,decltype(&EVP_MD_CTX_free)> md(EVP_MD_CTX_new(),EVP_MD_CTX_free);
         need(bool(md)&&EVP_DigestInit_ex(md.get(),EVP_sha256(),nullptr)==1,"digest init");
@@ -156,6 +156,7 @@ struct IndexedEntropyView::Impl {
             size+=8+note.size();
             std::array<char,4> length{};for(unsigned j=0;j<4;++j)length[j]=char((note.size()>>(8*j))&255);
             hash(k.substr(0,4));hash(V(length.data(),length.size()));hash(note);
+            if(visitor)visitor({std::uint32_t(le(k.substr(0,4))),note});
         }
         need(s.x==L&&s.pos==stream.size()&&size==expected&&counts[0][1]+counts[1][1]>0,"entropy termination");
         auto scale=U(1)<<p;
@@ -173,7 +174,7 @@ IndexedEntropyView::IndexedEntropyView(unsigned tag,const std::filesystem::path&
                                       std::size_t length,std::size_t expected)
     :impl_(std::make_unique<Impl>(tag,path,offset,length,expected)){}
 IndexedEntropyView::~IndexedEntropyView()=default;
-void IndexedEntropyView::verify(V digest){impl_->verify(digest);}
+void IndexedEntropyView::verify(V digest,const Visitor& visitor){impl_->verify(digest,visitor);}
 std::size_t IndexedEntropyView::rows()const{return impl_->rows;}
 std::size_t IndexedEntropyView::stride()const{return impl_->stride;}
 IndexedEntropyView::Record IndexedEntropyView::record_at(std::size_t i)const{
