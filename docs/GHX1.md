@@ -228,3 +228,7 @@ See [COMBINED.md](COMBINED.md). No new codec or change to earlier revisions.
 ## Codec 35 (v0.78 development)
 
 See [RECORD_DICTIONARY.md](RECORD_DICTIONARY.md). Ordinary block codec 35 adds an exact dictionary of full records or notes with an explicit fixed-width ID for every record, followed by ordinary byte compression. Earlier wire IDs and container revisions are unchanged. Older readers cannot decode ID 35. The absolute profile may select it; v38-absolute excludes both 30 and 35. Production encoder/decoder integration pending CI certification.
+
+## Codec 40 (v0.89 candidate, promotion branch only)
+
+Binary exact-record rANS per [BINARY_SYMBOL_ENTROPY.md](BINARY_SYMBOL_ENTROPY.md). Only two distinct full section+note keys; each original note is processed individually, with no count-only singleton or repeat opcode. Absolute may choose the codec only for a strictly smaller payload. Historical profiles remain unchanged. No container revision increment; older readers cannot decode ID 40. The candidate must pass the Linux/Windows production gate before merging.

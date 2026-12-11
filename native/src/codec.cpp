@@ -4,6 +4,7 @@
 #include "raw_lzma.hpp"
 #include "context_model.hpp"
 #include "ghx/codec.hpp"
+#include "ghx/binary_entropy_research.hpp"
 #include "ieee.hpp"
 #include <algorithm>
 #include <array>
@@ -676,6 +677,7 @@ std::string decode_block(unsigned codec,V data,std::size_t expected) {
         case 26: return binary_columns(data,expected,3,true,true,true,true,true);
         case 30: return predictor_columns(data,expected);
         case 35: return record_dictionary(data,expected);
+        case 40: return research::decode_binary_entropy(data,expected);
         case 11: case 15: return mixed(data,expected,codec==15);
         case 4: case 5: case 6: case 8: case 10: case 14: {
             Cursor c{data}; auto size=c.little(4);

@@ -115,7 +115,7 @@ std::vector<std::array<S,3>> verify_window(V raw,U rows,const std::vector<V>& fr
             pos=4;codec=static_cast<unsigned>(integer(1));pos+=3;n=integer(4);size=integer(4);
             auto stored=integer(4);check(stored==data.size()-52,"checkpoint frame length mismatch");
         }
-        check((codec<=26 || codec==30 || codec==35) && pos<=data.size() && data.size()-pos>32 &&
+        check((codec<=26 || codec==30 || codec==35 || codec==40) && pos<=data.size() && data.size()-pos>32 &&
               data.size()-pos-32<=max_block && n>0 && n<=rows-total &&
               size>0 && size<=max_block && size<=raw.size()-offset && n<=size/8,
               "invalid checkpoint block");

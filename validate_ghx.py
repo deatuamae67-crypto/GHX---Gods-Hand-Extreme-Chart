@@ -836,6 +836,9 @@ def inverse_predictor(data,expected):
 
 def decode(codec, data, n):
     require(type(n) is int and 0<n<=8*1024**2 and 0<len(data)<=8*1024**2,"invalid block extent")
+    if codec==40:
+        from validate_binary_entropy import decode as inverse_entropy
+        return inverse_entropy(data,n)
     if codec==35:
         from validate_record_dictionary import decode as inverse_dictionary
         return inverse_dictionary(data,n)

@@ -4,6 +4,7 @@
 #include "raw_lzma.hpp"
 #include "context_model.hpp"
 #include "ghx/encoder.hpp"
+#include "ghx/binary_entropy_research.hpp"
 #include "ieee.hpp"
 #include <charconv>
 #include <cmath>
@@ -1088,6 +1089,12 @@ static EncodedBlock encode_block_impl(V raw,CompressionProfile profile,bool tune
                 offer(35,std::move(candidate));
         }catch(const std::runtime_error&){} // retain prior candidates
     }
+    if(higher && tuned){
+        try{
+            auto candidate=research::encode_binary_entropy(raw);
+            if(!candidate.empty() && candidate.size()<best.payload.size())offer(40,std::move(candidate));
+        }catch(const std::runtime_error&){} // retain prior candidates
+    }
     check(decode_block(best.codec,best.payload,raw.size())==raw,"native encoder roundtrip mismatch");
     return best;
 }
@@ -1114,6 +1121,7 @@ std::string encode_block_as(unsigned codec,V raw) {
     else if(codec==25) result=cross_encode(raw,13,true);
     else if(codec==30) result=predictor_encode(raw);
     else if(codec==35) result=dictionary_records(raw);
+    else if(codec==40) result=research::encode_binary_entropy(raw);
     else if(codec==11 || codec==15 || codec==16 || codec==17 || codec==18 || codec==20 || codec==22 || codec==23 || codec==24 || codec==26 || (codec>=4 && codec<=6) || codec==8 || codec==10 || codec==14) {
         auto filtered=filter(raw);
         check(!filtered.empty() && filtered.size()<=max_block,"unavailable column transform");

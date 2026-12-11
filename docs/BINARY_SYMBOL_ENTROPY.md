@@ -81,3 +81,7 @@ dispatch, all writer/resume allowlists, packaging, security and
 cross-platform archive conformance. Global ordinal access remains
 outstanding. The v0.87 focused tests passed on Ubuntu at inspection;
 its whole-file benchmarks were still running.
+
+## v0.89 promotion branch
+
+The v0.88 opt-in C++ gate 48861398906 passed. Five tested native payload sizes equal Python best (64, 67, 168, 1316 and 66 bytes respectively). The production candidate is isolated on research/codec40-production-gate: normal C++ library linkage, production Python codec and separate independent validator, Absolute strict-smaller selection, resume allowlists, package modules and differential mutation seed. The dedicated gate tests physical GHX files, native and Python packing, ordered digest and interrupted/resumed native pack, Linux package imports and differential mutations, Windows conformance. Pending CI; no main promotion. Historical profile behavior is retained. The generic byte codec and rANS state semantics are unchanged.
