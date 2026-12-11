@@ -8,6 +8,8 @@ on:
       - 'compressed_ordinal_index_research.py'
       - 'compact_entropy_index_research.py'
       - 'adaptive_entropy_index_research.py'
+      - 'indexed_multisymbol_entropy_research.py'
+      - 'multisymbol_entropy_research.py'
       - '.github/workflows/integrated-entropy-ordinal.yml'
   workflow_dispatch:
 permissions:
