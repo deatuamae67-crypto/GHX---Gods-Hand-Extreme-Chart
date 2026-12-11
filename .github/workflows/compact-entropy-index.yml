@@ -1,0 +1,27 @@
+name: GHX compact entropy index research
+on:
+  push:
+    paths:
+      - 'compact_entropy_index*.py'
+      - 'indexed_binary_entropy*.py'
+      - 'binary_symbol_entropy_research.py'
+      - 'layered_record_dictionary_research.py'
+      - 'record_dictionary_research.py'
+      - 'tests/test_compact_entropy_index.py'
+      - '.github/workflows/compact-entropy-index.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  research:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements-codecs.txt
+      - run: python -m unittest discover -s tests -p test_compact_entropy_index.py -v
+      - run: python compact_entropy_index_benchmark.py --notes 20000
+      - run: python compact_entropy_index_benchmark.py --notes 100000
