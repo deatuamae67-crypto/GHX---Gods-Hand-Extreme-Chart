@@ -67,3 +67,30 @@ Future work: compare more entropy coders and transforms under bounded
 search; optimize fixed-note-count pages and authenticated direct ordinal
 index; quantify cold/cached random access latency and throughput; measure
 RAM and disk traffic at large scale. No record-list eligibility claim.
+
+## v0.85 — explicit-note objective and stage metrics
+
+One bit is a target, not a universal bound on the final average.
+A distinct nonempty binary codeword per note needs at least one bit.
+Sub-bit average representations require exploiting redundancy across
+symbols (e.g. arithmetic/ANS coding); that is already lossless
+compression, even before a general-purpose byte codec. A zero-width
+singleton or count-only representation is not an allowed substitute.
+Do not implement note multiplicities or procedural generation.
+Any proposed entropy representation must process each original symbol,
+preserve exact ordinal order, verify the complete independent decoded
+record digest and keep separate reporting of explicit-symbol encoding,
+empirical entropy, and total physical archive size. External eligibility
+of dictionary and entropy representations remains unassessed.
+
+The v0.84 CI run 48856048437 passed. Best actual native Absolute sizes
+(20k/100k notes): identical 381/392 B, skewed binary 709/1828 B,
+uniform binary 2881/12883 B; irregular 20k 33214 B. Tag 39 improved none
+of these complete-file comparisons. Do not promote it on this evidence.
+
+The benchmark now reports fixed-width joint-key ID bits per note,
+dictionary bytes, body bits per note including padding and dictionary,
+and empirical zero-order entropy per note, separately from complete
+physical bits per note. The empirical estimate omits model/framing
+costs and is not an achieved size or a universal lower bound for
+context-aware coding. These new metrics are pending validation.
