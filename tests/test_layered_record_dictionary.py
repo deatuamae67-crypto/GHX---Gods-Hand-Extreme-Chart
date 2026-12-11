@@ -54,10 +54,19 @@ class LayeredDictionary(unittest.TestCase):
             wire=r.HEADER.pack(0,1,c,len(body),len(first))+second
             self.assertEqual(r.decode(wire,len(source)),source)
             self.assertEqual(r.decode_independent(wire,len(source)),source)
-        # Deterministic independent layer primitive check.
-        nested=r.compress(b"x"*4096,1)
-        self.assertEqual(r.expand(r.compress(nested,2),2,len(nested)),nested)
-        self.assertEqual(r.expand(nested,1,4096),b"x"*4096)
+        # A low-level DEFLATE of a large explicit zero ID stream has
+        # repetitive compressed bytes. Force a real double-layer frame.
+        import zlib
+        source=raw([(0,b"[0,1,0]")]*100000)
+        body,_,_,_=base.body(source,0)
+        first=zlib.compress(body,1);second=zlib.compress(first,9)
+        self.assertLess(len(second),len(first))
+        self.assertLess(len(first),len(body))
+        wire=r.HEADER.pack(0,1,1,len(body),len(first))+second
+        self.assertEqual(r.decode(wire,len(source)),source)
+        self.assertEqual(r.decode_independent(wire,len(source)),source)
+        view=r.DictionaryView(wire)
+        self.assertEqual(view.record_at(99999),(0,b"[0,1,0]"))
     def test_complete_archive_accounting(self):
         with tempfile.TemporaryDirectory() as tmp:
             src=Path(tmp)/"source.json";dst=Path(tmp)/"source.ghx"
