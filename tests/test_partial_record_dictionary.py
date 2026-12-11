@@ -115,4 +115,36 @@ class PartialDictionary(unittest.TestCase):
             self.assertTrue(all(x in expanded["candidates"] for x in original["candidates"]))
             for invalid in ((),(63,63),(0,),(4097,),(True,)):
                 with self.assertRaises(ValueError):base.evaluate(dest,1024,bank_sizes=invalid)
+    def test_mixed_policy_selection(self):
+        # Complementary full/partial choices, deterministic ties and
+        # validation even for a losing candidate.
+        select=base.select_candidate
+        self.assertEqual(select(1,b"12345",((37,(b"a",2,1)),(38,(b"bb",2,2))),2),(37,b"a",1))
+        self.assertEqual(select(1,b"12345",((37,None),(38,(b"bb",2,2))),2),(38,b"bb",2))
+        self.assertEqual(select(1,b"12345",((37,(b"12345",2,1)),(38,None)),2),(1,b"12345",0))
+        self.assertEqual(select(1,b"12345",((37,(b"aa",2,1)),(38,(b"bb",2,2))),2),(37,b"aa",1))
+        with self.assertRaises(ValueError):
+            select(1,b"12345",((37,(b"a",2,1)),(38,(b"bbb",1,2))),2)
+        with tempfile.TemporaryDirectory() as tmp:
+            src=Path(tmp)/"src";dest=Path(tmp)/"base"
+            notes=['[0,1,0]' if i%10 else '[%d,1,0]'%(i+1) for i in range(3000)]
+            src.write_text('{"song":{"notes":[{"sectionNotes":['+','.join(notes)+']}]}}')
+            paged.pack(src,dest,"fast",1024,16,False,3000,False,True)
+            variants=((base.TAG,base.encode_block),(p.TAG,p.encode_block))
+            original=base.evaluate(dest,3000,variants=variants)
+            hybrid=base.evaluate(dest,3000,variants=variants,mixed=True)
+            self.assertEqual(hybrid["record_sha256"],original["record_sha256"])
+            self.assertEqual(hybrid["notes"],3000)
+            self.assertLessEqual(hybrid["best_bytes"],original["best_bytes"])
+            self.assertEqual([x for x in hybrid["candidates"] if x["tag"]!="mixed"],original["candidates"])
+            self.assertTrue(any(x["tag"]=="mixed" for x in hybrid["candidates"]))
+            for full,partial,mix in zip(hybrid["candidates"][::3],
+                    hybrid["candidates"][1::3],hybrid["candidates"][2::3]):
+                self.assertEqual(mix["bank_bytes"],full["bank_bytes"])
+                self.assertEqual(mix["bank_bytes"],partial["bank_bytes"])
+                m=mix["stats"];f=full["stats"];pstats=partial["stats"]
+                self.assertGreaterEqual(m.get("covered_blocks",0),max(f.get("covered_blocks",0),pstats.get("covered_blocks",0)))
+                self.assertGreaterEqual(m.get("payload_saved_bytes",0),max(f.get("payload_saved_bytes",0),pstats.get("payload_saved_bytes",0)))
+                self.assertEqual(m.get("replaced_blocks",0),m.get("selected_tag_37",0)+m.get("selected_tag_38",0))
+            with self.assertRaises(ValueError):base.evaluate(dest,3000,mixed=True)
 if __name__=="__main__":unittest.main()
