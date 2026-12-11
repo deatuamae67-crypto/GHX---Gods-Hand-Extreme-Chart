@@ -12,11 +12,14 @@ import ghx_paged as paged
 import ghx_grouped as grouped
 import embedded_ordinal_index_research as v1
 import integrated_entropy_ordinal_research as v2
+from higher_order_entropy_benchmark import debruijn
 
 def run(binary,n):
     with tempfile.TemporaryDirectory() as tmp:
         root=Path(tmp);src=root/"src.json";base=root/"base.ghx";group=root/"group.ghx"
-        cases=(("binary",[b"[1,1,0]" if i%97==0 else b"[0,1,0]" for i in range(n)]),
+        cycle=debruijn(2)
+        cases=(("order2",[b"[%d,1,0]"%cycle[i%len(cycle)] for i in range(n)]),
+               ("binary",[b"[1,1,0]" if i%97==0 else b"[0,1,0]" for i in range(n)]),
                ("ternary",[b"[%d,1,0]"%(i%3) for i in range(n)]),
                ("shared-prefix",[b'[123456789,1,0,"common metadata '+str(i%17).encode()+b'"]' for i in range(n)]),
                ("variable",[b"[%d,1,0]"%i for i in range(n)]))
@@ -43,13 +46,16 @@ def run(binary,n):
                 assert report["record_sha256"]==expected_digest
                 if version==2:
                     assert 0<=report["indexed_notes"]<=n
-                    if kind in ("binary","ternary","shared-prefix"):assert report["indexed_notes"]==n
+                    if kind in ("binary","ternary","shared-prefix","order2"):assert report["indexed_notes"]==n
                     if kind=="ternary":
                         with v2.View(dest,n) as view:
-                            assert all(view.reader.block_payload(i)[0] in (46,47) for i in range(view.blocks))
+                            assert all(view.reader.block_payload(i)[0] in (46,47,48) for i in range(view.blocks))
                     if kind=="shared-prefix":
                         with v2.View(dest,n) as view:
-                            assert all(view.reader.block_payload(i)[0]==47 for i in range(view.blocks))
+                            assert all(view.reader.block_payload(i)[0] in (47,48) for i in range(view.blocks))
+                    if kind=="order2":
+                        with v2.View(dest,n) as view:
+                            assert all(view.reader.block_payload(i)[0]==48 for i in range(view.blocks))
                 elapsed=call(dest)
                 call(dest,str(n).encode(),ok=False)
                 call(dest,budget=n-1,ok=False)
