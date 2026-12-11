@@ -76,7 +76,7 @@ endif()
 option(GHX_INDEXED_ENTROPY_RESEARCH "Build indexed entropy research test" OFF)
 if(GHX_INDEXED_ENTROPY_RESEARCH)
     add_executable(ghx-indexed-entropy-research-test
-        tests/indexed_entropy_research_test.cpp src/indexed_entropy_research.cpp)
+        tests/indexed_entropy_research_test.cpp src/indexed_entropy_research.cpp src/mapped_payload_research.cpp)
     target_include_directories(ghx-indexed-entropy-research-test PRIVATE include)
     target_link_libraries(ghx-indexed-entropy-research-test PRIVATE OpenSSL::Crypto)
     if(MSVC)
