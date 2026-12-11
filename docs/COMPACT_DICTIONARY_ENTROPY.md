@@ -58,3 +58,36 @@ skew, contextual 64-symbol, uniform 256-symbol and shared-prefix
 dictionary header, model and checkpoint bytes, not the complete
 GHX archive. CI pending. Previously inspected native, post-merge
 codec 40 and tag 45/46 runs were still queued.
+
+## v0.105 — native dictionary decoding and GHXO integration
+
+The opt-in native IndexedEntropyView now parses tag 47 directly,
+using the existing compact frequency decoder. Mode 0 refers to
+the stored dictionary bytes without copying. Modes 1..3 reconstruct
+only the distinct dictionary keys into an owned bounded buffer.
+The entropy stream and checkpoints stay in the original payload
+mapping. DEFLATE expansion is bounded and rejects extra bytes,
+truncation and oversized output. Front coding checks canonical
+varints, longest prefix, exact raw extent and duplicate keys.
+The dictionary is limited by the expected raw block extent,
+with temporary front-coded inflation bounded by 8 MiB.
+This is not a guarantee of zero memory use or zero decompression:
+distinct dictionary entries must be available before querying.
+
+GHXO v2 now considers 47 alongside 43/44/45/46; it requires a
+strict payload gain over both paired 45 and 46 alternatives.
+Native and Python research readers recognize tag 47. Original
+payload fallback remains available. The Python prototype still
+reconstructs bounded parent payloads. Existing production readers
+do not dispatch tag 47; production registry stays at 31 IDs.
+
+The native tests force all four dictionary modes and compare
+exact random/boundary records in owned and unaligned mapped paths
+with 3/17/256 keys; malformed dictionary modes, extent, varints
+and DEFLATE are rejected. Integrated fixtures use a shared-prefix
+17-key chart and require actual tag-47 blocks. The tests and
+updated CI are pending; no new native result is certified.
+The previously checked queued workflows remain a blocker.
+Full verification is linear in raw record bytes, cold indexed
+block cache misses verify the block again, and warm lookups keep
+the existing stride bound. No engine modifications.
