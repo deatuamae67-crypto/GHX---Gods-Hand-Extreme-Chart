@@ -38,7 +38,7 @@ void write32(std::uint32_t n){
 int main(int argc,char** argv){
     try{
         if(argc!=5&&argc!=7)throw std::runtime_error("usage: TAG PAYLOAD RAW_SIZE DIGEST [OFFSET LENGTH]; ordinals on stdin");
-        auto tag=number(argv[1]);if(tag!=43&&tag!=44&&tag!=45&&tag!=46&&tag!=47)throw std::runtime_error("invalid tag");
+        auto tag=number(argv[1]);if(tag!=43&&tag!=44&&tag!=45&&tag!=46&&tag!=47&&tag!=48)throw std::runtime_error("invalid tag");
         auto view=argc==7?std::make_unique<ghx::research::IndexedEntropyView>(unsigned(tag),std::filesystem::path(argv[2]),number64(argv[5]),number(argv[6]),number(argv[3])):
             std::make_unique<ghx::research::IndexedEntropyView>(unsigned(tag),read(argv[2],ghx::max_block),number(argv[3]));
         bool rejected=false;
