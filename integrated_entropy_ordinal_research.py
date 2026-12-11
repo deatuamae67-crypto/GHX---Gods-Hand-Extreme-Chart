@@ -20,7 +20,8 @@ prefix_hash=embedded.prefix_hash
 require=old.require
 import indexed_multisymbol_entropy_research as multi
 import compact_frequency_entropy_research as frequency
-TAGS={43:compact,44:adaptive,45:multi,46:frequency}
+import compact_dictionary_entropy_research as dictionary
+TAGS={43:compact,44:adaptive,45:multi,46:frequency,47:dictionary}
 
 def extent(path):
     size=Path(path).stat().st_size
@@ -138,6 +139,10 @@ def build(source,destination,global_stride=4096,local_stride=4096,max_notes=ghx.
                         item=frequency.compact(w,size)
                         if item is not None and len(item[0])<len(w):
                             choices.append((len(item[0]),46,item[0]))
+                        if item is not None:
+                            d=dictionary.compact(item[0],size)
+                            if d is not None and len(d[0])<min(len(w),len(item[0])):
+                                choices.append((len(d[0]),47,d[0]))
                     if choices:
                         length,t,w=min(choices)
                         if force_indexed or length<len(payload):
