@@ -48,3 +48,30 @@ notes across four existing fixtures. CI pending. No measured
 compression gain or speedup claimed. Prior tag-45, native and
 post-merge codec-40 gates were queued at inspection. No engine
 changes.
+
+## v0.103 — direct native and GHXO integration
+
+The opt-in native IndexedEntropyView now parses all six tag-46
+frequency modes directly from the bounded owned or mapped payload.
+Only normalized frequency vectors and the bounded lookup tables
+are reconstructed, not a tag-45 copy of the complete payload.
+The record dictionary and rANS stream remain views of the original
+compressed region. All metadata bounds and padding are checked;
+full verification still recomputes model normalization, first-use
+order, exact extent, every checkpoint and the raw SHA-256.
+
+GHXO v2 now considers 46 alongside 43/44/45, selecting it only
+when smaller than the corresponding tag-45 payload. The existing
+original-payload fallback and force-indexed research option remain.
+Native GHXO recognizes tag 46. No production codec registry change.
+The Python reader still expands the compact frequency representation
+into tag 45; no Python zero-copy claim.
+
+New native tests exercise both owned and unaligned mapped paths
+with 3/17/256 keys and explicitly force all six valid frequency
+modes. The integrated fixture now requires tag 46 for eligible
+multisymbol blocks. Updated CI gates are pending. Full verification
+remains linear; native cache misses reverify the selected payload.
+No measured new performance or compression gain, no stable release,
+and no engine integration. All previously checked pending gates
+were still queued at the beginning of this iteration.
