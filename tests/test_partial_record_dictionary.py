@@ -47,6 +47,43 @@ class PartialDictionary(unittest.TestCase):
             self.assertEqual(dest.read_bytes(),before)
             self.assertEqual(r["source_bytes"],len(before));self.assertLessEqual(r["best_bytes"],len(before))
             self.assertEqual({x["tag"] for x in r["candidates"]},{37,38})
-            self.assertTrue(any(x["stats"].get("covered_blocks") for x in r["candidates"] if x["tag"]==38))
-            self.assertFalse(any(x["stats"].get("covered_blocks") for x in r["candidates"] if x["tag"]==37))
+            # A final short block may contain only recurring notes. Test
+            # exact coverage against each bank and physical block, rather
+            # than assuming every block contains an outlier.
+            import hashlib
+            self.assertEqual(r["notes"],len(notes))
+            self.assertEqual(r["record_sha256"],hashlib.sha256(
+                raw([(0,n.encode("ascii")) for n in notes])).hexdigest())
+            trainers=[base.Trainer(0),base.Trainer(1)]
+            with paged.PagedReader(dest) as reader:
+                blocks=[]
+                for i in range(reader.block_count):
+                    codec,n,size,digest,payload=reader.block_payload(i)
+                    decoded=reader.decode_payload(codec,payload,size)
+                    self.assertEqual(ghx.digest(decoded),digest)
+                    blocks.append(tuple(base.local.records(decoded)))
+                    for trainer in trainers:trainer.observe(decoded,i)
+            expected=[]
+            for trainer in trainers:
+                seen=set()
+                for limit in base.BANK_SIZES:
+                    entries=trainer.bank(limit)
+                    if not entries or entries in seen:continue
+                    seen.add(entries);keys=set(entries)
+                    memberships=[tuple(base.key_for(s,n,trainer.mode) in keys
+                                       for s,n in block) for block in blocks]
+                    expected.append((trainer.mode,len(entries),
+                                     sum(all(m) for m in memberships),
+                                     sum(any(m) for m in memberships)))
+            self.assertTrue(expected)
+            self.assertTrue(any(partial>full for _,_,full,partial in expected))
+            self.assertEqual(len(r["candidates"]),2*len(expected))
+            for (mode,count,full,partial),pair in zip(expected,
+                    zip(r["candidates"][::2],r["candidates"][1::2])):
+                for candidate,tag,coverage in zip(pair,(37,38),(full,partial)):
+                    self.assertEqual((candidate["tag"],candidate["mode"],
+                                      candidate["entries"]),(tag,mode,count))
+                    stats=candidate["stats"]
+                    self.assertEqual(stats.get("covered_blocks",0),coverage)
+                    self.assertLessEqual(stats.get("replaced_blocks",0),coverage)
 if __name__=="__main__":unittest.main()
