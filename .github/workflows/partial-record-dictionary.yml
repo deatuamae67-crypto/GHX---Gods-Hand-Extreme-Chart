@@ -3,6 +3,7 @@ on:
   push:
     paths:
       - 'partial_record_dictionary*.py'
+      - 'shared_record_dictionary_research.py'
       - 'tests/test_partial_record_dictionary.py'
       - '.github/workflows/partial-record-dictionary.yml'
   workflow_dispatch:
@@ -24,3 +25,4 @@ jobs:
       - run: python -m unittest discover -s tests -p test_partial_record_dictionary.py -v
       - run: python partial_record_dictionary_benchmark.py --native build/native/ghx-native --notes 20000
       - run: python partial_record_dictionary_benchmark.py --native build/native/ghx-native --notes 100000 --cases repeated-vocabulary outliers-1 --targets 262144 8388608
+      - run: python partial_record_dictionary_benchmark.py --native build/native/ghx-native --notes 20000 --cases repeated-vocabulary outliers-1 --targets 65536 262144 --width-search
