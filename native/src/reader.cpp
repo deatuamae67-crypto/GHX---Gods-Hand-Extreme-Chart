@@ -630,7 +630,7 @@ std::array<std::string,3> Reader::block_bounds(std::size_t i) {
     if(revision_==2)return temporal_[i];
     load_page(i/page_rows_);return page_cache_[i%page_rows_].bounds;
 }
-Reader::Frame Reader::read_frame(std::size_t index,U budget) {
+Reader::BlockHeader Reader::block_header(std::size_t index,U budget) {
     check(index<blocks(),"block index out of range");
     U start=block_offset(index), end=index+1<blocks()?block_offset(index+1):manifest_offset_;
     check(end>=start && end-start>=(revision_>=4?36u:53u),"truncated block");
@@ -654,9 +654,13 @@ Reader::Frame Reader::read_frame(std::size_t index,U budget) {
     }
     check(raw>0 && raw<=max_block && stored>0 && stored<=max_block &&
           count>0 && count<=raw/8 && count<=budget,"invalid block sizes or budget");
-    auto packed=read(file_,static_cast<std::size_t>(stored));
     check(codec!=27 || revision_==5 || revision_==7,"trained codec requires revision 5 or 7");
-    return Frame{codec,count,static_cast<std::size_t>(raw),std::move(checksum),std::move(packed)};
+    return BlockHeader{codec,count,end-stored,static_cast<std::size_t>(raw),static_cast<std::size_t>(stored),std::move(checksum)};
+}
+Reader::Frame Reader::read_frame(std::size_t index,U budget) {
+    auto h=block_header(index,budget);
+    auto packed=read(file_,h.stored_size);
+    return Frame{h.codec,h.count,h.raw_size,std::move(h.checksum),std::move(packed)};
 }
 U Reader::visit_block(std::size_t index,const NoteVisitor& visitor,U budget) {
     auto frame=read_frame(index,budget);
