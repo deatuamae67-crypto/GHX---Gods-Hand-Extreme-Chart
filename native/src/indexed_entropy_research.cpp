@@ -208,7 +208,7 @@ struct IndexedEntropyView::Impl {
     Impl(unsigned t,const std::filesystem::path& path,U offset,std::size_t length,std::size_t n)
         :tag(t),mapped(std::make_unique<MappedPayload>(path,offset,length)),payload(mapped->bytes()),expected(n){parse();}
     void parse(){
-        need((tag==43||tag==44||tag==45||tag==46||tag==47)&&expected>0&&expected<=max_block&&payload.size()>8&&payload.size()<=max_block,"indexed frame extent");
+        need((tag==43||tag==44||tag==45||tag==46||tag==47||tag==48)&&expected>0&&expected<=max_block&&payload.size()>8&&payload.size()<=max_block,"indexed frame extent");
         Cursor outer{payload};stride=std::size_t(outer.get(4));auto body_n=outer.get(4);
         need(stride==256||stride==1024||stride==4096,"index stride");
         Cursor body{outer.take(std::size_t(body_n))};index=outer.rest();
@@ -217,7 +217,11 @@ struct IndexedEntropyView::Impl {
         auto scale=U(1)<<p;
         if(multisymbol()){
             auto k=body.get(2);
-            need((ctx==1||ctx==4)&&k>=3&&k<=256&&k<=rows,"multisymbol model");
+            if(tag==48){
+                need(ctx==2||(ctx==3&&p==12),"higher-order configuration");
+                ctx=1u<<(2*ctx); // header stores order, runtime stores context count
+            }else need(ctx==1||ctx==4,"multisymbol context count");
+            need(k>=3&&k<=256&&k<=rows,"multisymbol model");
             keys.resize(std::size_t(k));
             for(unsigned m=0;m<ctx;++m){
                 std::vector<U> f,start;
@@ -239,7 +243,7 @@ struct IndexedEntropyView::Impl {
             need(ctx<=1&&freq[0]>0&&freq[0]<scale&&freq[1]>0&&freq[1]<scale&&(ctx||freq[0]==freq[1]),"entropy frequencies");
             keys.resize(2);
         }
-        if(tag==47)read_dictionary(body,keys,dictionary_storage,expected);
+        if(tag>=47)read_dictionary(body,keys,dictionary_storage,expected);
         else for(auto& k:keys){
             auto len=body.get(4);need(len>4&&len<=max_note+4,"dictionary extent");
             k=body.take(std::size_t(len));
@@ -273,7 +277,7 @@ struct IndexedEntropyView::Impl {
         need(s.x>=L&&s.x<L*256&&s.pos>=4&&s.pos<=stream.size()&&s.prev<model_count(),"checkpoint bounds");
         return s;
     }
-    bool multisymbol()const{return tag==45||tag==46||tag==47;}
+    bool multisymbol()const{return tag==45||tag==46||tag==47||tag==48;}
     unsigned model_count()const{return multisymbol()?ctx:ctx+1;}
     unsigned model_for(unsigned prev)const{return prev%model_count();}
     unsigned step(State& s)const{
@@ -288,7 +292,7 @@ struct IndexedEntropyView::Impl {
         }
         s.x=f*(s.x>>p)+slot-start;
         while(s.x<L){need(s.pos<stream.size(),"short entropy renormalization");s.x=(s.x<<8)|static_cast<unsigned char>(stream[s.pos++]);}
-        s.prev=b;return b;
+        s.prev=tag==48?((s.prev<<2)|(b&3u))&(ctx-1):b;return b;
     }
     void verify(V digest,const IndexedEntropyView::Visitor& visitor){
         verified=false;need(digest.size()==32,"expected digest extent");
@@ -353,7 +357,8 @@ std::size_t IndexedEntropyView::stride()const{return impl_->stride;}
 IndexedEntropyView::Record IndexedEntropyView::record_at(std::size_t i)const{
     const auto& v=*impl_;need(v.verified&&i<v.rows,"unverified or invalid ordinal");
     auto page=i/v.stride,local=i%v.stride;State s=page?v.point(page-1):v.initial;
-    for(std::size_t j=0;j<=local;++j)v.step(s);
-    auto k=v.keys[s.prev];return {std::uint32_t(le(k.substr(0,4))),k.substr(4)};
+    unsigned symbol=0;
+    for(std::size_t j=0;j<=local;++j)symbol=v.step(s);
+    auto k=v.keys[symbol];return {std::uint32_t(le(k.substr(0,4))),k.substr(4)};
 }
 }
