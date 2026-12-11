@@ -24,7 +24,7 @@ import train_models
 import validate_ghx
 import validate_paged
 
-IDS=tuple(range(28))+(30,35)
+IDS=tuple(range(28))+(30,35,40)
 BANK=[[16]*256 for _ in range(5)]
 REJECT=(ValueError,EOFError,OSError,zlib.error,lzma.LZMAError,UnicodeError,struct.error,OverflowError)
 SEED=0x47485843
@@ -61,6 +61,10 @@ def seeds(encoder,root,corpus):
     corpus.mkdir(parents=True,exist_ok=True)
     raw=raw_fixture();source=root/"raw";source.write_bytes(raw);cases=[]
     for codec in IDS:
+        if codec==40:
+            note0=b'[0,1,0]';note1=b'[1,1,0]'
+            raw=b''.join(ghx.RECORD.pack(0,len(n))+n for n in [note0,note1]+[note0]*1000)
+        source.write_bytes(raw)
         if codec==27:payload=trained.encode(raw,BANK)
         else:
             target=root/"payload"
