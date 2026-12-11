@@ -68,3 +68,39 @@ including random and skewed controls. No integrated compression
 or speed claim before validation. Prior inspected CI remained
 queued; no stable release, native tag-48 implementation or
 engine changes.
+
+## v0.107 — native rolling context and GHXO integration
+
+The opt-in native IndexedEntropyView now accepts tag 48 in both
+owned and mapped modes. The model header's order is checked before
+conversion to 16 or 64 contexts. Only the original three supported
+precision/order pairs are accepted. It uses compact frequency and
+dictionary readers, bounded slot tables (at most 1 MiB), and the
+existing adaptive checkpoint columns. The state history is
+updated after each symbol; the symbol returned by the transition
+is kept separately from that history, so a query returns the
+exact dictionary key rather than confusing it with the context.
+
+GHXO v2 now considers 48 with 43..47 and the original payload.
+It compares complete per-block candidate payloads at the specified
+local stride; this is not optimization over all full-file layouts.
+The native and Python research readers dispatch tag 48. No ordinary
+production codec registration or new stable archive version.
+
+Conformance gates exercise all three model configurations and
+all three strides for four synthetic distributions at 6000 and
+100000 records. They compare owned and mapped exact record bytes,
+reject invalid precision/order, malformed extents and bad digests,
+and test physical GHXO archives containing actual higher-order
+blocks. The selective Python query test disables full verification
+and raw block decoding after verified open. Existing multialphabet
+selection tests allow newer eligible tags instead of requiring a
+superseded codec. CI is queued; these are tests added, not passes.
+Local git checkout again failed DNS resolution, so no complete
+native compile or execution is claimed for this iteration.
+
+Full verification remains linear. Native cache misses reverify
+the target block. Fixed-stride lookup after verification is bounded,
+and dictionary reconstruction may consume memory proportional to
+distinct key bytes. Files remain immutable. No God's Hand engine
+or fork changes.
