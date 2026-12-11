@@ -100,7 +100,7 @@ class View:
         stride,rows,k,fmode,dmode,fn,dn,dr,sn=HEAD.unpack_from(self.wire)
         require(stride in STRIDES and 257<=k<=4096 and k<=rows<=expected//9,'header extent')
         count=(rows-1)//stride
-        require(fn<=2*(k-1) and 9*k<=dr<=expected and 0<dn<=dr and sn>=4 and HEAD.size+fn+dn+sn+POINT.size*count==len(wire),'component extent')
+        require(fn<=2*(k-1) and 9*k<=dr<=expected and 0<dn<=dr and sn>=4 and HEAD.size+fn+dn+sn<=len(wire),'component extent')
         self.stride=stride;self.rows=rows;self.k=k;self.count=count
         pos=HEAD.size;self.f=unpack_models(fmode,self.wire[pos:pos+fn],k);pos+=fn
         data=self.wire[pos:pos+dn];pos+=dn
@@ -115,10 +115,16 @@ class View:
             require(key not in seen,'duplicate key');seen.add(key);self.keys.append(key)
         require(at==dr,'trailing dictionary bytes')
         self.stream=self.wire[pos:pos+sn];self.index=self.wire[pos+sn:]
+        self._load_index()
         self.starts=cumulative(self.f);self.slots=array('H')
         for j,v in enumerate(self.f): self.slots.extend(array('H',[j])*v)
         self.initial=U32.unpack_from(self.stream)[0]
         require(L<=self.initial<L*256,'initial state');self.verified=False
+    def _load_index(self):
+        require(len(self.index)==POINT.size*self.count,"checkpoint extent")
+    def point(self,j):
+        require(type(j) is int and 0<=j<self.count,"checkpoint ordinal")
+        return POINT.unpack_from(self.index,j*POINT.size)
     def step(self,x,pos):
         slot=x&(SCALE-1);s=self.slots[slot];x=self.f[s]*(x>>P)+slot-self.starts[s]
         while x<L:
@@ -128,7 +134,7 @@ class View:
         self.verified=False;x=self.initial;pos=4;counts=[0]*self.k;distinct=0;size=0;h=hashlib.sha256()
         for i in range(self.rows):
             if i and i%self.stride==0:
-                require(POINT.unpack_from(self.index,(i//self.stride-1)*POINT.size)==(x,pos),'checkpoint mismatch')
+                require(self.point(i//self.stride-1)==(x,pos),'checkpoint mismatch')
             x,pos,s=self.step(x,pos)
             if not counts[s]: require(s==distinct,'first-use order');distinct+=1
             counts[s]+=1;key=self.keys[s];n=len(key)-4;size+=8+n
@@ -142,7 +148,7 @@ class View:
         require(self.verified,'unverified view')
         if type(i) is not int or not 0<=i<self.rows: raise IndexError('ordinal')
         page,local=divmod(i,self.stride)
-        x,pos=POINT.unpack_from(self.index,(page-1)*POINT.size) if page else (self.initial,4)
+        x,pos=self.point(page-1) if page else (self.initial,4)
         for _ in range(local+1): x,pos,s=self.step(x,pos)
         key=self.keys[s];return U32.unpack_from(key)[0],key[4:]
 
