@@ -1,0 +1,33 @@
+name: GHX native ordinal research
+on:
+  push:
+    paths:
+      - 'native/src/ordinal_research.cpp'
+      - 'native/include/ghx/ordinal_research.hpp'
+      - 'native/tests/ordinal_research_test.cpp'
+      - 'native/src/reader.cpp'
+      - 'native/include/ghx/reader.hpp'
+      - 'native/src/indexed_entropy_research.cpp'
+      - 'native/src/mapped_payload_research.cpp'
+      - 'native/CMakeLists.txt'
+      - 'tests/native_ordinal_research.py'
+      - '*ordinal*research.py'
+      - '.github/workflows/native-ordinal-research.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  research:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zlib1g-dev libbz2-dev liblzma-dev libzstd-dev libssl-dev rapidjson-dev
+      - run: python -m pip install -r requirements-codecs.txt
+      - run: cmake -S native -B build/native -G Ninja -DCMAKE_BUILD_TYPE=Release -DGHX_ORDINAL_RESEARCH=ON
+      - run: cmake --build build/native --target ghx-ordinal-research-test
+      - run: PYTHONPATH=. python tests/native_ordinal_research.py build/native/ghx-ordinal-research-test 6000
+      - run: PYTHONPATH=. python tests/native_ordinal_research.py build/native/ghx-ordinal-research-test 100000
