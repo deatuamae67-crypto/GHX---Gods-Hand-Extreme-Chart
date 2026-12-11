@@ -2,6 +2,7 @@ name: GHX codec 40 production promotion gate
 on:
   push:
     branches:
+      - main
       - research/codec40-production-gate
     paths:
       - 'ghx*.py'
