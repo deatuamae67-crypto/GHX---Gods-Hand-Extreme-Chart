@@ -86,4 +86,33 @@ class PartialDictionary(unittest.TestCase):
                     stats=candidate["stats"]
                     self.assertEqual(stats.get("covered_blocks",0),coverage)
                     self.assertLessEqual(stats.get("replaced_blocks",0),coverage)
+    def test_width_boundary_and_bounded_search(self):
+        notes=[("[{},1,0]".format(i)).encode("ascii") for i in range(64)]
+        data=raw([(0,n) for n in notes]*3)
+        trainer=base.Trainer(0)
+        trainer.observe(data,0);trainer.observe(data,1)
+        for limit,width in ((63,6),(64,7)):
+            entries=trainer.bank(limit)
+            self.assertEqual(len(entries),limit)
+            wire,count,bits=p.encode_block(data,0,entries,{k:i for i,k in enumerate(entries)})
+            self.assertEqual((count,bits),(192,width))
+            self.assertEqual(p.decode_block(wire,len(data),0,entries),data)
+            self.assertEqual(inv.decode(wire,len(data),0,entries),data)
+        for invalid in (0,-1,4097,True,1.5):
+            with self.assertRaises(ValueError):trainer.bank(invalid)
+        with tempfile.TemporaryDirectory() as tmp:
+            src=Path(tmp)/"src";dest=Path(tmp)/"base"
+            src.write_bytes(b'{"song":{"notes":[{"sectionNotes":['+
+                            b",".join(notes*16)+b']}]}}')
+            paged.pack(src,dest,"fast",1024,16,False,1024,False,True)
+            variants=((base.TAG,base.encode_block),(p.TAG,p.encode_block))
+            original=base.evaluate(dest,1024,variants=variants)
+            expanded=base.evaluate(dest,1024,variants=variants,bank_sizes=(16,63,256,4096))
+            self.assertLessEqual(expanded["best_bytes"],original["best_bytes"])
+            self.assertEqual(expanded["record_sha256"],original["record_sha256"])
+            self.assertTrue(any(x["entries"]==63 and x["tag"]==38
+                                for x in expanded["candidates"]))
+            self.assertTrue(all(x in expanded["candidates"] for x in original["candidates"]))
+            for invalid in ((),(63,63),(0,),(4097,),(True,)):
+                with self.assertRaises(ValueError):base.evaluate(dest,1024,bank_sizes=invalid)
 if __name__=="__main__":unittest.main()
