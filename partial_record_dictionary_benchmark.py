@@ -40,18 +40,18 @@ def run(binary,n,cases,targets,bank_sizes=base.BANK_SIZES):
                     "--page-rows","16","--compact-blocks","--max-notes",str(n),"--workers","4"],check=True,capture_output=True,timeout=1800)
                 if validate_paged.validate(ordinary,n)["record_sha256"]!=expected:raise ValueError("baseline digest")
                 grouped.reframe(ordinary,group,(64,),n,True)
-                a,b=(base.evaluate(path,n,variants=((37,base.encode_block),(38,partial.encode_block)),bank_sizes=bank_sizes) for path in (ordinary,group))
+                a,b=(base.evaluate(path,n,variants=((37,base.encode_block),(38,partial.encode_block)),bank_sizes=bank_sizes,mixed=True) for path in (ordinary,group))
                 if a["record_sha256"]!=expected or b["record_sha256"]!=expected:raise ValueError("research digest")
                 baseline=min(a["source_bytes"],b["source_bytes"])
                 sizes={tag:min([baseline]+[x["archive_bytes"] for r in (a,b) for x in r["candidates"]
-                    if x["tag"]==tag and x["stats"].get("replaced_blocks")]) for tag in (37,38)}
-                row=dict(target=target,absolute=baseline,full=sizes[37],partial=sizes[38],seconds=perf_counter()-start,
+                    if x["tag"]==tag and x["stats"].get("replaced_blocks")]) for tag in (37,38,"mixed")}
+                row=dict(target=target,absolute=baseline,full=sizes[37],partial=sizes[38],mixed=sizes["mixed"],seconds=perf_counter()-start,
                          bank_sizes=list(bank_sizes))
                 # Record candidate details, including the actual trained bank size.
                 row["candidates"]=[dict(layout=layout,**x) for layout,r in (("ordinary",a),("grouped",b)) for x in r["candidates"]]
                 results.append(row);print(json.dumps(dict(fixture=kind,notes=n,**row),sort_keys=True),flush=True)
                 ordinary.unlink();group.unlink()
-            best={key:min(x[key] for x in results) for key in ("absolute","full","partial")}
+            best={key:min(x[key] for x in results) for key in ("absolute","full","partial","mixed")}
             print(json.dumps(dict(fixture=kind,notes=n,best_across_targets=best,verified=True,
                 best_hypothetical_bytes=min(best.values()),record_sha256=expected),sort_keys=True),flush=True)
 
