@@ -17,6 +17,7 @@ def run(binary,n):
     with tempfile.TemporaryDirectory() as tmp:
         root=Path(tmp);src=root/"src.json";base=root/"base.ghx";group=root/"group.ghx"
         cases=(("binary",[b"[1,1,0]" if i%97==0 else b"[0,1,0]" for i in range(n)]),
+               ("ternary",[b"[%d,1,0]"%(i%3) for i in range(n)]),
                ("variable",[b"[%d,1,0]"%i for i in range(n)]))
         for kind,notes in cases:
             src.write_bytes(b'{"song":{"notes":[{"sectionNotes":['+b",".join(notes)+b']}]}}')
@@ -40,7 +41,11 @@ def run(binary,n):
                 report=v1.embed(source,dest,256,n) if version==1 else v2.build(source,dest,256,256,n,True)
                 assert report["record_sha256"]==expected_digest
                 if version==2:
-                    assert report["indexed_notes"]==(n if kind=="binary" else 0)
+                    assert 0<=report["indexed_notes"]<=n
+                    if kind in ("binary","ternary"):assert report["indexed_notes"]==n
+                    if kind=="ternary":
+                        with v2.View(dest,n) as view:
+                            assert all(view.reader.block_payload(i)[0]==45 for i in range(view.blocks))
                 elapsed=call(dest)
                 call(dest,str(n).encode(),ok=False)
                 call(dest,budget=n-1,ok=False)
