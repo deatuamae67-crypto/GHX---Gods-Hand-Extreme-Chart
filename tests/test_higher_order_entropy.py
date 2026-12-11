@@ -5,32 +5,7 @@ import unittest
 import ghx
 import higher_order_entropy_research as h
 
-def debruijn(order):
-    a=[0]*(4*order);out=[]
-    def visit(t,p):
-        if t>order:
-            if order%p==0:out.extend(a[1:p+1])
-        else:
-            a[t]=a[t-p];visit(t+1,p)
-            for j in range(a[t-p]+1,4):
-                a[t]=j;visit(t+1,t)
-    visit(1,1)
-    return out
-
-def fixture(n,kind):
-    rng=random.Random(921)
-    if kind in ("order2","order3"):
-        cycle=debruijn(int(kind[-1]))
-        ids=[cycle[i%len(cycle)] for i in range(n)]
-        k=4
-    elif kind=="random64":
-        k=64;ids=list(range(k))+[rng.randrange(k) for _ in range(n-k)]
-    elif kind=="skewed":
-        k=3;ids=[0,1,2]+[rng.randrange(1,3) if rng.randrange(100)==0 else 0 for _ in range(n-3)]
-    else:raise ValueError("fixture")
-    keys=[(0,b"[%d,1,0]"%i) for i in range(k)]
-    raw=b"".join(ghx.RECORD.pack(0,len(keys[i][1]))+keys[i][1] for i in ids)
-    return raw,ids,keys
+from higher_order_entropy_benchmark import debruijn,fixture
 
 class HigherOrderEntropy(unittest.TestCase):
     def test_histories(self):
