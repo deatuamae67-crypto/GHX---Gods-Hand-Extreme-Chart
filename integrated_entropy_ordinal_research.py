@@ -18,7 +18,8 @@ TRAILER=embedded.TRAILER
 Slice=embedded.Slice
 prefix_hash=embedded.prefix_hash
 require=old.require
-TAGS={43:compact,44:adaptive}
+import indexed_multisymbol_entropy_research as multi
+TAGS={43:compact,44:adaptive,45:multi}
 
 def extent(path):
     size=Path(path).stat().st_size
@@ -131,6 +132,8 @@ def build(source,destination,global_stride=4096,local_stride=4096,max_notes=ghx.
                         choices.append((len(w),43,w))
                         a=adaptive.adapt(w,size)
                         if a is not None:choices.append((len(a[0]),44,a[0]))
+                    for w,_ in multi.candidates(raw,(local_stride,)):
+                        choices.append((len(w),45,w))
                     if choices:
                         length,t,w=min(choices)
                         if force_indexed or length<len(payload):
