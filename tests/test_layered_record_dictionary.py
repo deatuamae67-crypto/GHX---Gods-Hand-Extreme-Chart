@@ -11,6 +11,21 @@ def raw(rows):
     return b"".join(ghx.RECORD.pack(s,len(n))+n for s,n in rows)
 
 class LayeredDictionary(unittest.TestCase):
+    def test_symbol_metrics(self):
+        for rows,distinct,width in (([(0,b"[0,1,0]")]*100,1,1),
+                ([(0,b"[0,1,0]"),(0,b"[1,1,0]")]*50,2,1),
+                ([(i,b"[0,1,0]") for i in range(3)]*40,3,2)):
+            m=r.symbol_metrics(raw(rows))
+            self.assertEqual(m["rows"],len(rows))
+            self.assertEqual(m["distinct"],distinct)
+            self.assertEqual(m["explicit_id_bits"],len(rows)*width)
+            body,_,_,_=base.body(raw(rows),0)
+            self.assertEqual(m["body_bytes"],len(body))
+            if distinct==1:self.assertEqual(m["empirical_zero_order_bits"],0)
+            if distinct==2:self.assertEqual(m["empirical_zero_order_bits"],len(rows))
+        m=r.symbol_metrics(raw([(0,b"[0,1,0]")]*99+[(0,b"[1,1,0]")]))
+        self.assertGreater(m["empirical_zero_order_bits"],0)
+        self.assertLess(m["empirical_zero_order_bits"],m["explicit_id_bits"])
     def test_explicit_bit_and_direct_access(self):
         for rows in ([(0,b"[0,1,0]")]*513,
                      [(i%2,b"[0,1,0]") for i in range(513)],
