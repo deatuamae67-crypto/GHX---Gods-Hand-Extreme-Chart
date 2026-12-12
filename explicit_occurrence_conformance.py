@@ -1,7 +1,8 @@
 """Independent slot-by-slot check of the strict explicit note profile.
 
-Only ordinary byte decompression is shared with the existing readers. The
-sequential slot walker does not call View.verify, record_at, or id_at.
+Framing, dictionary parsing and generic byte decompression are shared with
+the existing readers. The sequential slot walker independently consumes
+IDs without calling View.verify, record_at, or id_at.
 Records yielded during scanning are provisional; only an exhausted scan has
 an audit report. No claim of external leaderboard approval is made.
 """
