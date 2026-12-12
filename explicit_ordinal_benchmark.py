@@ -10,9 +10,10 @@ from time import perf_counter
 import ghx
 import ghx_paged as paged
 import explicit_ordinal_research as e
+import adaptive_explicit_pages_research as adaptive
 import integrated_entropy_ordinal_research as integrated
 
-def run(n,kind,native=None,version=3):
+def run(n,kind,native=None,version=3,local_stride=65536,max_page_bytes=adaptive.MAX_PAGE_BYTES):
     rng=random.Random(921)
     def notes():
         for i in range(n):
@@ -35,7 +36,8 @@ def run(n,kind,native=None,version=3):
         start=perf_counter()
         paged.pack(src,base,"fast",8388608,16,False,n,False,True)
         pack_seconds=perf_counter()-start;start=perf_counter()
-        report=e.build(base,dest,4096,65536,n,version=version)
+        report=e.build(base,dest,4096,local_stride,n,version=version,max_page_bytes=max_page_bytes)
+        assert report['max_raw_page_bytes']<=max_page_bytes
         build_seconds=perf_counter()-start
         assert report["notes"]==report["explicit_ids"]==n
         assert report["record_sha256"]==sha.hexdigest() and report["total_bytes"]==dest.stat().st_size
@@ -70,7 +72,10 @@ if __name__=="__main__":
     p.add_argument("--kind",choices=("identical","alternating","rare","unique"),default="alternating")
     p.add_argument("--native",type=Path)
     p.add_argument("--version",type=int,choices=(3,4,5),default=3)
+    p.add_argument("--local-stride",choices=("auto",*map(str,adaptive.STRIDES)),default="65536")
+    p.add_argument("--max-page-bytes",type=int,default=adaptive.MAX_PAGE_BYTES)
     a=p.parse_args()
     if not 2<=a.notes<=1000000:p.error("bounded benchmark")
     if a.kind=="unique" and a.notes>10000:p.error("unique benchmark budget")
-    run(a.notes,a.kind,a.native.resolve() if a.native else None,a.version)
+    run(a.notes,a.kind,a.native.resolve() if a.native else None,a.version,
+        None if a.local_stride=='auto' else int(a.local_stride),a.max_page_bytes)
