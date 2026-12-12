@@ -5,29 +5,35 @@ import hashlib
 import explicit_id_profile_research as base
 import compact_explicit_directory_research as explicit
 import compact_explicit_dictionary_research as dictionary
+import compact_explicit_header_research as header
 
 TAG = 54
 GHE5_TAG = 55
+GHE6_TAG = 56
 
 
-def select_payload(wire, expected, *, allow_ghe5=False):
-    """Keep the original explicit page grammar, selecting GHE5 only on strict gain."""
-    if allow_ghe5:
+def select_payload(wire, expected, *, allow_ghe5=False, allow_ghe6=False):
+    """Keep the original explicit page grammar, selecting the smallest permitted payload."""
+    choices = [(TAG, wire)]
+    if allow_ghe5 or allow_ghe6:
         candidate = dictionary.compact(wire, expected)
-        if len(candidate) < len(wire):
-            return GHE5_TAG, candidate
-    return TAG, wire
+        choices.append((GHE5_TAG, candidate))
+        if allow_ghe6:
+            choices.append((GHE6_TAG, header.compact(candidate, expected)))
+    return min(choices, key=lambda item: (len(item[1]), item[0]))
 
 
-def view_for(tag, payload, expected, *, allow_ghe5=False):
+def view_for(tag, payload, expected, *, allow_ghe5=False, allow_ghe6=False):
     if tag == TAG:
         return explicit.View(payload, expected)
-    if allow_ghe5 and tag == GHE5_TAG:
+    if (allow_ghe5 or allow_ghe6) and tag == GHE5_TAG:
         return dictionary.View(payload, expected)
+    if allow_ghe6 and tag == GHE6_TAG:
+        return header.View(payload, expected)
     raise ValueError('explicit profile/block mismatch')
 
 
-def audit_blocks(blocks, declared_notes, max_notes, *, record_check=None, allow_ghe5=False):
+def audit_blocks(blocks, declared_notes, max_notes, *, record_check=None, allow_ghe5=False, allow_ghe6=False):
     require = base.require
     require(type(declared_notes) is int and type(max_notes) is int
             and 0 <= declared_notes <= max_notes < 2**64, 'explicit note budget')
@@ -52,18 +58,18 @@ def audit_blocks(blocks, declared_notes, max_notes, *, record_check=None, allow_
         require(type(count) is int and 0 < count <= declared_notes - totals['actual_notes'],
                 'explicit block count')
         require(isinstance(digest, bytes) and len(digest) == 32, 'block digest extent')
-        view = view_for(tag, payload, size, allow_ghe5=allow_ghe5)
+        view = view_for(tag, payload, size, allow_ghe5=allow_ghe5, allow_ghe6=allow_ghe6)
         require(view.rows == count, 'explicit ID count')
         view.verify(digest, visitor=visit)
         stats = view.audit()
         require(stats['explicit_ids'] == count and stats['logical_id_bits'] == count * view.width,
                 'explicit ID accounting')
-        require(stats['payload_bytes'] == base.HEAD.size + stats['dictionary_bytes'] +
+        require(stats['payload_bytes'] == view.header_size + stats['dictionary_bytes'] +
                 stats['directory_bytes'] + stats['stored_page_bytes'], 'explicit payload accounting')
         totals['actual_notes'] += count
         totals['blocks'] += 1
         totals['raw_record_bytes'] += size
-        totals['header_bytes'] += base.HEAD.size
+        totals['header_bytes'] += view.header_size
         for key in ('explicit_ids', 'logical_id_bits', 'packed_id_bytes', 'stored_page_bytes',
                     'directory_bytes', 'dictionary_bytes', 'payload_bytes'):
             totals[key] += stats[key]
