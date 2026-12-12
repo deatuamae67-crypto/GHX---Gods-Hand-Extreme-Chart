@@ -1,0 +1,69 @@
+"""Complete physical archive accounting, exact global ordinal parity."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import random
+import subprocess
+import tempfile
+from time import perf_counter
+import ghx
+import ghx_paged as paged
+import explicit_ordinal_research as e
+import integrated_entropy_ordinal_research as integrated
+
+def run(n,kind,native=None):
+    rng=random.Random(921)
+    def notes():
+        for i in range(n):
+            if kind=="identical":k=0
+            elif kind=="alternating":k=i%2
+            elif kind=="rare":k=int(rng.randrange(1000)==0)
+            else:k=i
+            yield b"[%d,1,0]"%k
+    with tempfile.TemporaryDirectory() as tmp:
+        root=Path(tmp);src=root/"chart.json";base=root/"base.ghx";dest=root/"explicit.ghxo"
+        ordinals=[0,n-1]+[i for i in (255,256,4095,4096,65535,65536) if i<n]+[random.Random(921+i).randrange(n) for i in range(200)]
+        wanted=set(ordinals);expected={};sha=hashlib.sha256()
+        with src.open("wb") as out:
+            out.write(b'{"song":{"notes":[{"sectionNotes":[')
+            for i,note in enumerate(notes()):
+                if i:out.write(b",")
+                out.write(note);sha.update(ghx.RECORD.pack(0,len(note)));sha.update(note)
+                if i in wanted:expected[i]=note
+            out.write(b']}]}}')
+        start=perf_counter()
+        paged.pack(src,base,"fast",8388608,16,False,n,False,True)
+        pack_seconds=perf_counter()-start;start=perf_counter()
+        report=e.build(base,dest,4096,65536,n)
+        build_seconds=perf_counter()-start
+        assert report["notes"]==report["explicit_ids"]==n
+        assert report["record_sha256"]==sha.hexdigest() and report["total_bytes"]==dest.stat().st_size
+        with e.View(dest,n) as v:
+            for i in ordinals:assert v.record_at(i)==(0,expected[i])
+        if native is not None:
+            query=(" ".join(map(str,ordinals))+"\n").encode()
+            output=b"".join(ghx.RECORD.pack(0,len(expected[i]))+expected[i] for i in ordinals)
+            def call(path,budget,ok=True,q=query):
+                p=subprocess.run([str(native),str(path),str(budget)],input=q,capture_output=True,timeout=180)
+                if p.returncode!=(0 if ok else 1):raise ValueError((p.returncode,p.stderr[:1000]))
+                if ok:assert p.stdout==output
+            call(dest,n);call(dest,n-1,False);call(dest,n,False,str(n).encode())
+            bad=root/"bad.ghxo";wire=dest.read_bytes();a,index=integrated.extent(dest)
+            for data in (wire[:-1],wire+b'x',wire[:-integrated.TRAILER.size]+integrated.TRAILER.pack(b"GHXO",2,a,index)):
+                bad.write_bytes(data);call(bad,n,False)
+        print(json.dumps(dict(fixture=kind,json_bytes=src.stat().st_size,
+              physical_bits_per_note=8*report["total_bytes"]/n,
+              framing_bytes=report["total_bytes"]-report["payload_bytes"],
+              pack_seconds=pack_seconds,build_seconds=build_seconds,
+              queries=len(ordinals),native_verified=native is not None,**report)),flush=True)
+
+if __name__=="__main__":
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--notes",type=int,default=100000)
+    p.add_argument("--kind",choices=("identical","alternating","rare","unique"),default="alternating")
+    p.add_argument("--native",type=Path)
+    a=p.parse_args()
+    if not 2<=a.notes<=1000000:p.error("bounded benchmark")
+    if a.kind=="unique" and a.notes>10000:p.error("unique benchmark budget")
+    run(a.notes,a.kind,a.native.resolve() if a.native else None)
