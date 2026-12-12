@@ -87,8 +87,11 @@ std::vector<Pair> page_decode(V wire,std::size_t count){
 }
 U ceildiv(U x,U y){return x/y+U(x%y!=0);}
 bool indexed_tag(unsigned c){return c>=43&&c<=53;}
-bool explicit_tag(unsigned c){return c==54||c==55;}
-bool explicit_profile(unsigned version,unsigned c){return c==54||(version==4&&c==55);}
+bool explicit_tag(unsigned c){return c>=54&&c<=56;}
+bool explicit_profile(unsigned version,unsigned c){return c==54||(version>=4&&c==55)||(version==5&&c==56);}
+#ifdef GHX_ENABLE_EXPLICIT_ORDINAL
+const char* explicit_magic(unsigned c){return c==54?"GHE4":c==55?"GHE5":"GHE6";}
+#endif
 }
 struct OrdinalReader::Impl {
     std::filesystem::path path;
@@ -112,7 +115,7 @@ struct OrdinalReader::Impl {
         auto trailer=read_at(file,size-24,24);version=unsigned(le(trailer,4,4));prefix=le(trailer,8,8);index_size=le(trailer,16,8);
         bool supported=version==1||version==2;
 #ifdef GHX_ENABLE_EXPLICIT_ORDINAL
-        supported=supported||version==3||version==4;
+        supported=supported||version==3||version==4||version==5;
 #endif
         need(V(trailer).substr(0,4)=="GHXO"&&supported&&prefix>=60&&prefix<=size-24&&index_size==size-24-prefix&&index_size>=136,"ordinal trailer");
         reader=std::make_unique<Reader>(path,false,prefix);
@@ -144,7 +147,7 @@ struct OrdinalReader::Impl {
             need(version>=3?explicit_profile(version,h.codec):!explicit_tag(h.codec),"explicit profile/block mismatch");
 #ifdef GHX_ENABLE_EXPLICIT_ORDINAL
             if(version>=3){
-                need(read_at(file,h.payload_offset,4)==(h.codec==54?"GHE4":"GHE5"),"explicit profile magic");
+                need(read_at(file,h.payload_offset,4)==explicit_magic(h.codec),"explicit profile magic");
                 ExplicitIdView v(path,h.payload_offset,h.stored_size,h.raw_size);
                 need(v.rows()==h.count,"explicit block count");
                 v.verify(h.checksum,[&](const ExplicitIdView::Record& n){validate_note_json(n.note);visitor({n.section,n.note});});
@@ -196,7 +199,7 @@ struct OrdinalReader::Impl {
         auto loc=locate(i);auto h=reader->block_header(loc.block,loc.count);
 #ifdef GHX_ENABLE_EXPLICIT_ORDINAL
         if(version>=3){
-            need(explicit_profile(version,h.codec)&&read_at(file,h.payload_offset,4)==(h.codec==54?"GHE4":"GHE5"),"explicit block profile");
+            need(explicit_profile(version,h.codec)&&read_at(file,h.payload_offset,4)==explicit_magic(h.codec),"explicit block profile");
             auto v=std::make_unique<ExplicitIdView>(path,h.payload_offset,h.stored_size,h.raw_size);
             v->verify(h.checksum);need(v->rows()==loc.count,"explicit ordinal count");
             explicit_first=loc.first;explicit_local=std::move(v);
