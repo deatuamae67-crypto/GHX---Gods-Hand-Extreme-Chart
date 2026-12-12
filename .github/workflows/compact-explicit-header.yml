@@ -6,6 +6,8 @@ on:
       - 'adaptive_explicit_pages*.py'
       - 'explicit_compression_cache*.py'
       - 'tuned_explicit_compression*.py'
+      - 'deep_explicit_compression*.py'
+      - 'tests/test_deep_explicit_compression.py'
       - 'tests/test_tuned_explicit*.py'
       - 'explicit_occurrence_conformance.py'
       - '*explicit*research.py'
@@ -37,3 +39,5 @@ jobs:
       - run: PYTHONPATH=tests python explicit_compression_cache_benchmark.py
       - run: python -m unittest discover -s tests -p 'test_tuned_explicit*.py' -v
       - run: python tuned_explicit_compression_benchmark.py
+      - run: python -m unittest discover -s tests -p test_deep_explicit_compression.py -v
+      - run: python deep_explicit_compression_benchmark.py
