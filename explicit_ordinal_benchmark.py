@@ -12,7 +12,7 @@ import ghx_paged as paged
 import explicit_ordinal_research as e
 import integrated_entropy_ordinal_research as integrated
 
-def run(n,kind,native=None):
+def run(n,kind,native=None,version=3):
     rng=random.Random(921)
     def notes():
         for i in range(n):
@@ -35,7 +35,7 @@ def run(n,kind,native=None):
         start=perf_counter()
         paged.pack(src,base,"fast",8388608,16,False,n,False,True)
         pack_seconds=perf_counter()-start;start=perf_counter()
-        report=e.build(base,dest,4096,65536,n)
+        report=e.build(base,dest,4096,65536,n,version=version)
         build_seconds=perf_counter()-start
         assert report["notes"]==report["explicit_ids"]==n
         assert report["record_sha256"]==sha.hexdigest() and report["total_bytes"]==dest.stat().st_size
@@ -52,6 +52,9 @@ def run(n,kind,native=None):
             bad=root/"bad.ghxo";wire=dest.read_bytes();a,index=integrated.extent(dest)
             for data in (wire[:-1],wire+b'x',wire[:-integrated.TRAILER.size]+integrated.TRAILER.pack(b"GHXO",2,a,index)):
                 bad.write_bytes(data);call(bad,n,False)
+            if version==4 and report['tag_counts'].get(55,0):
+                bad.write_bytes(wire[:-integrated.TRAILER.size]+integrated.TRAILER.pack(b'GHXO',3,a,index))
+                call(bad,n,False)
         print(json.dumps(dict(fixture=kind,json_bytes=src.stat().st_size,
               framing_bytes=report["total_bytes"]-report["payload_bytes"],
               pack_seconds=pack_seconds,build_seconds=build_seconds,
@@ -62,7 +65,8 @@ if __name__=="__main__":
     p.add_argument("--notes",type=int,default=100000)
     p.add_argument("--kind",choices=("identical","alternating","rare","unique"),default="alternating")
     p.add_argument("--native",type=Path)
+    p.add_argument("--version",type=int,choices=(3,4),default=3)
     a=p.parse_args()
     if not 2<=a.notes<=1000000:p.error("bounded benchmark")
     if a.kind=="unique" and a.notes>10000:p.error("unique benchmark budget")
-    run(a.notes,a.kind,a.native.resolve() if a.native else None)
+    run(a.notes,a.kind,a.native.resolve() if a.native else None,a.version)
