@@ -236,3 +236,64 @@ result is claimed for this integration. The measured local
 payload results above do not include outer archive bytes.
 No production codec registration, engine/fork change or
 external record-list eligibility claim.
+
+## v0.127 — opt-in compact-header GHXO v5
+
+The GHXO v5 wrapper retains the revision-4 GHX prefix, GHO2
+ordinal index and 24-byte trailer layout. It permits tags
+54/GHE4, 55/GHE5 and 56/GHE6; v3 and v4 retain their
+previous restricted tag sets. The default writer remains v3.
+Pass version=5 to explicit_ordinal_research.build for the
+new profile. A v5 writer compares the permitted payloads
+and selects by (payload bytes, tag). GHE6 is strictly
+smaller than its GHE5 parent under the current header
+grammar, so all eligible v5 writer blocks select tag 56.
+The reader also accepts earlier permitted explicit tags.
+No entropy-only or count-based fallback is allowed.
+Tag and payload magic must agree.
+
+Python and opt-in native global ordinal readers dispatch
+the GHE6 payload directly, retaining previous validation
+and cache bounds. The streaming auditor now accounts for
+the actual per-block header size rather than a fixed 28
+bytes. Audit output counts blocks per tag and notes per ID
+width and sums the physical header, dictionary, directory
+and stored page extents. A v5 block with tag 56 is rejected
+by v3 and v4, regardless of record digest validity.
+
+Local standalone profile tests: 20 unittest methods passed,
+including the new mixed-tag selection/accounting method
+(25015 records across five fixtures). This test checks exact
+individual IDs and source record reconstruction, original
+directory/page identity, mixed 54/55/56 audit, actual header
+sizes, incorrect tag/magic, old-profile rejection and digest
+failure. Tested and published Git blobs:
+- explicit_id_audit_research.py 00f746bdbc56e3d8e6b9bc1cd06076ce08ec39bb
+- tests/test_adaptive_ghe6_profile.py 71f7116485171f814b9ff7d2225db70c16664d8c
+
+Local paired measurements: 5003 notes, stride 4096,
+complete payload sizes excluding outer archive framing:
+
+| Fixture | GHE4 | v4 selection | v5 selection | GHE6 header |
+|---|---:|---:|---:|---:|
+| identical | 57 | 55 | 39 | 12 |
+| alternating | 64 | 64 | 48 | 12 |
+| rare 17 | 140 | 132 | 117 | 13 |
+| uniform 256 | 5258 | 5139 | 5126 | 15 |
+| rare 1024 | 1327 | 1118 | 1107 | 17 |
+
+All five comparisons improve the v4 payload. The earlier
+100000-note GHE6 minimum of 50 bytes is unchanged. No
+whole-file savings or full native ordinal run claimed.
+
+The physical archive test now compares v3/v4/v5 for a
+6002-note chart, checks exact file accounting and version
+relabel rejection. The benchmark accepts --version 5,
+including dedicated 100000 identical and 6000 unique note
+native parity runs in Linux/Windows CI. Run 48984715339
+and reference run 48984715336 queued at inspection; prior
+GHE6 native, GHE6 Python and GHXO v4 gates also still
+queued. Local full checkout still fails DNS resolution.
+Only standalone profile tests and measurements above
+were actually run locally in this step. No production
+registration, external eligibility or engine/fork changes.
