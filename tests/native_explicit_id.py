@@ -40,6 +40,7 @@ def run(binary, n):
             for bad in (wire[:-1],wire+b'x',b'BAD!'+wire[4:],wire[:4]+b'\0'+wire[5:]):call(bad,ok=False)
             call(wire,q=str(rows).encode(),ok=False)
             digest.write_bytes(bytes(32));call(wire,ok=False);digest.write_bytes(h)
+            return call
         for k,kind in ((1,'cycle'),(2,'cycle'),(3,'rare'),(256,'uniform'),(1024,'rare'),(4096,'rare')):
             raw,ids,keys=fixture(n,k,kind)
             strides=(256,4096) if n<=6000 else (4096,65536)
@@ -62,10 +63,21 @@ def run(binary, n):
                 body=e.U32.pack(len(middle))+x.encode_single(outer,middle)
                 if len(body)<len(middle):options.append((inner|(outer<<4),body))
         for mode,body in options:
-            stored=bytes([mode])+body
-            wire=e.HEAD.pack(b'GHE3',8,0,256,rows,65536,len(dictionary),len(dictionary),len(stored))+dictionary+e.U32.pack(0)+e.U32.pack(len(stored))+stored
-            exercise(wire,raw,ids,keys,65536)
+            def frame(m, b):
+                stored=bytes([m])+b
+                return e.HEAD.pack(b'GHE3',8,0,256,rows,65536,len(dictionary),len(dictionary),len(stored))+dictionary+e.U32.pack(0)+e.U32.pack(len(stored))+stored
+            wire=frame(mode,body)
+            call=exercise(wire,raw,ids,keys,65536)
             exercise(c.compact(wire,len(raw)),raw,ids,keys,65536)
+            # Reframe malformed components so their outer extents remain
+            # consistent, forcing the native byte-codec checks themselves.
+            call(frame(255,body),ok=False)
+            if mode:
+                call(frame(mode,body[:-1]),ok=False)
+                call(frame(mode,body+b'x'),ok=False)
+                if mode>6:
+                    call(frame(mode,bytes(4)+body[4:]),ok=False)
+                    call(frame(mode,e.U32.pack(len(page))+body[4:]),ok=False)
             modes.add(mode)
         assert set(range(7))<=modes and any(m>6 for m in modes)
         raw,ids,keys=fixture(3,3,'cycle')
