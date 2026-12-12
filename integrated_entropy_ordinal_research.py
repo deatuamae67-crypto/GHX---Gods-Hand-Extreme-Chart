@@ -22,7 +22,9 @@ import indexed_multisymbol_entropy_research as multi
 import compact_frequency_entropy_research as frequency
 import compact_dictionary_entropy_research as dictionary
 import higher_order_entropy_research as higher
-TAGS={43:compact,44:adaptive,45:multi,46:frequency,47:dictionary,48:higher}
+import wide_entropy_research as wide
+import compact_wide_index_research as wide_index
+TAGS={43:compact,44:adaptive,45:multi,46:frequency,47:dictionary,48:higher,49:wide,50:wide_index}
 
 def extent(path):
     size=Path(path).stat().st_size
@@ -146,6 +148,11 @@ def build(source,destination,global_stride=4096,local_stride=4096,max_notes=ghx.
                                 choices.append((len(d[0]),47,d[0]))
                     for w,_ in higher.candidates(raw,(local_stride,)):
                         choices.append((len(w),48,w))
+                    for w,_ in wide.candidates(raw,(local_stride,)):
+                        choices.append((len(w),49,w))
+                        indexed_wire,_=wide_index.compact(w,size)
+                        if len(indexed_wire)<len(w):
+                            choices.append((len(indexed_wire),50,indexed_wire))
                     if choices:
                         length,t,w=min(choices)
                         if force_indexed or length<len(payload):
