@@ -143,3 +143,21 @@ if(GHX_EXPLICIT_ORDINAL_RESEARCH)
     target_link_libraries(ghx-ordinal-research-test PRIVATE BZip2::BZip2 LibLZMA::LibLZMA
         "${ZSTD_LIBRARY}" "${BROTLI_DEC_LIBRARY}" "${BROTLI_COMMON_LIBRARY}")
 endif()
+
+# Opt-in GHO3 metadata reader; not linked into production dispatch.
+option(GHX_COMPACT_ORDINAL_RESEARCH "Build native GHO3 compact index conformance test" OFF)
+if(GHX_COMPACT_ORDINAL_RESEARCH)
+    add_executable(ghx-compact-ordinal-research-test
+        tests/compact_global_ordinal_test.cpp src/compact_global_ordinal.cpp)
+    target_include_directories(ghx-compact-ordinal-research-test PRIVATE include)
+    target_link_libraries(ghx-compact-ordinal-research-test PRIVATE OpenSSL::Crypto ZLIB::ZLIB)
+    if(MSVC)
+        target_compile_options(ghx-compact-ordinal-research-test PRIVATE /W4)
+    else()
+        target_compile_options(ghx-compact-ordinal-research-test PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if(GHX_FUZZ)
+        target_compile_options(ghx-compact-ordinal-research-test PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all)
+        target_link_options(ghx-compact-ordinal-research-test PRIVATE -fsanitize=address,undefined)
+    endif()
+endif()
