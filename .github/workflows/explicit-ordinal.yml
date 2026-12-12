@@ -5,6 +5,11 @@ on:
       - 'explicit_ordinal*.py'
       - 'audit_explicit_ordinal.py'
       - 'explicit_occurrence_conformance.py'
+      - 'explicit_block_partition.py'
+      - 'explicit_block_partition_benchmark.py'
+      - 'select_explicit_partition.py'
+      - 'tests/test_explicit_block_partition.py'
+      - 'tests/test_explicit_partition_archive.py'
       - 'compact_global_ordinal_research.py'
       - 'ordinal_slice.py'
       - 'embedded_ordinal_index_research.py'
@@ -52,6 +57,8 @@ jobs:
       - run: cmake --build build/native --target ghx-ordinal-research-test
       - run: python -m unittest discover -s tests -p test_explicit_id_audit.py -v
       - run: python -m unittest discover -s tests -p test_ghxo_compact_index.py -v
+      - run: python -m unittest discover -s tests -p 'test_explicit_*partition*.py' -v
+      - run: python explicit_block_partition_benchmark.py
       - run: python -m unittest discover -s tests -p test_explicit_cache_ordinal.py -v
       - run: python -m unittest discover -s tests -p 'test_explicit_*conformance.py' -v
       - run: python -m unittest discover -s tests -p test_explicit_ordinal.py -v
@@ -104,6 +111,10 @@ jobs:
           python -m unittest discover -s tests -p test_explicit_id_audit.py -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -p test_ghxo_compact_index.py -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s tests -p 'test_explicit_*partition*.py' -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python explicit_block_partition_benchmark.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -p test_explicit_cache_ordinal.py -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
