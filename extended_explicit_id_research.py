@@ -149,5 +149,5 @@ def decode(wire,expected):
     return e.decode_view(View(wire,expected))
 
 
-def candidates(raw,strides=STRIDES):
-    return e.build_candidates(raw,strides,View,stored)
+def candidates(raw,strides=STRIDES,*,compressor=None):
+    return e.build_candidates(raw,strides,View,stored if compressor is None else compressor)
