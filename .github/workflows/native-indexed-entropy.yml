@@ -12,6 +12,8 @@ on:
       - 'tests/native_compact_dictionary_entropy.py'
       - 'tests/native_higher_order_entropy.py'
       - 'tests/native_wide_entropy.py'
+      - 'tests/native_sparse_context_entropy.py'
+      - 'tests/test_wide_context_entropy.py'
       - 'tests/test_wide_entropy.py'
       - 'indexed_multisymbol_entropy*.py'
       - 'multisymbol_entropy_research.py'
@@ -21,6 +23,8 @@ on:
       - 'higher_order_entropy_benchmark.py'
       - 'wide_entropy_research.py'
       - 'compact_wide_index_research.py'
+      - 'wide_context_entropy_research.py'
+      - 'compact_context_models_research.py'
       - 'ordinal_file_identity.py'
       - 'compact_entropy_index*.py'
       - 'adaptive_entropy_index*.py'
@@ -55,3 +59,5 @@ jobs:
       - run: PYTHONPATH=. python tests/native_higher_order_entropy.py build/native/ghx-indexed-entropy-research-test 100000
       - run: PYTHONPATH=. python tests/native_wide_entropy.py build/native/ghx-indexed-entropy-research-test 6000
       - run: PYTHONPATH=. python tests/native_wide_entropy.py build/native/ghx-indexed-entropy-research-test 100000
+      - run: PYTHONPATH=. python tests/native_sparse_context_entropy.py build/native/ghx-indexed-entropy-research-test 6000
+      - run: PYTHONPATH=. python tests/native_sparse_context_entropy.py build/native/ghx-indexed-entropy-research-test 100000
