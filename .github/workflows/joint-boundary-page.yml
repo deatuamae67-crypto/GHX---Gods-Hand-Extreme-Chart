@@ -1,0 +1,26 @@
+name: GHX joint boundary and page research
+on:
+  push:
+    paths:
+      - 'joint_boundary_page*.py'
+      - 'boundary_dp*.py'
+      - 'vocabulary_boundary*.py'
+      - 'explicit_block_partition*.py'
+      - '*explicit*research.py'
+      - 'tests/test_joint_boundary_page.py'
+      - '.github/workflows/joint-boundary-page.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  research:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: sudo apt-get update && sudo apt-get install -y libzstd1 libbrotli1
+      - run: python -m unittest discover -s tests -p test_joint_boundary_page.py -v
+      - run: python joint_boundary_page_benchmark.py
