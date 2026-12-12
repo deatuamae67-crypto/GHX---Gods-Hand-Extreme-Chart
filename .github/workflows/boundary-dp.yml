@@ -1,0 +1,26 @@
+name: GHX dynamic boundary research
+on:
+  push:
+    paths:
+      - 'boundary_dp*.py'
+      - 'vocabulary_boundary*.py'
+      - 'explicit_block_partition*.py'
+      - 'explicit_partition_search*.py'
+      - '*explicit*research.py'
+      - 'tests/test_boundary_dp.py'
+      - '.github/workflows/boundary-dp.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  research:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: sudo apt-get update && sudo apt-get install -y libzstd1 libbrotli1
+      - run: python -m unittest discover -s tests -p test_boundary_dp.py -v
+      - run: python boundary_dp_benchmark.py
