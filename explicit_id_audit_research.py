@@ -4,11 +4,30 @@ Visitor callbacks see provisional records until all digest checks succeed.
 import hashlib
 import explicit_id_profile_research as base
 import compact_explicit_directory_research as explicit
+import compact_explicit_dictionary_research as dictionary
 
 TAG = 54
+GHE5_TAG = 55
 
 
-def audit_blocks(blocks, declared_notes, max_notes, *, record_check=None):
+def select_payload(wire, expected, *, allow_ghe5=False):
+    """Keep the original explicit page grammar, selecting GHE5 only on strict gain."""
+    if allow_ghe5:
+        candidate = dictionary.compact(wire, expected)
+        if len(candidate) < len(wire):
+            return GHE5_TAG, candidate
+    return TAG, wire
+
+
+def view_for(tag, payload, expected, *, allow_ghe5=False):
+    if tag == TAG:
+        return explicit.View(payload, expected)
+    if allow_ghe5 and tag == GHE5_TAG:
+        return dictionary.View(payload, expected)
+    raise ValueError('explicit profile/block mismatch')
+
+
+def audit_blocks(blocks, declared_notes, max_notes, *, record_check=None, allow_ghe5=False):
     require = base.require
     require(type(declared_notes) is int and type(max_notes) is int
             and 0 <= declared_notes <= max_notes < 2**64, 'explicit note budget')
@@ -17,7 +36,7 @@ def audit_blocks(blocks, declared_notes, max_notes, *, record_check=None):
                   logical_id_bits=0, packed_id_bytes=0, stored_page_bytes=0,
                   directory_bytes=0, dictionary_bytes=0, header_bytes=0,
                   payload_bytes=0)
-    widths = {}
+    widths = {}; tag_counts = {}
     previous = -1
 
     def visit(section, note):
@@ -30,11 +49,10 @@ def audit_blocks(blocks, declared_notes, max_notes, *, record_check=None):
         sha.update(note)
 
     for tag, count, size, digest, payload in blocks:
-        require(tag == TAG, 'explicit profile/block mismatch')
         require(type(count) is int and 0 < count <= declared_notes - totals['actual_notes'],
                 'explicit block count')
         require(isinstance(digest, bytes) and len(digest) == 32, 'block digest extent')
-        view = explicit.View(payload, size)
+        view = view_for(tag, payload, size, allow_ghe5=allow_ghe5)
         require(view.rows == count, 'explicit ID count')
         view.verify(digest, visitor=visit)
         stats = view.audit()
@@ -50,12 +68,13 @@ def audit_blocks(blocks, declared_notes, max_notes, *, record_check=None):
                     'directory_bytes', 'dictionary_bytes', 'payload_bytes'):
             totals[key] += stats[key]
         widths[view.width] = widths.get(view.width, 0) + count
+        tag_counts[tag] = tag_counts.get(tag, 0) + 1
     require(totals['actual_notes'] == totals['explicit_ids'] == declared_notes,
             'explicit total mismatch')
     require(sum(widths.values()) == declared_notes and
             sum(width * count for width, count in widths.items()) == totals['logical_id_bits'],
             'explicit width accounting')
-    return dict(totals, width_counts=widths, record_sha256=sha.hexdigest())
+    return dict(totals, width_counts=widths, tag_counts=tag_counts, record_sha256=sha.hexdigest())
 
 
 def physical_report(report, prefix_bytes, index_bytes, trailer_bytes):
