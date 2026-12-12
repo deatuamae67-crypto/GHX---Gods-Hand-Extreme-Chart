@@ -6,6 +6,8 @@ on:
       - 'audit_explicit_ordinal.py'
       - 'explicit_occurrence_conformance.py'
       - 'explicit_compression_cache.py'
+      - 'tuned_explicit_compression.py'
+      - 'tests/test_tuned_explicit*.py'
       - 'tests/test_explicit_cache_ordinal.py'
       - 'tests/test_explicit_occurrence_conformance.py'
       - 'tests/test_explicit_source_conformance.py'
@@ -55,6 +57,7 @@ jobs:
       - run: python explicit_ordinal_benchmark.py --version 5 --notes 100000 --kind identical --native build/native/ghx-ordinal-research-test
       - run: python explicit_ordinal_benchmark.py --version 5 --notes 6000 --kind unique --native build/native/ghx-ordinal-research-test
       - run: python explicit_ordinal_benchmark.py --version 5 --notes 6000 --kind unique --local-stride auto --max-page-bytes 2048 --native build/native/ghx-ordinal-research-test
+      - run: python explicit_ordinal_benchmark.py --version 5 --notes 6000 --kind unique --compression-search tuned --native build/native/ghx-ordinal-research-test
       - run: python explicit_ordinal_benchmark.py --notes 1000000 --kind identical --native build/native/ghx-ordinal-research-test
   windows:
     runs-on: windows-latest
@@ -115,4 +118,6 @@ jobs:
           python explicit_ordinal_benchmark.py --version 5 --notes 6000 --kind unique --native build/native/ghx-ordinal-research-test.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python explicit_ordinal_benchmark.py --version 5 --notes 6000 --kind unique --local-stride auto --max-page-bytes 2048 --native build/native/ghx-ordinal-research-test.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python explicit_ordinal_benchmark.py --version 5 --notes 6000 --kind unique --compression-search tuned --native build/native/ghx-ordinal-research-test.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
