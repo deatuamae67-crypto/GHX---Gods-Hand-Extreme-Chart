@@ -1,0 +1,27 @@
+name: GHX compact global ordinal research
+on:
+  push:
+    paths:
+      - 'compact_global_ordinal*.py'
+      - 'tests/test_compact_global_ordinal.py'
+      - 'tests/test_gho3_legacy_parity.py'
+      - '.github/workflows/compact-global-ordinal.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  research:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements-codecs.txt
+      - run: python -m unittest discover -s tests -p test_compact_global_ordinal.py -v
+      - run: python -m unittest discover -s tests -p test_gho3_legacy_parity.py -v
+      - run: python compact_global_ordinal_benchmark.py
