@@ -1,4 +1,4 @@
-"""Verify GHXO v3/v4/v5, optionally comparing every occurrence to source JSON."""
+"""Verify GHXO v3/v4/v5/v6, optionally comparing every occurrence to source JSON."""
 import argparse
 import json
 import ghx
