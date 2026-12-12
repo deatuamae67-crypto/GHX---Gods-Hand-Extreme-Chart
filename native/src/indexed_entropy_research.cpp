@@ -158,7 +158,7 @@ void read_dictionary(Cursor& body,std::vector<V>& keys,std::string& storage,std:
 }
 // Sparse models use zero frequency for absent symbols, and permit
 // 65536 for a singleton. Only probability metadata can reference a model.
-std::vector<U> sparse_model(Cursor& c,std::size_t k,bool compact,const std::vector<std::vector<U>>& prior){
+std::vector<U> sparse_model(Cursor& c,std::size_t k,bool compact,const std::vector<std::vector<U>>& prior,bool small=false){
     constexpr U scale=65536;
     auto mode=compact?c.get(1):0;
     std::vector<U> f(k,0),ids;
@@ -203,6 +203,8 @@ std::vector<U> sparse_model(Cursor& c,std::size_t k,bool compact,const std::vect
         const auto& previous=reference();
         for(std::size_t j=0;j<k;++j)if(previous[j])ids.push_back(j);
         frequencies();
+    }else if(mode==7&&small){
+        auto id=c.get(1);need(id<k,"singleton symbol");f[std::size_t(id)]=scale;
     }else throw std::runtime_error("unknown sparse model mode");
     U sum=0;for(auto v:f){need(v<=scale-sum,"sparse model sum");sum+=v;}
     need(sum==0||sum==scale,"sparse normalization");
@@ -240,6 +242,15 @@ Column column(Cursor& c,std::size_t count,U limit){
     }
     v.data=packed(c,count,v.width);return v;
 }
+Column small_column(Cursor& c,std::size_t count,U limit){
+    Column v;v.limit=limit;
+    auto flag=c.get(1);v.width=unsigned(flag&127);
+    need(v.width<=32,"small checkpoint width");
+    if(flag&128){
+        v.intercept=I(c.get(4));need(v.intercept>0&&U(v.intercept)<=limit,"small checkpoint minimum");
+    }
+    v.data=packed(c,count,v.width);return v;
+}
 struct State{U x;std::size_t pos;unsigned prev;};
 }
 
@@ -256,6 +267,7 @@ struct IndexedEntropyView::Impl {
     std::vector<std::vector<unsigned char>> slots;
     std::vector<std::uint16_t> wide_slots;
     std::vector<std::vector<std::uint16_t>> sparse_slots;
+    std::vector<std::size_t> small_slot_refs;
     V stream,index;
     std::vector<Column> columns;
     State initial{};
@@ -264,7 +276,8 @@ struct IndexedEntropyView::Impl {
     Impl(unsigned t,const std::filesystem::path& path,U offset,std::size_t length,std::size_t n)
         :tag(t),mapped(std::make_unique<MappedPayload>(path,offset,length)),payload(mapped->bytes()),expected(n){parse();}
     bool wide()const{return tag==49||tag==50;}
-    bool sparse()const{return tag==51||tag==52;}
+    bool sparse()const{return tag>=51&&tag<=53;}
+    bool small()const{return tag==53;}
     bool rolling()const{return tag==48||sparse();}
     void parse_wide(){
         Cursor c{payload};p=16;ctx=1;
@@ -330,8 +343,9 @@ struct IndexedEntropyView::Impl {
         stride=std::size_t(c.get(4));rows=std::size_t(c.get(4));
         auto k=c.get(2),order=c.get(1),fm=c.get(1),dm=c.get(1),reserved=c.get(1);
         auto fn=c.get(4),fr=c.get(4),dn=c.get(4),dr=c.get(4),sn=c.get(4);
-        need((stride==256||stride==1024||stride==4096)&&(order==1||order==2)&&!reserved
-            &&k>=257&&k<=4096&&k<=rows&&rows<=expected/9,"sparse header");
+        need((stride==256||stride==1024||stride==4096)&&!reserved
+            &&(small()?(order<=3&&k>=2&&k<=256):((order==1||order==2)&&k>=257&&k<=4096))
+            &&k<=rows&&rows<=expected/9,"sparse header");
         ctx=1u<<(2*order);
         need(fm<=1&&dm<=1&&fr>=ctx*(tag==51?2:1)&&fr<=ctx*((tag==51?2:3)+4*k)
             &&fn>0&&fn<=fr&&dr>=9*k&&dr<=expected&&dn>0&&dn<=dr&&sn>=4,"sparse component extent");
@@ -342,14 +356,26 @@ struct IndexedEntropyView::Impl {
         need(model.size()==fr,"sparse model extent");
         Cursor m{model};
         for(unsigned j=0;j<ctx;++j){
-            auto f=sparse_model(m,std::size_t(k),tag==52,models);
-            std::vector<U> start;std::vector<std::uint16_t> table;U sum=0;
-            for(std::size_t i=0;i<f.size();++i){
-                start.push_back(sum);sum+=f[i];
-                table.insert(table.end(),std::size_t(f[i]),static_cast<std::uint16_t>(i));
-            }
+            auto f=sparse_model(m,std::size_t(k),tag>=52,models,small());
+            std::vector<U> start;U sum=0;
+            for(auto v:f){start.push_back(sum);sum+=v;}
             need(sum==0||sum==65536,"sparse slots extent");
-            models.push_back(std::move(f));starts.push_back(std::move(start));sparse_slots.push_back(std::move(table));
+            if(small()){
+                auto previous=std::find(models.begin(),models.end(),f);
+                if(previous!=models.end())small_slot_refs.push_back(small_slot_refs[std::size_t(previous-models.begin())]);
+                else{
+                    std::vector<unsigned char> table;table.reserve(std::size_t(sum));
+                    for(std::size_t i=0;i<f.size();++i)
+                        table.insert(table.end(),std::size_t(f[i]),static_cast<unsigned char>(i));
+                    small_slot_refs.push_back(slots.size());slots.push_back(std::move(table));
+                }
+            }else{
+                std::vector<std::uint16_t> table;table.reserve(std::size_t(sum));
+                for(std::size_t i=0;i<f.size();++i)
+                    table.insert(table.end(),std::size_t(f[i]),static_cast<std::uint16_t>(i));
+                sparse_slots.push_back(std::move(table));
+            }
+            models.push_back(std::move(f));starts.push_back(std::move(start));
         }
         need(m.pos==model.size(),"trailing sparse models");
         if(dm){dictionary_storage=dictionary_inflate(dictionary,std::size_t(dr));dictionary=dictionary_storage;}
@@ -362,10 +388,18 @@ struct IndexedEntropyView::Impl {
         need(d.pos==dictionary.size(),"trailing sparse dictionary");
         initial={le(stream.substr(0,4)),4,0};need(L<=initial.x&&initial.x<L*256,"sparse initial state");
         count=(rows-1)/stride;offset_bits=bits(stream.size()-4);width=31+offset_bits+unsigned(2*order);
-        Cursor t{index};packed(t,count,width);need(t.pos==index.size(),"sparse checkpoint extent");
+        Cursor t{index};
+        if(small()){
+            if(count){
+                columns.push_back(small_column(t,count,L*256-1));
+                columns.push_back(small_column(t,count,stream.size()-4));
+                columns.push_back(small_column(t,count,ctx-1));
+            }
+        }else packed(t,count,width);
+        need(t.pos==index.size(),"sparse checkpoint extent");
     }
     void parse(){
-        need(tag>=43&&tag<=52&&expected>0&&expected<=max_block&&payload.size()>8&&payload.size()<=max_block,"indexed frame extent");
+        need(tag>=43&&tag<=53&&expected>0&&expected<=max_block&&payload.size()>8&&payload.size()<=max_block,"indexed frame extent");
         if(sparse()){parse_sparse();return;}
         if(wide()){parse_wide();return;}
         Cursor outer{payload};stride=std::size_t(outer.get(4));auto body_n=outer.get(4);
@@ -427,18 +461,18 @@ struct IndexedEntropyView::Impl {
         State s{};
         if(tag==49){
             s.x=le(index.substr(8*i,4));s.pos=std::size_t(le(index.substr(8*i+4,4)));
-        }else if(tag==43||sparse()){
+        }else if(tag==43||(sparse()&&!small())){
             auto v=extract(index,i,width);s.x=v&mask(31);
             s.pos=4+std::size_t((v>>31)&mask(offset_bits));
             s.prev=unsigned(v>>(31+offset_bits));
         }else{
             s.x=columns[0].at(i);s.pos=4+std::size_t(columns[1].at(i));
-            s.prev=(multisymbol()?ctx>1:ctx!=0)?unsigned(columns[2].at(i)):0;
+            s.prev=(small()||(multisymbol()?ctx>1:ctx!=0))?unsigned(columns[2].at(i)):0;
         }
         need(s.x>=L&&s.x<L*256&&s.pos>=4&&s.pos<=stream.size()&&s.prev<model_count(),"checkpoint bounds");
         return s;
     }
-    bool multisymbol()const{return tag>=45&&tag<=52;}
+    bool multisymbol()const{return tag>=45&&tag<=53;}
     unsigned model_count()const{return multisymbol()?ctx:ctx+1;}
     unsigned model_for(unsigned prev)const{return prev%model_count();}
     unsigned step(State& s)const{
@@ -446,7 +480,10 @@ struct IndexedEntropyView::Impl {
         unsigned b;U f,start;
         if(multisymbol()){
             auto m=model_for(s.prev);
-            if(sparse()){need(!sparse_slots[m].empty(),"inactive sparse context");b=sparse_slots[m][std::size_t(slot)];}
+            if(small()){
+                const auto& table=slots[small_slot_refs[m]];
+                need(!table.empty(),"inactive small context");b=table[std::size_t(slot)];
+            }else if(sparse()){need(!sparse_slots[m].empty(),"inactive sparse context");b=sparse_slots[m][std::size_t(slot)];}
             else b=wide()?wide_slots[std::size_t(slot)]:slots[m][std::size_t(slot)];
             f=models[m][b];start=starts[m][b];
         }else{
