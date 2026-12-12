@@ -164,7 +164,7 @@ struct ExplicitIdView::Impl {
     V key(V bytes,std::size_t i) const {
         auto id=extract(bytes,i,width);need(id<keys.size(),"ID range");return keys[std::size_t(id)];
     }
-    void verify(V digest){
+    void verify(V digest,const ExplicitIdView::Visitor& visitor){
         verified=false;cached_page=std::numeric_limits<std::size_t>::max();
         need(digest.size()==32,"digest extent");
         std::unique_ptr<EVP_MD_CTX,decltype(&EVP_MD_CTX_free)> md(EVP_MD_CTX_new(),EVP_MD_CTX_free);
@@ -177,6 +177,7 @@ struct ExplicitIdView::Impl {
                 auto k=keys[std::size_t(id)];auto note=k.substr(4);need(8+note.size()<=expected-size,"record budget");size+=8+note.size();
                 std::array<char,4> length{};for(unsigned j=0;j<4;++j)length[j]=char((note.size()>>(8*j))&255);
                 hash(k.substr(0,4));hash(V(length.data(),length.size()));hash(note);
+                if(visitor)visitor({std::uint32_t(le(k.substr(0,4))),note});
             }
         }
         need(size==expected && distinct==keys.size(),"record extent");
@@ -188,7 +189,7 @@ struct ExplicitIdView::Impl {
 ExplicitIdView::ExplicitIdView(std::string payload,std::size_t expected):impl_(std::make_unique<Impl>(std::move(payload),expected)){}
 ExplicitIdView::ExplicitIdView(const std::filesystem::path& path,U offset,std::size_t length,std::size_t expected):impl_(std::make_unique<Impl>(path,offset,length,expected)){}
 ExplicitIdView::~ExplicitIdView()=default;
-void ExplicitIdView::verify(V digest){impl_->verify(digest);}
+void ExplicitIdView::verify(V digest,const Visitor& visitor){impl_->verify(digest,visitor);}
 ExplicitIdView::Record ExplicitIdView::record_at(std::size_t ordinal){
     auto& v=*impl_;need(v.verified && ordinal<v.rows,"unverified or invalid ordinal");
     auto k=v.key(v.page(ordinal/v.stride),ordinal%v.stride);return {std::uint32_t(le(k.substr(0,4))),k.substr(4)};
