@@ -95,7 +95,8 @@ class View(c.View):
         return restore(plain,size,keys,variant)
 
 
-def compact(wire, expected):
+def compact(wire, expected, *, compressor=None):
+    if compressor is None: compressor = x.stored
     parent = c.View(wire,expected)
     fields = list(e.HEAD.unpack_from(wire)); size,stored = fields[6:8]
     start = e.HEAD.size+stored
@@ -104,7 +105,7 @@ def compact(wire, expected):
         plain = transform(parent.keys,variant)
         if len(plain) >= size: continue
         choices.append((FLAG,bytes((variant,))+plain))
-        mode,body = x.stored(plain)
+        mode,body = compressor(plain)
         if mode:
             choices.append((FLAG|mode,bytes((variant,))+varint(len(plain))+body))
     mode,body = min(choices,key=lambda p:(len(p[1]),p[0],p[1]))
