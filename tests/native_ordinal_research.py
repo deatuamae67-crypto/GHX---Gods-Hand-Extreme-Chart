@@ -21,7 +21,8 @@ def run(binary,n):
         rng=random.Random(921);ids=list(range(257))
         while len(ids)<n:
             g=(ids[-1]%4+1)%4;ids.append(g+4*rng.randrange((256-g)//4+1))
-        cases=(("sparse",[b"[%d,1,0]"%i for i in ids]),
+        cases=(("alternating",[b"[%d,1,0]"%(i%2) for i in range(n)]),
+               ("sparse",[b"[%d,1,0]"%i for i in ids]),
                ("order2",[b"[%d,1,0]"%cycle[i%len(cycle)] for i in range(n)]),
                ("binary",[b"[1,1,0]" if i%97==0 else b"[0,1,0]" for i in range(n)]),
                ("ternary",[b"[%d,1,0]"%(i%3) for i in range(n)]),
@@ -31,7 +32,7 @@ def run(binary,n):
         for kind,notes in cases:
             src.write_bytes(b'{"song":{"notes":[{"sectionNotes":['+b",".join(notes)+b']}]}}')
             expected_digest=hashlib.sha256(b"".join(ghx.RECORD.pack(0,len(note))+note for note in notes)).hexdigest()
-            paged.pack(src,base,"fast",8388608 if kind in ("wide","sparse") else 65536,16,False,n,False,True)
+            paged.pack(src,base,"fast",8388608 if kind in ("wide","sparse","alternating") else 65536,16,False,n,False,True)
             grouped.reframe(base,group,(16,),n,True)
             rng=random.Random(921)
             ordinals=[0,n-1]+[i for i in (255,256,257,4095,4096,4097) if i<n]+[rng.randrange(n) for _ in range(300)]
@@ -51,22 +52,25 @@ def run(binary,n):
                 assert report["record_sha256"]==expected_digest
                 if version==2:
                     assert 0<=report["indexed_notes"]<=n
-                    if kind in ("binary","ternary","shared-prefix","order2","wide","sparse"):assert report["indexed_notes"]==n
+                    if kind in ("binary","ternary","shared-prefix","order2","wide","sparse","alternating"):assert report["indexed_notes"]==n
                     if kind=="ternary":
                         with v2.View(dest,n) as view:
-                            assert all(view.reader.block_payload(i)[0] in (46,47,48) for i in range(view.blocks))
+                            assert all(view.reader.block_payload(i)[0] in (46,47,48,53) for i in range(view.blocks))
                     if kind=="shared-prefix":
                         with v2.View(dest,n) as view:
-                            assert all(view.reader.block_payload(i)[0] in (47,48) for i in range(view.blocks))
+                            assert all(view.reader.block_payload(i)[0] in (47,48,53) for i in range(view.blocks))
                     if kind=="order2":
                         with v2.View(dest,n) as view:
-                            assert all(view.reader.block_payload(i)[0]==48 for i in range(view.blocks))
+                            assert all(view.reader.block_payload(i)[0] in (48,53) for i in range(view.blocks))
                     if kind=="wide":
                         with v2.View(dest,n) as view:
                             assert all(view.reader.block_payload(i)[0] in (49,50,51,52) for i in range(view.blocks))
                     if kind=="sparse":
                         with v2.View(dest,n) as view:
                             assert all(view.reader.block_payload(i)[0] in (51,52) for i in range(view.blocks))
+                    if kind=="alternating":
+                        with v2.View(dest,n) as view:
+                            assert all(view.reader.block_payload(i)[0]==53 for i in range(view.blocks))
                 elapsed=call(dest)
                 call(dest,str(n).encode(),ok=False)
                 call(dest,budget=n-1,ok=False)
