@@ -91,3 +91,48 @@ codec promotion and no engine changes.
 Reproduce:
     python -m unittest discover -s tests -p test_compact_context_models.py -v
     PYTHONPATH=tests python compact_context_models_benchmark.py --notes 100000
+
+## v0.113 — native sparse-context integration
+
+The Linux and Windows comparative tag-52 workflow 48967509017 passed.
+Its Linux logs reproduce the complete table above at stride 4096:
+tag 52 beats tag 51 in all 12 fixtures, and tag 50 in nine. The
+largest reduction over tag 51 is 27.45% relative (concentrated
+4096-key fixture), or 25037 bytes absolute (uniform 4096 keys).
+The uniform fixture still favors tag 50.
+
+Native IndexedEntropyView now dispatches 51 and 52, accepting the
+original 34-byte header and bounded raw or DEFLATE model/dictionary
+components. It parses all seven tag-52 modes directly, rejecting
+invalid support, normalization, backward references, bit padding
+and extents. A context may be inactive (zero total) or have one
+symbol at frequency 65536. The verifier independently recomputes
+the active support and largest-remainder normalization. Inactive
+contexts cannot be used to decode a record. The rolling history
+is updated for each individual note and checkpoint verification
+checks the entire history. The native packed reader supports up to
+58-bit sparse checkpoints, including a ninth source byte when a
+field is unaligned. Sparse lookup tables use at most 2 MiB of
+uint16_t entries, excluding dictionaries, models and other memory;
+the previous narrow and order-zero paths are retained.
+
+GHXO v2 now considers 51 and 52 alongside 43..50 and the existing
+payload. A tag-52 candidate must strictly beat its paired tag 51;
+selection is by full block payload size, not full-file layout.
+Both native and Python experimental ordinal readers recognize
+the new tags. No production dispatch or release promotion.
+
+Added native cross-language tests with all three wide alphabet sizes,
+all strides and both context orders. The deterministic singleton
+fixture explicitly includes each key once, then visits two distinct
+singleton contexts and leaves other contexts unused. Tests require
+coverage of all seven model representations, exact queried bytes,
+owned and mapped access, invalid model references, bad digests
+and malformed extents. Integrated tests include an actual physical
+sparse-context chart and preserve adaptive selection in old fixtures.
+No new native test passes are claimed yet. Gates 48968802795,
+48968805712 and 48968809232 were queued when inspected; the final
+singleton fixture adjustment triggers another native gate.
+Full verification is still linear, warm queries bounded by stride,
+and cold block misses reverify the selected payload. The earlier
+full reference matrix was not yet complete. No engine or fork changes.
