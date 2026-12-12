@@ -32,15 +32,16 @@ def uniform(ids,k):
     return tuple(f)
 
 
-def table_options(f,previous):
+def table_options(f,previous,*,small=False):
     k=len(f);ids=[i for i,v in enumerate(f) if v];n=len(ids)
-    require(257<=k<=4096 and all(0<=v<=w.SCALE for v in f) and sum(f)==(w.SCALE if n else 0),'model bounds')
+    require(((2<=k<=256) if small else (257<=k<=4096)) and all(0<=v<=w.SCALE for v in f) and sum(f)==(w.SCALE if n else 0),'model bounds')
     if not n:return [b'\x04']
     values=[f[i]-1 for i in ids[:-1]]
     width=max(values,default=0).bit_length();residual=bytes((width,))+pack(values,width)
     options=[b'\0'+w.pack_models((f,)),
              b'\1'+bitmap(ids,k)+residual,
              b'\2'+w.U16.pack(n)+pack(ids,(k-1).bit_length())+residual]
+    if small and n==1:options.append(bytes((7,ids[0])))
     for j,prior in enumerate(previous):
         if f==prior:options.append(bytes((3,j)))
         if ids==[i for i,v in enumerate(prior) if v]:options.append(bytes((6,j))+residual)
@@ -48,9 +49,9 @@ def table_options(f,previous):
     return options
 
 
-def pack_models(models):
+def pack_models(models,*,small=False):
     """Search full-table representations before choosing raw or DEFLATE."""
-    choices=[table_options(f,models[:j]) for j,f in enumerate(models)]
+    choices=[table_options(f,models[:j],small=small) for j,f in enumerate(models)]
     results=[]
     for preferred in (None,0,1,2):
         tables=[min(options,key=lambda b:(len(b),b)) if preferred is None else
@@ -61,8 +62,8 @@ def pack_models(models):
     return min(results,key=lambda t:(len(t[1]),t[0],t[1],t[2]))
 
 
-def unpack_models(data,k,contexts):
-    require(257<=k<=4096 and contexts in (4,16),'model dimensions')
+def unpack_models(data,k,contexts,*,small=False):
+    require((2<=k<=256 and contexts in (1,4,16,64)) if small else (257<=k<=4096 and contexts in (4,16)),'model dimensions')
     pos=0;models=[]
     def take(n):
         nonlocal pos
@@ -105,6 +106,8 @@ def unpack_models(data,k,contexts):
         elif mode==5:
             ids=support();require(bool(ids),'empty uniform support');f=uniform(ids,k)
         elif mode==6:f=frequencies([i for i,v in enumerate(previous()) if v])
+        elif mode==7 and small:
+            i=u8();require(i<k,'singleton symbol');f=uniform([i],k)
         else:raise ValueError('unknown compact model mode')
         models.append(f)
     require(pos==len(data),'trailing compact model bytes')
