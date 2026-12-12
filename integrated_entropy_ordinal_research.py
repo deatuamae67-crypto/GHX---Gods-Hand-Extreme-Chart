@@ -28,7 +28,8 @@ import wide_context_entropy_research as wide_context
 import compact_context_models_research as compact_context
 import small_sparse_entropy_research as small_sparse
 import compact_explicit_directory_research as explicit
-EXPLICIT_TAG=54
+import explicit_id_audit_research as explicit_audit
+EXPLICIT_TAG=explicit_audit.TAG
 TAGS={43:compact,44:adaptive,45:multi,46:frequency,47:dictionary,48:higher,49:wide,50:wide_index,51:wide_context,52:compact_context,53:small_sparse,EXPLICIT_TAG:explicit}
 
 def versioned_extent(path):
@@ -46,6 +47,16 @@ def extent(path):
 
 def verify_prefix(reader,budget,*,explicit_only=False):
     require(reader.revision==4 and not reader.indexed and type(budget) is int and 0<=reader.total<=budget<2**64,"research layout/budget")
+    if explicit_only:
+        def check_record(section,note):
+            require(0<=section<len(reader.sections) and "sectionNotes" in reader.sections[section]
+                    and 0<len(note)<=ghx.MAX_NOTE,"invalid explicit record")
+            ghx.validate_note(ghx.decode_json(note))
+        report=explicit_audit.audit_blocks(
+            (reader.block_payload(i) for i in range(reader.block_count)),
+            reader.total,budget,record_check=check_record)
+        require(report["blocks"]==reader.block_count,"explicit block accounting")
+        return report
     h=hashlib.sha256();total=0;previous=-1
     for i in range(reader.block_count):
         tag,count,size,digest,payload=reader.block_payload(i)
@@ -103,6 +114,7 @@ class View(compressed.View):
             require(next(expected,None) is None,"missing embedded locators")
             self._stable()
             require(before==old.signature_path(path),"embedded source changed during verification")
+            self._prefix_report=report
             self.cached=None;self.page_cache=None;self.entropy_cache=None
         except BaseException:
             self.close();raise
