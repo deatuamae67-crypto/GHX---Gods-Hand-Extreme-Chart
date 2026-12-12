@@ -130,14 +130,14 @@ if(GHX_EXPLICIT_ID_RESEARCH)
     endif()
 endif()
 
-# Explicit-only GHXO v3 support is opt-in. Existing ordinal builds
+# Explicit-only GHXO v3..6 support is opt-in. Existing ordinal builds
 # do not gain an unconditional Brotli dependency.
-option(GHX_EXPLICIT_ORDINAL_RESEARCH "Enable GHXO v3 explicit-ID ordinal reader" OFF)
+option(GHX_EXPLICIT_ORDINAL_RESEARCH "Enable GHXO v3..6 explicit-ID ordinal reader" OFF)
 if(GHX_EXPLICIT_ORDINAL_RESEARCH)
     if(NOT GHX_ORDINAL_RESEARCH OR NOT GHX_EXPLICIT_ID_RESEARCH)
         message(FATAL_ERROR "GHX_EXPLICIT_ORDINAL_RESEARCH requires GHX_ORDINAL_RESEARCH and GHX_EXPLICIT_ID_RESEARCH")
     endif()
-    target_sources(ghx-ordinal-research-test PRIVATE src/explicit_id_research.cpp)
+    target_sources(ghx-ordinal-research-test PRIVATE src/explicit_id_research.cpp src/compact_global_ordinal.cpp)
     target_compile_definitions(ghx-ordinal-research-test PRIVATE GHX_ENABLE_EXPLICIT_ORDINAL=1)
     target_include_directories(ghx-ordinal-research-test PRIVATE "${ZSTD_INCLUDE_DIR}" "${BROTLI_INCLUDE_DIR}")
     target_link_libraries(ghx-ordinal-research-test PRIVATE BZip2::BZip2 LibLZMA::LibLZMA
