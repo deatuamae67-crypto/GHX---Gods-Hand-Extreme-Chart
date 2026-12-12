@@ -2,6 +2,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -18,7 +19,8 @@ public:
     ~ExplicitIdView();
     ExplicitIdView(const ExplicitIdView&) = delete;
     ExplicitIdView& operator=(const ExplicitIdView&) = delete;
-    void verify(std::string_view digest);
+    using Visitor = std::function<void(const Record&)>;
+    void verify(std::string_view digest, const Visitor& visitor = {});
     Record record_at(std::size_t ordinal);
     std::size_t rows() const noexcept;
     std::size_t stride() const noexcept;
