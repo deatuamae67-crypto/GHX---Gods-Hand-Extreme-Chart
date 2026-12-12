@@ -55,6 +55,10 @@ def run(n,kind,native=None,version=3):
             if version==4 and report['tag_counts'].get(55,0):
                 bad.write_bytes(wire[:-integrated.TRAILER.size]+integrated.TRAILER.pack(b'GHXO',3,a,index))
                 call(bad,n,False)
+            if version==5 and report['tag_counts'].get(56,0):
+                for older in (3,4):
+                    bad.write_bytes(wire[:-integrated.TRAILER.size]+integrated.TRAILER.pack(b'GHXO',older,a,index))
+                    call(bad,n,False)
         print(json.dumps(dict(fixture=kind,json_bytes=src.stat().st_size,
               framing_bytes=report["total_bytes"]-report["payload_bytes"],
               pack_seconds=pack_seconds,build_seconds=build_seconds,
@@ -65,7 +69,7 @@ if __name__=="__main__":
     p.add_argument("--notes",type=int,default=100000)
     p.add_argument("--kind",choices=("identical","alternating","rare","unique"),default="alternating")
     p.add_argument("--native",type=Path)
-    p.add_argument("--version",type=int,choices=(3,4),default=3)
+    p.add_argument("--version",type=int,choices=(3,4,5),default=3)
     a=p.parse_args()
     if not 2<=a.notes<=1000000:p.error("bounded benchmark")
     if a.kind=="unique" and a.notes>10000:p.error("unique benchmark budget")
