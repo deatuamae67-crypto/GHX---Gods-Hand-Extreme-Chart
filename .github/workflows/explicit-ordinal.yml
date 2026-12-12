@@ -8,6 +8,8 @@ on:
       - 'integrated_entropy_ordinal_research.py'
       - '*explicit*research.py'
       - 'tests/test_explicit_ordinal.py'
+      - 'tests/test_adaptive_explicit_profile.py'
+      - 'tests/test_adaptive_explicit_ordinal.py'
       - 'native/src/ordinal_research.cpp'
       - 'native/src/explicit_id_research.cpp'
       - 'native/include/ghx/explicit_id_research.hpp'
@@ -32,9 +34,12 @@ jobs:
       - run: cmake --build build/native --target ghx-ordinal-research-test
       - run: python -m unittest discover -s tests -p test_explicit_id_audit.py -v
       - run: python -m unittest discover -s tests -p test_explicit_ordinal.py -v
+      - run: python -m unittest discover -s tests -p 'test_adaptive_explicit*.py' -v
       - run: python -m unittest discover -s tests -p test_integrated_entropy_ordinal.py -v
       - run: python explicit_ordinal_benchmark.py --notes 100000 --kind alternating --native build/native/ghx-ordinal-research-test
       - run: python explicit_ordinal_benchmark.py --notes 6000 --kind unique --native build/native/ghx-ordinal-research-test
+      - run: python explicit_ordinal_benchmark.py --version 4 --notes 6000 --kind unique --native build/native/ghx-ordinal-research-test
+      - run: python explicit_ordinal_benchmark.py --version 4 --notes 100000 --kind identical --native build/native/ghx-ordinal-research-test
       - run: python explicit_ordinal_benchmark.py --notes 1000000 --kind identical --native build/native/ghx-ordinal-research-test
   windows:
     runs-on: windows-latest
@@ -72,9 +77,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -p test_explicit_ordinal.py -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s tests -p 'test_adaptive_explicit*.py' -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -p test_integrated_entropy_ordinal.py -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python explicit_ordinal_benchmark.py --notes 100000 --kind alternating --native build/native/ghx-ordinal-research-test.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python explicit_ordinal_benchmark.py --notes 6000 --kind unique --native build/native/ghx-ordinal-research-test.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python explicit_ordinal_benchmark.py --version 4 --notes 6000 --kind unique --native build/native/ghx-ordinal-research-test.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python explicit_ordinal_benchmark.py --version 4 --notes 100000 --kind identical --native build/native/ghx-ordinal-research-test.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
