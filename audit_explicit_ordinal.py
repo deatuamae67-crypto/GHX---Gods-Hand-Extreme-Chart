@@ -1,4 +1,4 @@
-"""Verify a GHXO v3 research archive and report physical/logical accounting."""
+"""Verify a GHXO v3/v4/v5 research archive and report physical/logical accounting."""
 import argparse
 import json
 import ghx
