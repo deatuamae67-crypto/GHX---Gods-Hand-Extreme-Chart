@@ -88,3 +88,90 @@ bit intervals after compression. External record-list eligibility
 is not established. All size results must distinguish payload from
 physical archive. No new physical size measurement claimed before
 the actual archive benchmark runs.
+
+## v0.122 — streaming explicit-ID audit and full physical accounting
+
+The Python GHE reader now offers an optional verification visitor.
+Like the C++ visitor, its records are provisional until verification
+returns successfully; visitor exceptions invalidate the verified flag.
+The GHE1..4 wire grammars are unchanged.
+
+The independent-of-container audit_blocks helper accepts a bounded
+sequence of physical block descriptors. It rejects every tag other
+than 54, wrong block counts and digests, missing/extra records,
+nonmonotonic section order, and inconsistent ID or payload accounting.
+It computes the ordered-record SHA-256 without materializing a full
+raw record block, retaining only the current bounded GHE4 payload,
+dictionary and ID page. It returns counts by ID width, exact logical
+ID bits, packed ID bytes, stored page bytes, dictionary, directory
+and header bytes. Optional per-record validation checks chart
+sections and JSON notes in the GHXO integration.
+
+GHXO v3 opening now uses this streaming audit rather than the
+full raw-block inverse. The final verified reader independently
+checks the builder's accounting before publication. View.audit()
+reports prefix framing, sidecar index, trailer and full file bytes
+in addition to payload components. audit_explicit_ordinal.py is a
+read-only JSON CLI for existing archives:
+
+    python audit_explicit_ordinal.py FILE.ghxo --max-notes 1000000
+
+An optional --expected-record-sha256 HEX checks a trusted ordered
+record digest from the original source; an archive's self-contained
+hashes alone establish consistency, not external authenticity.
+No output report is returned on a failed verification. Empty
+archives have no bits-per-note rate rather than a divide-by-zero.
+
+Local Linux/Python tests: 13 methods passed (11 prior GHE
+regressions and 2 new audit methods). Four mixed-width blocks of
+5003 records each, total 20012 records, checked visitor order,
+exact digest, byte accounting, ID widths 1/5/9, wrong tag/count/
+digest/order, missing records, budget and visitor failure.
+The test explicitly disables full record expansion while auditing.
+Exact tested and published Git blobs:
+- explicit_id_profile_research.py 16a810b9fc05c74854ed14192b8d466703aff5f5
+- explicit_id_audit_research.py df56cda1b38dbebe51639e9a92200cf0c70016b1
+- tests/test_explicit_id_audit.py 1dc47045fd970584bd833c14f98c43b16508a565
+
+Single local tracemalloc experiment: 100000 alternating records,
+1500000 raw bytes, GHE4 stride 65536, 73-byte payload (28 header,
+18 dictionary, 1 directory, 26 stored page bytes). Ordered record
+SHA-256 067590aee5a197cecbc32f97555a3750dfd04945be6ba57e560cd59c789e01ff.
+Expanded inverse peak Python-traced allocation 3056414 bytes,
+streaming audit 41759 bytes; elapsed 1.2755 s and 0.7269 s,
+respectively, in that single instrumented run. This excludes
+pre-existing inputs and native allocations, is not total RSS,
+and compares different tasks (full inverse plus verification vs
+verification/accounting without returning reconstructed raw bytes).
+No general speed or memory claim. The actual compressed payload
+does not change.
+
+Reproduce the measured comparison from repository root with native
+zstd/Brotli dependencies available:
+    PYTHONPATH=tests python - <<'PY'
+    import hashlib,tracemalloc,time
+    from test_explicit_id_profile import fixture
+    import compact_explicit_directory_research as c
+    import explicit_id_audit_research as a
+    raw,ids,keys=fixture(100000,2,'cycle')
+    wire,_=c.candidates(raw,(65536,))[0]
+    digest=hashlib.sha256(raw).digest()
+    for name,fn in [('expanded inverse',lambda:c.decode(wire,len(raw))),
+                    ('streaming audit',lambda:a.audit_blocks(
+                        [(54,len(ids),len(raw),digest,wire)],len(ids),len(ids)))]:
+        tracemalloc.start()
+        start=time.perf_counter()
+        result=fn()
+        print(name,tracemalloc.get_traced_memory()[1],time.perf_counter()-start)
+        tracemalloc.stop()
+    PY
+
+Physical GHXO v3 integration tests now require exact component
+accounting, no full raw expansion at opening, trusted digest
+rejection, report-copy isolation, and prior version segregation.
+Full checkout locally remains blocked by DNS. New integrated
+workflow 48978880153 and reference workflow 48978880084 were queued
+when inspected; the previous GHE4/native/v3 workflows were also
+queued. No complete physical file size or million-note result is
+claimed for the pending benchmarks. No native production dispatch,
+new codec, engine modifications, or external eligibility claim.
