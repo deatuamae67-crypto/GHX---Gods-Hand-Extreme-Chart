@@ -9,6 +9,8 @@ on:
       - '*explicit*research.py'
       - 'tests/test_explicit_ordinal.py'
       - 'tests/test_adaptive_explicit_profile.py'
+      - 'tests/test_adaptive_explicit_pages.py'
+      - 'tests/test_adaptive_explicit_page_ordinal.py'
       - 'tests/test_adaptive_explicit_ordinal.py'
       - 'tests/test_adaptive_ghe6_profile.py'
       - 'tests/test_adaptive_ghe6_ordinal.py'
@@ -45,6 +47,7 @@ jobs:
       - run: python explicit_ordinal_benchmark.py --version 4 --notes 100000 --kind identical --native build/native/ghx-ordinal-research-test
       - run: python explicit_ordinal_benchmark.py --version 5 --notes 100000 --kind identical --native build/native/ghx-ordinal-research-test
       - run: python explicit_ordinal_benchmark.py --version 5 --notes 6000 --kind unique --native build/native/ghx-ordinal-research-test
+      - run: python explicit_ordinal_benchmark.py --version 5 --notes 6000 --kind unique --local-stride auto --max-page-bytes 2048 --native build/native/ghx-ordinal-research-test
       - run: python explicit_ordinal_benchmark.py --notes 1000000 --kind identical --native build/native/ghx-ordinal-research-test
   windows:
     runs-on: windows-latest
@@ -99,4 +102,6 @@ jobs:
           python explicit_ordinal_benchmark.py --version 5 --notes 100000 --kind identical --native build/native/ghx-ordinal-research-test.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python explicit_ordinal_benchmark.py --version 5 --notes 6000 --kind unique --native build/native/ghx-ordinal-research-test.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python explicit_ordinal_benchmark.py --version 5 --notes 6000 --kind unique --local-stride auto --max-page-bytes 2048 --native build/native/ghx-ordinal-research-test.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
