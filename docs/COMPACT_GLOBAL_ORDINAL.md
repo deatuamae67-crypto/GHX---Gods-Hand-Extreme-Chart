@@ -156,3 +156,82 @@ direct compilation, not a complete repository checkout. GHO2
 writer equivalence in the real repository also remains pending.
 No wire changes, production dispatch, embedded GHXO revision,
 whole-chart benchmark, engine/fork change or external approval.
+
+## v0.135 — optional GHXO v6 integration
+
+GHXO v6 uses the same revision-4 GHX note prefix as v5,
+the GHO3 index, and the same 24-byte GHXO trailer layout
+with version 6. It permits exactly the v5 note block tags
+54/55/56, with matching GHE4/5/6 magic. No new note codec
+or repetition grammar. Older GHXO versions retain GHO2;
+v6 requires GHO3. Note selection in v6 uses the v5 policy.
+The default writer is still v3. To select the new format:
+    explicit_ordinal_research.build(source, destination, version=6)
+
+The Python global view validates all prefix notes and
+their ordered digest, computes the actual prefix SHA-256,
+and verifies GHO3 against source block counts and every
+expected locator before lookup. It delegates global
+locator queries to the compact view. The bounded Slice
+class now exposes tell() and lives in ordinal_slice.py;
+the existing import path is retained for compatibility.
+
+The opt-in native GHXO reader supports v6 under the
+existing explicit ordinal build option. It first validates
+the physical note prefix and ordered record digest, then
+validates GHO3 against a second streaming sequence of
+locators derived from physical block headers. The new
+index does not determine the expected locator sequence.
+The original local GHE lookup and global scan bounds
+remain unchanged. Full verification still processes all
+notes and is not constant time.
+
+Metadata-only upgrade:
+    python upgrade_compact_ordinal.py old-v5.ghxo new-v6.ghxo
+This command is designed to copy the original prefix
+unchanged, build a GHO3 index with the same stride, fully
+verify both archives, cross-check note counts and byte
+accounting, and publish only a strictly smaller file.
+It retains the original file and rejects an existing
+destination. No note encoder is called. Direct v6
+encoding need not improve every possible complete file;
+the upgrade command explicitly enforces strict shrinkage.
+
+### Actual local verification
+
+The four standalone GHO3 Python tests passed again.
+Two new embedded-slice Python tests passed. A synthetic
+eight-block locator sequence with 306 entries was
+written at actual physical offsets 4093 and 4294971389
+(4 GiB + 4093) followed by a 24-byte v6 trailer.
+The latter used a sparse POSIX file; it is not a real
+4 GiB chart. The index sizes were 157 and 160 bytes
+respectively (different source-extent varint lengths).
+Python checked every locator and slice-end isolation.
+The already compiled C++ GHO3 test returned all 612
+locators across the two offsets, with byte-exact results.
+The same native checks passed under UBSan. No additional
+errors were reported. Counts do not double the UBSan
+rerun. These tests use synthetic binding hashes and
+metadata, not a fully validated GHX note prefix.
+
+Exact locally tested and published blobs:
+- ordinal_slice.py 623f3cc77080acd7eeda8f120d7250f4fb2b295e
+- tests/test_gho3_embedded_slice.py 6021219b7a9ffcf02bfc81506745592b65f1d525
+
+The full-file test is configured to compare v5/v6
+prefix bytes, direct encoding and metadata-only
+upgrade, exact source occurrence audit, all global
+locator bucket boundaries, version/index mismatch,
+corruption, note-budget and destination rejection,
+using 100000 identical and 6000 unique notes. Native
+complete archive parity is also configured. These
+tests were NOT run locally because a complete repository
+checkout remains unavailable (GitHub DNS failure).
+The new global C++ integration was not compiled
+locally; only the standalone GHO3 reader was tested.
+CI 49003037900 (slice/native) and 49003044127
+(complete GHXO) were queued when inspected, as were
+previous full integration gates. No measured complete
+archive improvement, production promotion, external
+approval or engine/fork change claimed.
