@@ -55,15 +55,15 @@ def verify_prefix(reader,budget):
 class View(compressed.View):
     """Fully verify on open; query compressed source and index in place."""
     def __init__(self,path,max_notes=ghx.DEFAULT_LIMIT):
-        before=old.signature(os.stat(path))
+        before=old.signature_path(path)
         a,n=extent(path)
         self.reader=paged.PagedReader(path,logical_size=a)
         self.index=None
         try:
             self.index=Slice(path,a,n)
-            self.source_signature=old.signature(os.fstat(self.reader.file.fileno()))
-            self.index_signature=old.signature(os.fstat(self.index.fileno()))
-            require(before==self.source_signature==self.index_signature==old.signature(os.stat(path)),
+            self.source_signature=old.signature_fd(self.reader.file.fileno())
+            self.index_signature=old.signature_fd(self.index.fileno())
+            require(before==self.source_signature==self.index_signature==old.signature_path(path),
                     "embedded ordinal source identity")
             magic,self.stride,self.total,self.blocks,source_size,source_hash,self.record_hash=compressed.HEADER.unpack(
                 ghx.exact_read(self.index,compressed.HEADER.size))
@@ -90,7 +90,7 @@ class View(compressed.View):
                     require(next(expected,None)==compressed.ENTRY.pack(*pair),"embedded locator mismatch")
             require(next(expected,None) is None,"missing embedded locators")
             self._stable()
-            require(before==old.signature(os.stat(path)),"embedded source changed during verification")
+            require(before==old.signature_path(path),"embedded source changed during verification")
             self.cached=None;self.page_cache=None;self.entropy_cache=None
         except BaseException:
             self.close();raise
@@ -153,7 +153,7 @@ def build(source,destination,global_stride=4096,local_stride=4096,max_notes=ghx.
                     spool.append(out.tell(),None)
                     paged.write_block(out,tag,count,size,digest,payload,True)
                 spool.finish(out,reader.root_chart,reader.total)
-            require(before==old.signature(os.stat(source)),"source changed")
+            require(before==old.signature_path(source),"source changed")
             chart=ghx.encode_json(reader.root_chart);total=reader.total
         a=prefix.stat().st_size
         with paged.PagedReader(prefix) as reader,index.open("wb") as out:
