@@ -11,6 +11,8 @@ import compact_entropy_index_research as compact
 import adaptive_entropy_index_research as adaptive
 import indexed_multisymbol_entropy_research as multi
 import higher_order_entropy_research as higher
+import wide_entropy_research as wide
+import compact_wide_index_research as wide_index
 from higher_order_entropy_benchmark import debruijn
 
 class IntegratedEntropyOrdinal(unittest.TestCase):
@@ -45,13 +47,13 @@ class IntegratedEntropyOrdinal(unittest.TestCase):
     def test_fallback(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);src=root/"src.json";base=root/"base.ghx";dest=root/"indexed.ghx"
-            notes=[b"[%d,1,0]"%i for i in range(300)]
+            notes=[b"[%d,1,0]"%i for i in range(4097)]
             src.write_bytes(b'{"song":{"notes":[{"sectionNotes":['+b",".join(notes)+b']}]}}')
-            paged.pack(src,base,"fast",65536,16,False,len(notes),False,True)
+            paged.pack(src,base,"fast",8388608,16,False,len(notes),False,True)
             report=r.build(base,dest,256,256,len(notes),True)
             self.assertEqual(report["indexed_blocks"],0)
             with r.View(dest,len(notes)) as view:
-                self.assertEqual(view.record_at(299),(0,notes[-1]))
+                self.assertEqual(view.record_at(len(notes)-1),(0,notes[-1]))
                 self.assertIsNotNone(view.cached)
     def test_multisymbol_indexed_query(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -86,6 +88,23 @@ class IntegratedEntropyOrdinal(unittest.TestCase):
                 self.assertTrue(all(view.reader.block_payload(i)[0]==48 for i in range(view.blocks)))
                 with patch.object(view.reader,"decode_payload",side_effect=AssertionError("raw expansion")), \
                      patch.object(higher.View,"verify",side_effect=AssertionError("full entropy verification")):
+                    for i in (0,255,256,4095,4096,len(notes)-1):
+                        self.assertEqual(view.record_at(i),(0,notes[i]))
+                    self.assertIsNone(view.cached)
+    def test_wide_alphabet_query(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);src=root/"src.json";base=root/"base.ghx";dest=root/"indexed.ghx"
+            notes=[b"[%d,1,0]"%(i%1024) for i in range(10000)]
+            src.write_bytes(b'{"song":{"notes":[{"sectionNotes":['+b",".join(notes)+b']}]}}')
+            expected=hashlib.sha256(b"".join(ghx.RECORD.pack(0,len(n))+n for n in notes)).hexdigest()
+            paged.pack(src,base,"fast",8388608,16,False,len(notes),False,True)
+            report=r.build(base,dest,256,256,len(notes),True)
+            self.assertEqual(report["indexed_notes"],len(notes))
+            self.assertEqual(report["record_sha256"],expected)
+            with r.View(dest,len(notes)) as view:
+                self.assertEqual(view.reader.block_payload(0)[0],50)
+                with patch.object(view.reader,"decode_payload",side_effect=AssertionError("raw expansion")), \
+                     patch.object(wide.View,"verify",side_effect=AssertionError("full wide verification")):
                     for i in (0,255,256,4095,4096,len(notes)-1):
                         self.assertEqual(view.record_at(i),(0,notes[i]))
                     self.assertIsNone(view.cached)
