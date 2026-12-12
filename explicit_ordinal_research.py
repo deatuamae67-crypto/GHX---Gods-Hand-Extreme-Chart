@@ -1,4 +1,4 @@
-"""GHXO v3/v4: every physical note block uses explicit fixed-width IDs.
+"""GHXO v3/v4/v5: every physical note block uses explicit fixed-width IDs.
 
 Reblock contiguous source records when necessary. No fallback to joint
 entropy or count-based note grammars. This remains a research wrapper.
@@ -17,6 +17,7 @@ import explicit_id_audit_research as audit
 
 VERSION=3
 ADAPTIVE_VERSION=4
+COMPACT_HEADER_VERSION=5
 TAG=integrated.EXPLICIT_TAG
 RAW_TARGET=4<<20
 KEY_LIMIT=4096
@@ -42,9 +43,9 @@ def chunks(raw):
 
 class View(integrated.View):
     def __init__(self,path,max_notes=ghx.DEFAULT_LIMIT):
-        require(integrated.versioned_extent(path)[0] in (VERSION,ADAPTIVE_VERSION),"explicit profile required")
+        require(integrated.versioned_extent(path)[0] in (VERSION,ADAPTIVE_VERSION,COMPACT_HEADER_VERSION),"explicit profile required")
         super().__init__(path,max_notes)
-        if self.version not in (VERSION,ADAPTIVE_VERSION):
+        if self.version not in (VERSION,ADAPTIVE_VERSION,COMPACT_HEADER_VERSION):
             self.close()
             raise ValueError("explicit profile changed")
 
@@ -67,7 +68,7 @@ class View(integrated.View):
 
 
 def build(source,destination,global_stride=4096,local_stride=65536,max_notes=ghx.DEFAULT_LIMIT,*,version=VERSION):
-    require(type(version) is int and version in (VERSION,ADAPTIVE_VERSION),"explicit version")
+    require(type(version) is int and version in (VERSION,ADAPTIVE_VERSION,COMPACT_HEADER_VERSION),"explicit version")
     require(global_stride in old.STRIDES and local_stride in explicit.STRIDES,"explicit stride")
     ghx.distinct(source,destination);dest=Path(destination)
     require(not dest.exists() and not dest.is_symlink(),"destination exists")
@@ -90,7 +91,7 @@ def build(source,destination,global_stride=4096,local_stride=65536,max_notes=ghx
                         require(bool(choices),"no eligible explicit payload")
                         wire,meta=min(choices,key=lambda p:len(p[0]))
                         require(meta["explicit_ids"]==rows and meta["logical_id_bits"]>=rows,"explicit ID accounting")
-                        selected_tag,wire=audit.select_payload(wire,len(part),allow_ghe5=version==ADAPTIVE_VERSION)
+                        selected_tag,wire=audit.select_payload(wire,len(part),allow_ghe5=version>=ADAPTIVE_VERSION,allow_ghe6=version==COMPACT_HEADER_VERSION)
                         spool.append(out.tell(),None)
                         paged.write_block(out,selected_tag,rows,len(part),ghx.digest(part),wire,True)
                         blocks+=1;found+=rows;total+=rows
@@ -103,7 +104,7 @@ def build(source,destination,global_stride=4096,local_stride=65536,max_notes=ghx
             chart=ghx.encode_json(reader.root_chart)
         a=prefix.stat().st_size
         with paged.PagedReader(prefix) as reader,index.open("wb") as out:
-            report=integrated.verify_prefix(reader,max_notes,explicit_only=True,allow_ghe5=version==ADAPTIVE_VERSION)
+            report=integrated.verify_prefix(reader,max_notes,explicit_only=True,allow_ghe5=version>=ADAPTIVE_VERSION,allow_ghe6=version==COMPACT_HEADER_VERSION)
             require(report["record_sha256"]==records.hex() and ghx.encode_json(reader.root_chart)==chart
                     and reader.block_count==blocks,"explicit source identity")
             out.write(compressed.HEADER.pack(compressed.MAGIC,global_stride,total,blocks,a,old.fingerprint(reader.file),records))
