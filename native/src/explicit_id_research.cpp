@@ -122,7 +122,7 @@ void append32(std::string& out,U n) {
     for(unsigned j=0;j<4;++j)out.push_back(char((n>>(8*j))&255));
 }
 std::string dictionary_component(unsigned version,unsigned mode,V data,std::size_t size,std::size_t k) {
-    if(version!=5 || !(mode&128))return component(version,mode,data,size);
+    if(version<5 || !(mode&128))return component(version,mode,data,size);
     need(size<=max_block && k>=1 && k<=4096 && size>=9*k && data.size()>1 && data.size()<=size,"dictionary transform extent");
     Cursor c{data};auto variant=c.get(1);need(variant<=1,"dictionary transform");
     unsigned codec=mode&127;std::string expanded;V plain;
@@ -171,11 +171,21 @@ struct ExplicitIdView::Impl {
     }
     std::size_t count(std::size_t p) const {return std::min(stride,rows-p*stride);}
     void parse(){
-        need(expected>0 && expected<=max_block && wire.size()>=28 && wire.size()<=max_block,"explicit frame extent");
+        need(expected>0 && expected<=max_block && wire.size()>=4 && wire.size()<=max_block,"explicit frame extent");
         Cursor c{wire};auto magic=c.take(4);
-        need(magic.substr(0,3)=="GHE" && magic[3]>='1' && magic[3]<='5',"explicit magic");
-        version=unsigned(magic[3]-'0');width=unsigned(c.get(1));auto dm=unsigned(c.get(1));auto k=c.get(2);
-        rows=std::size_t(c.get(4));stride=std::size_t(c.get(4));auto dr=c.get(4),dn=c.get(4),sn=c.get(4);
+        need(magic.substr(0,3)=="GHE" && magic[3]>='1' && magic[3]<='6',"explicit magic");
+        version=unsigned(magic[3]-'0');
+        unsigned dm;U k,dr,dn,sn;
+        if(version==6){
+            dm=unsigned(c.get(1));auto stride_id=c.get(1);
+            need(stride_id<5,"compact header stride");stride=std::size_t(256)<<(2*stride_id);
+            k=dictionary_var(c);need(k>=1 && k<=4096,"compact header alphabet");
+            width=std::max(1u,bits(k-1));rows=std::size_t(dictionary_var(c));
+            dr=dictionary_var(c);dn=dictionary_var(c);sn=dictionary_var(c);
+        }else{
+            width=unsigned(c.get(1));dm=unsigned(c.get(1));k=c.get(2);
+            rows=std::size_t(c.get(4));stride=std::size_t(c.get(4));dr=c.get(4);dn=c.get(4);sn=c.get(4);
+        }
         need(k>=1 && k<=4096 && width==std::max(1u,bits(k-1)),"explicit alphabet");
         need(stride==256 || stride==1024 || stride==4096 || stride==16384 || (version>=2 && stride==65536),"page stride");
         need(k<=rows && rows<=expected/9 && 9*k<=dr && dr<=expected && dn>0 && dn<=dr && sn>=2 && sn<=max_block,"explicit bounds");
