@@ -7,6 +7,7 @@ import ghx
 import ghx_paged as paged
 import explicit_ordinal_research as explicit
 import select_explicit_partition as select
+import explicit_partition_search as search
 import audit_explicit_ordinal as audit
 import extended_explicit_id_research as codecs
 
@@ -38,6 +39,20 @@ class ExplicitPartitionArchive(unittest.TestCase):
                         self.assertTrue(audit.check_occurrences(view,source,n)["source_match"])
                         for i in (0,255,256,4095,4096,n-1):self.assertEqual(view.record_at(i),(0,notes[i]))
                 if kind=="identical":self.assertLess(b["blocks"],a["blocks"])
+                grid=root/"grid.ghxo"
+                result=select.build(base,grid,version=6,max_notes=n,search_grid=True)
+                self.assertEqual(len(result["policy_trials"]),8)
+                self.assertEqual([item["policy"] for item in result["policy_trials"]],[policy.settings() for policy in search.GRID])
+                self.assertEqual(result["legacy_bytes"],a["total_bytes"])
+                self.assertEqual(result["merged_bytes"],b["total_bytes"])
+                self.assertEqual(result["selected_policy"],search.winner([item["total_bytes"] for item in result["policy_trials"]]))
+                self.assertLessEqual(result["total_bytes"],c["total_bytes"])
+                self.assertEqual(result["total_bytes"],grid.stat().st_size)
+                with explicit.View(grid,n) as view:
+                    self.assertTrue(audit.check_occurrences(view,source,n)["source_match"])
+                    self.assertEqual(view.record_hash.hex(),digest)
+                with self.assertRaises(ValueError):select.build(base,root/"bad-grid",search_grid=True,key_limit=256)
+                self.assertFalse((root/"bad-grid").exists())
                 for args in (dict(raw_target=8),dict(key_limit=0),dict(merge_source_blocks=1)):
                     bad=root/"bad.ghxo"
                     with self.assertRaises(ValueError):explicit.build(base,bad,version=6,max_notes=n,**args)
