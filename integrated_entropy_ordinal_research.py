@@ -10,6 +10,7 @@ import ghx_paged as paged
 import validate_paged
 import ordinal_index_research as old
 import compressed_ordinal_index_research as compressed
+import compact_global_ordinal_research as compact_global
 import embedded_ordinal_index_research as embedded
 import compact_entropy_index_research as compact
 import adaptive_entropy_index_research as adaptive
@@ -38,11 +39,11 @@ TAGS={43:compact,44:adaptive,45:multi,46:frequency,47:dictionary,48:higher,49:wi
 
 def versioned_extent(path):
     size=Path(path).stat().st_size
-    require(size>=60+136+TRAILER.size,"short research archive")
+    require(size>=60+105+TRAILER.size,"short research archive")
     with open(path,"rb") as f:
         f.seek(size-TRAILER.size)
         tag,v,a,n=TRAILER.unpack(ghx.exact_read(f,TRAILER.size))
-    require(tag==b"GHXO" and v in (2,3,4,5) and a>=60 and n>=136 and a+n+TRAILER.size==size,"research trailer")
+    require(tag==b"GHXO" and v in (2,3,4,5,6) and a>=60 and n>=(105 if v==6 else 136) and a+n+TRAILER.size==size,"research trailer")
     return v,a,n
 
 def extent(path):
@@ -92,36 +93,62 @@ class View(compressed.View):
             self.index_signature=old.signature_fd(self.index.fileno())
             require(before==self.source_signature==self.index_signature==old.signature_path(path),
                     "embedded ordinal source identity")
-            magic,self.stride,self.total,self.blocks,source_size,source_hash,self.record_hash=compressed.HEADER.unpack(
-                ghx.exact_read(self.index,compressed.HEADER.size))
-            require(magic==compressed.MAGIC and self.stride in old.STRIDES,"invalid embedded index header")
-            require(source_size==a and self.total==self.reader.total and self.blocks==self.reader.block_count,"embedded ordinal source counters")
-            self.entries=(self.total+self.stride-1)//self.stride
-            self.pages=(self.entries+compressed.PAGE_ROWS-1)//compressed.PAGE_ROWS
-            self.directory=n-old.DIGEST-(self.pages+1)*compressed.U64.size
-            require(self.directory>=compressed.HEADER.size,"embedded locator directory extent")
-            report=verify_prefix(self.reader,max_notes,explicit_only=self.version in (3,4,5),allow_ghe5=self.version>=4,allow_ghe6=self.version==5)
+            report=verify_prefix(self.reader,max_notes,explicit_only=self.version>=3,allow_ghe5=self.version>=4,allow_ghe6=self.version>=5)
             digest=prefix_hash(self.reader.file,a)
-            require(source_hash==digest and self.record_hash==bytes.fromhex(report["record_sha256"])
-                    and report["actual_notes"]==self.total,"embedded source binding")
-            self.archive_size=a;self.sidecar_size=n;self.archive_hash=digest
-            self.index.seek(compressed.HEADER.size);h=hashlib.sha256()
-            left=n-compressed.HEADER.size-old.DIGEST
-            while left:
-                chunk=ghx.exact_read(self.index,min(left,old.CHUNK));h.update(chunk);left-=len(chunk)
-            require(ghx.exact_read(self.index,old.DIGEST)==h.digest(),"embedded index digest")
-            require(self.offset(0)==compressed.HEADER.size and self.offset(self.pages)==self.directory,"embedded directory boundaries")
-            expected=iter(old.points(self.reader,self.stride))
-            for page in range(self.pages):
-                for pair in self.read_page(page):
-                    require(next(expected,None)==compressed.ENTRY.pack(*pair),"embedded locator mismatch")
-            require(next(expected,None) is None,"missing embedded locators")
+            self.compact_index=None
+            if self.version==6:
+                idx=compact_global.View(self.index,n)
+                idx.verify(old.points(self.reader,idx.stride),source_hash=digest,
+                           record_hash=bytes.fromhex(report["record_sha256"]),
+                           total=self.reader.total,blocks=self.reader.block_count,source_size=a)
+                self.compact_index=idx
+                self.stride,self.total,self.blocks=idx.stride,idx.total,idx.blocks
+                self.record_hash=idx.record_hash
+                self.entries,self.pages=idx.entries,idx.pages
+                self.directory=idx.directory
+                self.archive_size=a;self.sidecar_size=n;self.archive_hash=digest
+            else:
+                magic,self.stride,self.total,self.blocks,source_size,source_hash,self.record_hash=compressed.HEADER.unpack(
+                    ghx.exact_read(self.index,compressed.HEADER.size))
+                require(magic==compressed.MAGIC and self.stride in old.STRIDES,"invalid embedded index header")
+                require(source_size==a and self.total==self.reader.total and self.blocks==self.reader.block_count,"embedded ordinal source counters")
+                self.entries=(self.total+self.stride-1)//self.stride
+                self.pages=(self.entries+compressed.PAGE_ROWS-1)//compressed.PAGE_ROWS
+                self.directory=n-old.DIGEST-(self.pages+1)*compressed.U64.size
+                require(self.directory>=compressed.HEADER.size,"embedded locator directory extent")
+                require(source_hash==digest and self.record_hash==bytes.fromhex(report["record_sha256"])
+                        and report["actual_notes"]==self.total,"embedded source binding")
+                self.archive_size=a;self.sidecar_size=n;self.archive_hash=digest
+                self.index.seek(compressed.HEADER.size);h=hashlib.sha256()
+                left=n-compressed.HEADER.size-old.DIGEST
+                while left:
+                    chunk=ghx.exact_read(self.index,min(left,old.CHUNK));h.update(chunk);left-=len(chunk)
+                require(ghx.exact_read(self.index,old.DIGEST)==h.digest(),"embedded index digest")
+                require(self.offset(0)==compressed.HEADER.size and self.offset(self.pages)==self.directory,"embedded directory boundaries")
+                expected=iter(old.points(self.reader,self.stride))
+                for page in range(self.pages):
+                    for pair in self.read_page(page):
+                        require(next(expected,None)==compressed.ENTRY.pack(*pair),"embedded locator mismatch")
+                require(next(expected,None) is None,"missing embedded locators")
             self._stable()
             require(before==old.signature_path(path),"embedded source changed during verification")
             self._prefix_report=report
             self.cached=None;self.page_cache=None;self.entropy_cache=None
         except BaseException:
             self.close();raise
+
+    def offset(self,i):
+        if self.compact_index is not None:
+            return self.compact_index.header_size+self.compact_index.offset(i)
+        return super().offset(i)
+
+    def read_page(self,i):
+        if self.compact_index is not None:return self.compact_index.read_page(i)
+        return super().read_page(i)
+
+    def locator(self,bucket):
+        if self.compact_index is not None:return self.compact_index.locator(bucket)
+        return super().locator(bucket)
 
     def record_at(self,i):
         if type(i) is not int or not 0<=i<self.total:raise IndexError("note ordinal")
