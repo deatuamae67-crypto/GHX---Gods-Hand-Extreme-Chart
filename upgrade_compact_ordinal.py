@@ -13,12 +13,13 @@ import compact_global_ordinal_research as compact
 require=old.require
 
 
-def upgrade(source,destination,max_notes=ghx.DEFAULT_LIMIT):
+def upgrade(source,destination,max_notes=ghx.DEFAULT_LIMIT,*,index_search='standard'):
     """Preserve the entire note prefix and publish only a strictly smaller file.
 
     This is metadata-only migration; the note prefix is not re-encoded.
     The original archive is retained and both views are fully verified.
     """
+    require(index_search in ('standard','tuned'),'index compression search')
     dest=Path(destination);ghx.distinct(source,dest)
     require(not dest.exists() and not dest.is_symlink(),"destination exists")
     with explicit.View(source,max_notes) as before, tempfile.TemporaryDirectory(prefix=".ghxo-index-",dir=dest.parent) as tmp:
@@ -28,7 +29,7 @@ def upgrade(source,destination,max_notes=ghx.DEFAULT_LIMIT):
         with index.open("wb") as out:
             report=compact.write_index(out,old.points(before.reader,before.stride),
                 stride=before.stride,total=before.total,blocks=before.blocks,source_size=prefix,
-                source_hash=before.archive_hash,record_hash=before.record_hash)
+                source_hash=before.archive_hash,record_hash=before.record_hash,compression_search=index_search)
         n=index.stat().st_size
         require(n==report["index_bytes"] and n<before.sidecar_size,"compact index did not strictly shrink")
         with candidate.open("wb") as out:
@@ -55,8 +56,9 @@ def upgrade(source,destination,max_notes=ghx.DEFAULT_LIMIT):
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("source");p.add_argument("destination");p.add_argument("--max-notes",type=int,default=ghx.DEFAULT_LIMIT)
+    p.add_argument('--index-search',choices=('standard','tuned'),default='standard')
     a=p.parse_args()
-    print(json.dumps(upgrade(a.source,a.destination,a.max_notes),indent=2,sort_keys=True))
+    print(json.dumps(upgrade(a.source,a.destination,a.max_notes,index_search=a.index_search),indent=2,sort_keys=True))
 
 
 if __name__=="__main__":main()
