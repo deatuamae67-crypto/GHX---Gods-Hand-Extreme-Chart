@@ -60,9 +60,9 @@ def decode(wire, expected):
     return e.decode_view(View(wire, expected))
 
 
-def candidates(raw, strides=STRIDES):
+def candidates(raw, strides=STRIDES, *, compressor=None):
     digest = hashlib.sha256(raw).digest(); result = []
-    for parent, meta in x.candidates(raw, strides):
+    for parent, meta in x.candidates(raw, strides, compressor=compressor):
         wire = compact(parent, len(raw)); v = View(wire, len(raw))
         v.verify(digest)
         e.require(decode(wire, len(raw)) == raw, 'inverse mismatch')
