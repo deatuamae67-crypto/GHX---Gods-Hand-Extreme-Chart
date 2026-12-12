@@ -75,7 +75,7 @@ def tuned_zlib(data):
     return best
 
 
-def encode_page(raw, *, compact=True, tuned=False):
+def encode_page(raw, *, compact=True, tuned=False, alternate=None):
     require(0 < len(raw) <= ROWS*ENTRY.size and len(raw)%ENTRY.size == 0, 'locator page extent')
     rows = list(ENTRY.iter_unpack(raw)); n = len(rows)
     a = b = 0; delta = bytearray()
@@ -92,6 +92,10 @@ def encode_page(raw, *, compact=True, tuned=False):
         for mode,body in ((1,raw),(3,delta)):
             candidate=bytes((mode,))+tuned_zlib(body)
             if len(candidate)<len(best):best=candidate
+    if alternate is not None:
+        for mode,body in ((1,raw),(3,bytes(delta))):
+            for codec,_,wire in alternate(body):
+                if codec==1 and len(wire)+1<len(best):best=bytes((mode,))+wire
     return best
 
 
@@ -141,7 +145,12 @@ def dir_shape(pages, data_size):
 
 def write_index(out, entries, *, stride,total,blocks,source_size,source_hash,record_hash,compression_search="standard"):
     """Write sequentially; spool page data and internal offsets, not all locators."""
-    require(compression_search in ("standard","tuned"),"index compression search")
+    require(compression_search in ("standard","tuned","libdeflate"),"index compression search")
+    alternate=None
+    if compression_search=="libdeflate":
+        import alternate_deflate_research as backend
+        lib=backend.library()
+        alternate=lambda raw:backend.variants(raw,lib)
     expected,pages=dimensions(stride,total,blocks,source_size)
     require(isinstance(source_hash,bytes) and isinstance(record_hash,bytes) and len(source_hash)==len(record_hash)==DIGEST,'hash extent')
     count=0; page=bytearray(); modes={}; previous=(0,0)
@@ -149,7 +158,7 @@ def write_index(out, entries, *, stride,total,blocks,source_size,source_hash,rec
         def flush():
             if not page:return
             if data.tell():offsets.write(U64.pack(data.tell()))
-            wire=encode_page(bytes(page),tuned=compression_search=="tuned")
+            wire=encode_page(bytes(page),tuned=compression_search!="standard",alternate=alternate)
             require(decode_page(wire,len(page)//ENTRY.size)==list(ENTRY.iter_unpack(page)),'page inverse')
             data.write(wire);modes[wire[0]]=modes.get(wire[0],0)+1;page.clear()
         for item in entries:
