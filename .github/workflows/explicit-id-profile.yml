@@ -1,0 +1,26 @@
+name: GHX explicit ID profile research
+on:
+  push:
+    paths:
+      - 'explicit_id_profile*.py'
+      - 'tests/test_explicit_id_profile.py'
+      - '.github/workflows/explicit-id-profile.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  research:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s tests -p test_explicit_id_profile.py -v
+      - shell: bash
+        run: PYTHONPATH=tests python explicit_id_profile_benchmark.py
