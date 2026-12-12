@@ -26,7 +26,8 @@ import wide_entropy_research as wide
 import compact_wide_index_research as wide_index
 import wide_context_entropy_research as wide_context
 import compact_context_models_research as compact_context
-TAGS={43:compact,44:adaptive,45:multi,46:frequency,47:dictionary,48:higher,49:wide,50:wide_index,51:wide_context,52:compact_context}
+import small_sparse_entropy_research as small_sparse
+TAGS={43:compact,44:adaptive,45:multi,46:frequency,47:dictionary,48:higher,49:wide,50:wide_index,51:wide_context,52:compact_context,53:small_sparse}
 
 def extent(path):
     size=Path(path).stat().st_size
@@ -160,6 +161,8 @@ def build(source,destination,global_stride=4096,local_stride=4096,max_notes=ghx.
                         item=compact_context.compact(w,size)
                         if item is not None and len(item[0])<len(w):
                             choices.append((len(item[0]),52,item[0]))
+                    for w,_ in small_sparse.candidates(raw,(local_stride,)):
+                        choices.append((len(w),53,w))
                     if choices:
                         length,t,w=min(choices)
                         if force_indexed or length<len(payload):
