@@ -235,3 +235,82 @@ CI 49003037900 (slice/native) and 49003044127
 previous full integration gates. No measured complete
 archive improvement, production promotion, external
 approval or engine/fork change claimed.
+
+## v0.137 — optional GHO3 zlib parameter search
+
+The GHO3 writer accepts compression_search='tuned'; the
+default remains 'standard', preserving existing bytes. In
+tuned mode, the existing page candidate remains a baseline.
+18 additional zlib parameter configurations are considered
+for each of the ordinary raw-locator and delta-locator byte
+streams (modes 1 and 3). They vary level, strategy, window
+and memory level. Only strict size improvements replace
+the current best page. The writer still decodes and compares
+each chosen page with its source locators. No new mode,
+wire revision, note encoding, or reader change. The full
+index size cannot increase: page data shrinks or stays
+unchanged, as do the directory bit width and the encoded
+page-data extent. In equal-size cases the old bytes remain.
+
+The v6 builder exposes index_search='tuned' separately from
+note compression_search. Older versions reject the option.
+The v5-to-v6 migration CLI and complete archive benchmark
+also expose --index-search tuned. These wrapper changes are
+configured for integration testing, not verified locally.
+
+### Actual local results (zlib 1.3.1)
+
+13 Python unittest methods passed (10 previous GHO3/slice/
+trailer tests and three new tests). 15 paired index trials
+using five synthetic block-count fixtures at three strides:
+
+| Fixture | Stride | Standard B | Tuned B |
+|---|---:|---:|---:|
+| empty | 256/1024/4096 | 105 | 105 |
+| single block | 256 | 119 | 119 |
+| single block | 1024 | 113 | 113 |
+| single block | 4096 | 113 | 113 |
+| equal blocks | 256 | 508 | 508 |
+| equal blocks | 1024 | 205 | 205 |
+| equal blocks | 4096 | 130 | 130 |
+| variable blocks | 256 | 30202 | 30200 |
+| variable blocks | 1024 | 19331 | 19320 |
+| variable blocks | 4096 | 13766 | 13263 |
+| clustered blocks | 256 | 4785 | 4785 |
+| clustered blocks | 1024 | 1227 | 1227 |
+| clustered blocks | 4096 | 397 | 397 |
+
+Three improvements, twelve byte-identical ties. Aggregate
+index bytes 71211 -> 70695 (516 B saved); largest single
+reduction 503 B (3.65%). Single local writer timings,
+including page inverse validation but not later full index
+verification, total 0.548 -> 2.120 s across the 15 cases.
+For variable blocks/4096: 0.0364 -> 0.2884 s. This search
+has an encoder cost and remains optional. These timings
+are not general performance guarantees.
+
+Each of the 227486 locator occurrences was verified and
+queried from each policy's index in Python. The unchanged
+native reader returned all 454972 requested locator pairs
+from the tuned indexes, at offsets zero and 4093. The same
+native suite passed under UBSan. No doubled count for the
+sanitizer run. These are synthetic metadata indexes, not
+complete note archives or source charts. No new whole-file
+compression minimum is claimed.
+
+Exact tested/published Git blobs:
+- compact_global_ordinal_research.py 8740de6a2466880640b4100f4a2db988d59954db
+- tuned_global_ordinal_benchmark.py d42c9e33ad69421c6ebaaa96a8d8070221590a58
+- tests/test_tuned_global_ordinal.py c84cc851deaeb8b27e0c18a64166a75c4b532b9c
+- tests/native_tuned_global_ordinal.py 17430cc01b5014a5b7f84dcb9fdef0d286336892
+
+Reproduce:
+    python -m unittest discover -s tests -p test_tuned_global_ordinal.py -v
+    python tuned_global_ordinal_benchmark.py
+    PYTHONPATH=. python tests/native_tuned_global_ordinal.py build/native/ghx-compact-ordinal-research-test
+
+CI 49004964249 (GHO3 native/standalone) and 49005141666
+(complete GHXO) queued at inspection. Previous full-file
+gates remain queued; full checkout locally still fails
+DNS resolution. No production promotion, external approval,
+engine/fork modifications or registration of a new format.
