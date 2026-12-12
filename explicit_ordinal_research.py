@@ -14,6 +14,7 @@ import embedded_ordinal_index_research as embedded
 import integrated_entropy_ordinal_research as integrated
 import compact_explicit_directory_research as explicit
 import explicit_id_audit_research as audit
+import adaptive_explicit_pages_research as adaptive_pages
 
 VERSION=3
 ADAPTIVE_VERSION=4
@@ -61,20 +62,25 @@ class View(integrated.View):
                                      self.sidecar_size,integrated.TRAILER.size)
         report["width_counts"]=dict(report["width_counts"])
         report["tag_counts"]=dict(report["tag_counts"])
+        report["stride_counts"]=dict(report["stride_counts"])
         report["version"]=self.version
         report["trusted_digest_matched"]=expected_record_sha256 is not None
         self._stable()
         return report
 
 
-def build(source,destination,global_stride=4096,local_stride=65536,max_notes=ghx.DEFAULT_LIMIT,*,version=VERSION):
+def build(source,destination,global_stride=4096,local_stride=65536,max_notes=ghx.DEFAULT_LIMIT,*,version=VERSION,max_page_bytes=adaptive_pages.MAX_PAGE_BYTES):
     require(type(version) is int and version in (VERSION,ADAPTIVE_VERSION,COMPACT_HEADER_VERSION),"explicit version")
-    require(global_stride in old.STRIDES and local_stride in explicit.STRIDES,"explicit stride")
+    require(global_stride in old.STRIDES and (local_stride is None or
+            type(local_stride) is int and local_stride in explicit.STRIDES),"explicit stride")
+    require(type(max_page_bytes) is int and 1<=max_page_bytes<=adaptive_pages.MAX_PAGE_BYTES,"page byte budget")
+    strides=adaptive_pages.DEFAULT_STRIDES if local_stride is None else (local_stride,)
     ghx.distinct(source,destination);dest=Path(destination)
     require(not dest.exists() and not dest.is_symlink(),"destination exists")
     with tempfile.TemporaryDirectory(prefix=".ghxo-explicit-",dir=dest.parent) as tmp:
         root=Path(tmp);prefix=root/"prefix";index=root/"index";candidate=root/"candidate"
         blocks=total=logical_bits=packed_bytes=payload_bytes=0
+        stride_counts={};max_raw_page_bytes=0
         with paged.PagedReader(source) as reader:
             require(reader.base_revision in (3,4),"explicit source requires untrained non-section-paged archive")
             before,_,records=old.validated_source(source,reader,max_notes)
@@ -87,11 +93,10 @@ def build(source,destination,global_stride=4096,local_stride=65536,max_notes=ghx
                     require(len(raw)==size and ghx.digest(raw)==digest,"explicit source block digest")
                     found=0
                     for part,rows in chunks(raw):
-                        choices=explicit.candidates(part,(local_stride,))
-                        require(bool(choices),"no eligible explicit payload")
-                        wire,meta=min(choices,key=lambda p:len(p[0]))
+                        selected_tag,wire,meta=adaptive_pages.choose(part,strides,version=version,max_page_bytes=max_page_bytes)
                         require(meta["explicit_ids"]==rows and meta["logical_id_bits"]>=rows,"explicit ID accounting")
-                        selected_tag,wire=audit.select_payload(wire,len(part),allow_ghe5=version>=ADAPTIVE_VERSION,allow_ghe6=version==COMPACT_HEADER_VERSION)
+                        stride_counts[meta["stride"]]=stride_counts.get(meta["stride"],0)+1
+                        max_raw_page_bytes=max(max_raw_page_bytes,meta["max_raw_page_bytes"])
                         spool.append(out.tell(),None)
                         paged.write_block(out,selected_tag,rows,len(part),ghx.digest(part),wire,True)
                         blocks+=1;found+=rows;total+=rows
@@ -118,7 +123,8 @@ def build(source,destination,global_stride=4096,local_stride=65536,max_notes=ghx
             require(view.version==version and view.record_hash==records and view.total==total,"explicit final identity")
             report=view.audit(records.hex())
             require(report["blocks"]==blocks and report["logical_id_bits"]==logical_bits
-                    and report["packed_id_bytes"]==packed_bytes and report["payload_bytes"]==payload_bytes,
+                    and report["packed_id_bytes"]==packed_bytes and report["payload_bytes"]==payload_bytes
+                    and report["stride_counts"]==stride_counts and report["max_raw_page_bytes"]==max_raw_page_bytes<=max_page_bytes,
                     "explicit encoder/reader accounting mismatch")
         os.link(candidate,dest)
     return dict(report,notes=total,source_bytes=before[2])
