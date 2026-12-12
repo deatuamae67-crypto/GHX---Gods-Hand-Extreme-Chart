@@ -22,6 +22,7 @@ on:
       - 'compact_wide_index_research.py'
       - 'wide_context_entropy_research.py'
       - 'compact_context_models_research.py'
+      - 'small_sparse_entropy_research.py'
       - 'ordinal_file_identity.py'
       - '.github/workflows/native-ordinal-research.yml'
   workflow_dispatch:
