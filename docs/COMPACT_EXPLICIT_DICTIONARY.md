@@ -83,3 +83,47 @@ archive and native workflows 48978880153 and 48977533754 remain
 queued at inspection. GHE5 dedicated Linux workflow newly
 configured. No full archive measurement, production registration,
 engine or fork changes.
+
+## v0.124 — native GHE5 conformance
+
+ExplicitIdView now recognizes GHE1..GHE5. GHE5 uses the GHE4
+packed directory and page codecs unchanged. The new native
+dictionary parser accepts bit 7 only for the GHE5 dictionary
+mode, validates both transform variants, canonical uint32 LEB128
+integers, strict transformed extents, exact dictionary output,
+maximum note size and maximal common prefixes. It uses numeric
+offsets for references to the previous dictionary note, avoiding
+retained pointers during string growth. The original dictionary
+uniqueness, first-use order, record digest, page bounds and
+ordinal lookup checks remain in force. No new note grammar.
+
+Local C++17 compilation with -Wall -Wextra -Wpedantic succeeded.
+The standalone native reader was linked against zlib, bzip2,
+liblzma, zstd, Brotli and OpenSSL. Actual test results:
+- tests/native_explicit_id.py, 5003 notes per ordinary fixture:
+  95 payloads, 19760 exact ordinal queries, 669 rejected cases.
+- tests/native_ghe5.py: 55 payloads, 11514 exact ordinal queries,
+  408 rejected cases. Both transforms and all six single codecs
+  plus raw storage exercised for each transform. 23 shrinking
+  ordered codec pairs exercised for transform 0. Owned and
+  unaligned mapped reads, maximum uint32 section IDs, repeated
+  note bytes in distinct sections, malformed varints, invalid
+  prefix, truncated dictionary, invalid transform, wrong digest,
+  page transform flag rejection and GHE4 relabeling rejection.
+  Fixtures are raw codec records, not all valid full charts.
+- Combined totals: 150 payloads, 31274 queries, 1077 rejections.
+  These are test operations, not a formal proof or fuzz certification.
+
+Tested and published Git blob IDs:
+- native/src/explicit_id_research.cpp 40b9ce81f3c6c7b805cb3fb40d339cafb6ad8440
+- native/include/ghx/explicit_id_research.hpp b3815f4538d44bf788790fe96cb067f9585fd53a
+- tests/native_ghe5.py d0dd6a6e92e006088ad1a4f66984e469f4a0b5fc
+
+The dedicated native Linux/Windows workflow includes the new
+test before GHE1..4 regressions. Run 48981631964 queued at
+inspection, as were GHE5 Python 48980669065, previous GHXO v3
+48978880153 and reference tests. The standalone reader is not
+the complete GHXO integration. GHXO v3 still requires GHE4/tag
+54; do not silently relabel GHE5 as GHE4. No production dispatch,
+new compression benchmark, full archive result, or engine/fork
+modification. External eligibility remains unverified.
