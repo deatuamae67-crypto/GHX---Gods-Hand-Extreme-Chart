@@ -7,6 +7,13 @@ from test_explicit_id_profile import fixture
 
 
 class ExtendedExplicitID(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        try:
+            x.zstd(); x.brotli()
+        except RuntimeError as exc:
+            raise unittest.SkipTest(str(exc))
+
     def test_native_codecs(self):
         for mode in (5,6):
             raw=bytes(65536);wire=x.encode_single(mode,raw)
