@@ -137,7 +137,7 @@ class View:
         self.cache = (page, raw)
         return raw
 
-    def verify(self, digest=None):
+    def verify(self, digest=None, *, visitor=None):
         self.verified = False
         self.cache = None
         sha = hashlib.sha256()
@@ -157,6 +157,8 @@ class View:
                 size += 8 + n
                 require(size <= self.expected, 'raw extent')
                 sha.update(key[:4]); sha.update(U32.pack(n)); sha.update(key[4:])
+                if visitor is not None:
+                    visitor(U32.unpack_from(key)[0], key[4:])
                 rows += 1
         require(size == self.expected and rows == self.rows and distinct == len(self.keys), 'record extent')
         result = sha.digest()
