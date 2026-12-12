@@ -74,18 +74,20 @@ class View:
     unpack_component = staticmethod(unpack)
 
     def __init__(self, wire, expected):
-        require(type(expected) is int and 0 < expected <= MAX and HEAD.size <= len(wire) <= MAX, 'frame extent')
+        require(type(expected) is int and 0 < expected <= MAX and 4 <= len(wire) <= MAX, 'frame extent')
         self.wire = bytes(wire)
         self.expected = expected
-        magic, width, dm, k, rows, stride, dr, dn, sn = HEAD.unpack_from(self.wire)
+        fields, self.header_size = self.read_header(self.wire)
+        magic, width, dm, k, rows, stride, dr, dn, sn = fields
+        self.dictionary_mode, self.dictionary_size = dm, dn
         require(magic == self.magic and 1 <= k <= 4096 and width == max(1, (k - 1).bit_length()), 'explicit header')
         require(stride in self.strides and k <= rows <= expected // 9 and 9 * k <= dr <= expected and 0 < dn <= dr, 'component bounds')
         self.width, self.rows, self.stride = width, rows, stride
         self.pages = (rows + stride - 1) // stride
-        start = HEAD.size + dn
+        start = self.header_size + dn
         end = start + self.directory_size(sn)
         require(end + sn == len(wire), 'frame size')
-        dictionary = self.unpack_dictionary(dm, self.wire[HEAD.size:start], dr, k)
+        dictionary = self.unpack_dictionary(dm, self.wire[self.header_size:start], dr, k)
         self.keys = []
         seen = set()
         pos = 0
@@ -112,6 +114,10 @@ class View:
             last = nxt
         self.cache = None
         self.verified = False
+
+    def read_header(self, wire):
+        require(len(wire) >= HEAD.size, 'frame extent')
+        return HEAD.unpack_from(wire), HEAD.size
 
     def unpack_dictionary(self, mode, data, size, keys):
         return self.unpack_component(mode, data, size)
@@ -184,7 +190,7 @@ class View:
                     logical_id_bits=self.rows * self.width,
                     packed_id_bytes=sum((self.page_count(p) * self.width + 7) // 8 for p in range(self.pages)),
                     stored_page_bytes=len(self.data), directory_bytes=len(self.directory),
-                    dictionary_bytes=HEAD.unpack_from(self.wire)[7], payload_bytes=len(self.wire))
+                    dictionary_bytes=self.dictionary_size, payload_bytes=len(self.wire))
 
 
 def decode(wire, expected):
