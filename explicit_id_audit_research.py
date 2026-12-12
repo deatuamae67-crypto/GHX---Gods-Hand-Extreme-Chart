@@ -12,11 +12,11 @@ GHE5_TAG = 55
 GHE6_TAG = 56
 
 
-def select_payload(wire, expected, *, allow_ghe5=False, allow_ghe6=False):
+def select_payload(wire, expected, *, allow_ghe5=False, allow_ghe6=False, compressor=None):
     """Keep the original explicit page grammar, selecting the smallest permitted payload."""
     choices = [(TAG, wire)]
     if allow_ghe5 or allow_ghe6:
-        candidate = dictionary.compact(wire, expected)
+        candidate = dictionary.compact(wire, expected, compressor=compressor)
         choices.append((GHE5_TAG, candidate))
         if allow_ghe6:
             choices.append((GHE6_TAG, header.compact(candidate, expected)))
