@@ -22,11 +22,12 @@ def run(binary,n):
                ("binary",[b"[1,1,0]" if i%97==0 else b"[0,1,0]" for i in range(n)]),
                ("ternary",[b"[%d,1,0]"%(i%3) for i in range(n)]),
                ("shared-prefix",[b'[123456789,1,0,"common metadata '+str(i%17).encode()+b'"]' for i in range(n)]),
+               ("wide",[b"[%d,1,0]"%(i%1024) for i in range(n)]),
                ("variable",[b"[%d,1,0]"%i for i in range(n)]))
         for kind,notes in cases:
             src.write_bytes(b'{"song":{"notes":[{"sectionNotes":['+b",".join(notes)+b']}]}}')
             expected_digest=hashlib.sha256(b"".join(ghx.RECORD.pack(0,len(note))+note for note in notes)).hexdigest()
-            paged.pack(src,base,"fast",65536,16,False,n,False,True)
+            paged.pack(src,base,"fast",8388608 if kind=="wide" else 65536,16,False,n,False,True)
             grouped.reframe(base,group,(16,),n,True)
             rng=random.Random(921)
             ordinals=[0,n-1]+[i for i in (255,256,257,4095,4096,4097) if i<n]+[rng.randrange(n) for _ in range(300)]
@@ -46,7 +47,7 @@ def run(binary,n):
                 assert report["record_sha256"]==expected_digest
                 if version==2:
                     assert 0<=report["indexed_notes"]<=n
-                    if kind in ("binary","ternary","shared-prefix","order2"):assert report["indexed_notes"]==n
+                    if kind in ("binary","ternary","shared-prefix","order2","wide"):assert report["indexed_notes"]==n
                     if kind=="ternary":
                         with v2.View(dest,n) as view:
                             assert all(view.reader.block_payload(i)[0] in (46,47,48) for i in range(view.blocks))
@@ -56,6 +57,9 @@ def run(binary,n):
                     if kind=="order2":
                         with v2.View(dest,n) as view:
                             assert all(view.reader.block_payload(i)[0]==48 for i in range(view.blocks))
+                    if kind=="wide":
+                        with v2.View(dest,n) as view:
+                            assert all(view.reader.block_payload(i)[0] in (49,50) for i in range(view.blocks))
                 elapsed=call(dest)
                 call(dest,str(n).encode(),ok=False)
                 call(dest,budget=n-1,ok=False)
