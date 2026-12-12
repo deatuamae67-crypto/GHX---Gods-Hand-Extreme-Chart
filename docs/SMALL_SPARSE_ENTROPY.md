@@ -74,3 +74,56 @@ Prior native indexed workflow 48968802795 passed. Global ordinal
 reference matrix incomplete. New workflow 48970307818 queued.
 No tag-53 C++ reader, GHXO integration or production registration.
 Full verification remains linear. No engine or fork changes.
+
+## v0.115 — native small sparse entropy and physical GHXO integration
+
+The tag-53 Windows/Linux research workflow 48970307818 passed. Its
+Linux logs reproduce every stride-4096 measurement in the table
+above, including the 90-byte alternating and 129-byte order-2
+payloads. The preceding wide native ordinal gate 48968805712,
+Python integration gate 48968809232 and four reference matrix jobs
+48965522506 also completed successfully. These are results for their
+respective commits, not the current native tag-53 implementation.
+
+IndexedEntropyView now parses tag 53 directly in owned and mapped
+modes. It validates the original header, small alphabet/order bounds,
+all eight model modes (mode 7 remains exclusive to tag 53),
+the dictionary, and all three compact checkpoint columns, including
+the history column for order zero. The decoder uses byte-sized
+slots and shares exactly identical models' lookup tables, with a
+4 MiB maximum for dense slot data alone. Existing wide sparse
+tags retain their uint16_t tables. Verification recomputes exact
+observed support, normalized frequencies, all checkpoint states,
+raw byte extent and SHA-256. A query returns the decoded symbol,
+not the rolling context. The entropy stream and packed checkpoint
+data stay in their original bounded payload mapping.
+
+The experimental GHXO v2 writer considers tag 53 alongside 43..52
+and the original payload, with strict payload-size selection unless
+indexed mode is explicitly forced. The corresponding Python and
+native readers recognize tag 53. This is a per-block comparison,
+not an exhaustive full-file size search. No production dispatch.
+
+New cross-language conformance cases include six distributions,
+four orders, three strides, two-row/empty-index cases, owned and
+unaligned mapped reads, forced singleton metadata, bad digest,
+invalid ordinal, malformed header, column width and extents.
+The physical archive tests include a 100000-note alternating chart
+and the native ordinal suite includes an alternating fixture.
+The tests for previous narrow codecs now allow the new candidate
+when smaller. These tests are added, not yet reported as passing.
+
+New gates:
+- native indexed 48971064572
+- native ordinal 48971068806
+- integrated GHXO 48971072364
+All were queued when inspected.
+
+The exceptionally small deterministic-context payloads cannot be
+certified to contain a nonempty independent physical codeword for
+every note. Exact recovery and one transition per input record
+are a different property. No claim of external record-list
+eligibility is made. Keep these experimental and separate from
+any strict explicit-record storage profile. Full verification
+remains linear; initial opening and cold cache misses are not
+constant-time. No engine or fork changes.
