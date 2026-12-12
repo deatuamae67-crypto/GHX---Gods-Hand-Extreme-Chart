@@ -175,3 +175,64 @@ when inspected; the previous GHE4/native/v3 workflows were also
 queued. No complete physical file size or million-note result is
 claimed for the pending benchmarks. No native production dispatch,
 new codec, engine modifications, or external eligibility claim.
+
+## v0.125 — adaptive explicit-only GHXO v4
+
+GHXO v4 extends v3 with research tag 55 (GHE5). It retains
+tag 54 (GHE4), the revision-4 GHX prefix, GHO2 global index
+and 24-byte trailer. Only the tag set and trailer version
+change. The writer defaults to version 3 for backwards
+compatibility; pass version=4 to explicit_ordinal_research.build
+to opt in. In v4 a GHE5 transform is selected only when the
+complete block payload strictly shrinks relative to GHE4.
+Ties keep the original GHE4 bytes. Both representations
+have the same individually stored logical IDs, ID widths,
+page directory and page data. No entropy-only or count-based
+fallback is permitted. V3 rejects tag 55, v2 rejects both
+explicit tags, v4 rejects other tags. V4 can legitimately
+contain only GHE4 blocks; a v3-to-v4 relabel is not inherently
+invalid in that case. Tag/magic pairs must match.
+
+The native ordinal reader recognizes v4 under the existing
+opt-in explicit ordinal build flags. Python and native use
+the existing GHE5 reader, with the same verification and
+lookup bounds. The streaming auditor independently counts
+blocks by tag in addition to notes by ID width. View.audit()
+returns copies of both count maps. The audit CLI accepts v3
+and v4 archives through the same verified view. A payload
+saving is not necessarily a whole-file saving, since outer
+directory and metadata compression can change.
+
+### Actual local validation
+
+17 unittest methods passed (16 previous methods and the new
+adaptive selection/mixed audit method). The latter tested five
+5003-note fixtures, 25015 records total, verified exact
+record reconstruction, individual ordinal queries, dictionary
+and page identity, and rejected mismatched tags, entropy-only
+tags and v3 audit of a block set containing GHE5.
+Local complete payload measurements, stride 4096:
+
+| Fixture | GHE4 | Selected payload | Tag |
+|---|---:|---:|---:|
+| identical | 57 | 55 | 55 |
+| alternating | 64 | 64 | 54 |
+| binary rare | 73 | 73 | 54 |
+| uniform 256 | 5258 | 5139 | 55 |
+| rare 1024 | 1327 | 1118 | 55 |
+
+Tested/published blob IDs:
+- explicit_id_audit_research.py 66b00965ade03c0edccbf5f96cde7f63b7245343
+- tests/test_adaptive_explicit_profile.py 7f51c35e85b767086e3522e02eb36f413579050a
+
+The new physical pair test and benchmark --version 4 option
+are wired into the explicit ordinal Linux/Windows workflow.
+Run 48982273886 and reference run 48982273888 were queued
+when inspected. Previous full integration and GHE5 native
+cross-platform gates also remained queued. Full checkout
+locally remains unavailable because GitHub DNS resolution
+fails. No local physical archive or global native compilation
+result is claimed for this integration. The measured local
+payload results above do not include outer archive bytes.
+No production codec registration, engine/fork change or
+external record-list eligibility claim.
