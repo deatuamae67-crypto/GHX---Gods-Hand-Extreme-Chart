@@ -27,22 +27,29 @@ import compact_wide_index_research as wide_index
 import wide_context_entropy_research as wide_context
 import compact_context_models_research as compact_context
 import small_sparse_entropy_research as small_sparse
-TAGS={43:compact,44:adaptive,45:multi,46:frequency,47:dictionary,48:higher,49:wide,50:wide_index,51:wide_context,52:compact_context,53:small_sparse}
+import compact_explicit_directory_research as explicit
+EXPLICIT_TAG=54
+TAGS={43:compact,44:adaptive,45:multi,46:frequency,47:dictionary,48:higher,49:wide,50:wide_index,51:wide_context,52:compact_context,53:small_sparse,EXPLICIT_TAG:explicit}
 
-def extent(path):
+def versioned_extent(path):
     size=Path(path).stat().st_size
     require(size>=60+136+TRAILER.size,"short research archive")
     with open(path,"rb") as f:
         f.seek(size-TRAILER.size)
         tag,v,a,n=TRAILER.unpack(ghx.exact_read(f,TRAILER.size))
-    require(tag==b"GHXO" and v==2 and a>=60 and n>=136 and a+n+TRAILER.size==size,"research trailer")
+    require(tag==b"GHXO" and v in (2,3) and a>=60 and n>=136 and a+n+TRAILER.size==size,"research trailer")
+    return v,a,n
+
+def extent(path):
+    _,a,n=versioned_extent(path)
     return a,n
 
-def verify_prefix(reader,budget):
+def verify_prefix(reader,budget,*,explicit_only=False):
     require(reader.revision==4 and not reader.indexed and type(budget) is int and 0<=reader.total<=budget<2**64,"research layout/budget")
     h=hashlib.sha256();total=0;previous=-1
     for i in range(reader.block_count):
         tag,count,size,digest,payload=reader.block_payload(i)
+        require((tag==EXPLICIT_TAG)==explicit_only,"research profile/block mismatch")
         raw=TAGS[tag].decode(payload,size) if tag in TAGS else reader.decode_payload(tag,payload,size)
         require(len(raw)==size and ghx.digest(raw)==digest,"research block digest")
         pos=0
@@ -61,7 +68,7 @@ class View(compressed.View):
     """Fully verify on open; query compressed source and index in place."""
     def __init__(self,path,max_notes=ghx.DEFAULT_LIMIT):
         before=old.signature_path(path)
-        a,n=extent(path)
+        self.version,a,n=versioned_extent(path)
         self.reader=paged.PagedReader(path,logical_size=a)
         self.index=None
         try:
@@ -78,7 +85,7 @@ class View(compressed.View):
             self.pages=(self.entries+compressed.PAGE_ROWS-1)//compressed.PAGE_ROWS
             self.directory=n-old.DIGEST-(self.pages+1)*compressed.U64.size
             require(self.directory>=compressed.HEADER.size,"embedded locator directory extent")
-            report=verify_prefix(self.reader,max_notes)
+            report=verify_prefix(self.reader,max_notes,explicit_only=self.version==3)
             digest=prefix_hash(self.reader.file,a)
             require(source_hash==digest and self.record_hash==bytes.fromhex(report["record_sha256"])
                     and report["actual_notes"]==self.total,"embedded source binding")
