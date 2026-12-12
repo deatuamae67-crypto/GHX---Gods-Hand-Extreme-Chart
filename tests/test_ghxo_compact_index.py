@@ -42,6 +42,14 @@ class CompactIndexArchive(unittest.TestCase):
                      patch.object(explicit.adaptive_pages,"choose",side_effect=AssertionError("compression")):
                     report=upgrade.upgrade(old,converted,n)
                 self.assertEqual(converted.read_bytes(),wire)
+                tuned=root/"tuned.ghxo"
+                tuned_report=upgrade.upgrade(old,tuned,n,index_search="tuned")
+                self.assertEqual(tuned.read_bytes()[:a],wire[:a])
+                self.assertLessEqual(tuned_report["total_bytes"],r6["total_bytes"])
+                with explicit.View(tuned,n) as tuned_view:
+                    self.assertTrue(audit.check_occurrences(tuned_view,source,n)["source_match"])
+                with self.assertRaises(ValueError):explicit.build(base,root/"bad-search",version=5,index_search="tuned")
+                self.assertFalse((root/"bad-search").exists())
                 self.assertEqual(old.read_bytes(),original)
                 self.assertEqual(report["saved_bytes"],r5["total_bytes"]-r6["total_bytes"])
                 with explicit.View(new,n) as view:
