@@ -8,7 +8,7 @@
 #include <string_view>
 
 namespace ghx::research {
-// Immutable owned or mapped GHE1..5 payload. Record views remain valid
+// Immutable owned or mapped GHE1..6 payload. Record views remain valid
 // until destruction. Verification is linear; queries cache one ID page.
 class ExplicitIdView {
 public:
