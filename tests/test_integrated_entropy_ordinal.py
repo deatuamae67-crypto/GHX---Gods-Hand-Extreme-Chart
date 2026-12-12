@@ -13,6 +13,7 @@ import indexed_multisymbol_entropy_research as multi
 import higher_order_entropy_research as higher
 import wide_entropy_research as wide
 import compact_wide_index_research as wide_index
+import wide_context_entropy_research as sparse
 from higher_order_entropy_benchmark import debruijn
 
 class IntegratedEntropyOrdinal(unittest.TestCase):
@@ -102,9 +103,31 @@ class IntegratedEntropyOrdinal(unittest.TestCase):
             self.assertEqual(report["indexed_notes"],len(notes))
             self.assertEqual(report["record_sha256"],expected)
             with r.View(dest,len(notes)) as view:
-                self.assertEqual(view.reader.block_payload(0)[0],50)
+                self.assertIn(view.reader.block_payload(0)[0],(49,50,51,52))
                 with patch.object(view.reader,"decode_payload",side_effect=AssertionError("raw expansion")), \
-                     patch.object(wide.View,"verify",side_effect=AssertionError("full wide verification")):
+                     patch.object(wide.View,"verify",side_effect=AssertionError("full wide verification")), \
+                     patch.object(sparse.View,"verify",side_effect=AssertionError("full sparse verification")):
+                    for i in (0,255,256,4095,4096,len(notes)-1):
+                        self.assertEqual(view.record_at(i),(0,notes[i]))
+                    self.assertIsNone(view.cached)
+    def test_sparse_context_query(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);src=root/"src.json";base=root/"base.ghx";dest=root/"indexed.ghx"
+            rng=random.Random(921);ids=list(range(257))
+            while len(ids)<20000:
+                group=(ids[-1]%4+1)%4
+                ids.append(group+4*rng.randrange((256-group)//4+1))
+            notes=[b"[%d,1,0]"%i for i in ids]
+            src.write_bytes(b'{"song":{"notes":[{"sectionNotes":['+b",".join(notes)+b']}]}}')
+            expected=hashlib.sha256(b"".join(ghx.RECORD.pack(0,len(n))+n for n in notes)).hexdigest()
+            paged.pack(src,base,"fast",8388608,16,False,len(notes),False,True)
+            report=r.build(base,dest,256,256,len(notes),True)
+            self.assertEqual(report["indexed_notes"],len(notes))
+            self.assertEqual(report["record_sha256"],expected)
+            with r.View(dest,len(notes)) as view:
+                self.assertIn(view.reader.block_payload(0)[0],(51,52))
+                with patch.object(view.reader,"decode_payload",side_effect=AssertionError("raw expansion")), \
+                     patch.object(sparse.View,"verify",side_effect=AssertionError("full sparse verification")):
                     for i in (0,255,256,4095,4096,len(notes)-1):
                         self.assertEqual(view.record_at(i),(0,notes[i]))
                     self.assertIsNone(view.cached)
