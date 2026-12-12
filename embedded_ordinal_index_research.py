@@ -38,6 +38,7 @@ class Slice:
         except BaseException:
             self.file.close();raise
     def fileno(self):return self.file.fileno()
+    def tell(self):return self.pos
     def close(self):self.file.close()
     def seek(self,pos):
         require(type(pos) is int and 0<=pos<=self.size,"slice seek bounds")
