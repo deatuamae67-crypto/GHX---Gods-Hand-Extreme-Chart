@@ -83,7 +83,7 @@ class View:
         self.width, self.rows, self.stride = width, rows, stride
         self.pages = (rows + stride - 1) // stride
         start = HEAD.size + dn
-        end = start + 4 * (self.pages + 1)
+        end = start + self.directory_size(sn)
         require(end + sn == len(wire), 'frame size')
         dictionary = self.unpack_component(dm, self.wire[HEAD.size:start], dr)
         self.keys = []
@@ -102,6 +102,7 @@ class View:
         require(pos == dr, 'trailing dictionary')
         self.directory = memoryview(self.wire)[start:end]
         self.data = memoryview(self.wire)[end:]
+        self.validate_directory(sn)
         require(self.offset(0) == 0 and self.offset(self.pages) == sn, 'directory sentinels')
         last = 0
         for page in range(self.pages):
@@ -111,6 +112,12 @@ class View:
             last = nxt
         self.cache = None
         self.verified = False
+
+    def directory_size(self, stored_size):
+        return 4 * (self.pages + 1)
+
+    def validate_directory(self, stored_size):
+        pass
 
     def offset(self, page):
         return U32.unpack_from(self.directory, page * 4)[0]
