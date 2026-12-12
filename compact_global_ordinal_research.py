@@ -59,7 +59,23 @@ def expand(data, maximum):
     return raw
 
 
-def encode_page(raw, *, compact=True):
+# Only ordinary zlib streams; every existing decoder accepts these settings.
+ZLIB_TUNING = tuple((level,15,8,zlib.Z_DEFAULT_STRATEGY) for level in (1,3,6)) + tuple(
+    (9,15,8,strategy) for strategy in (zlib.Z_FILTERED,zlib.Z_HUFFMAN_ONLY,zlib.Z_RLE,zlib.Z_FIXED)) + tuple(
+    (9,window,8,zlib.Z_DEFAULT_STRATEGY) for window in (9,10,11,12,13,14)) + tuple(
+    (9,15,memory,zlib.Z_DEFAULT_STRATEGY) for memory in (1,3,5,7,9))
+
+
+def tuned_zlib(data):
+    best=zlib.compress(data,9)
+    for level,window,memory,strategy in ZLIB_TUNING:
+        obj=zlib.compressobj(level,zlib.DEFLATED,window,memory,strategy)
+        wire=obj.compress(data)+obj.flush()
+        if len(wire)<len(best):best=wire
+    return best
+
+
+def encode_page(raw, *, compact=True, tuned=False):
     require(0 < len(raw) <= ROWS*ENTRY.size and len(raw)%ENTRY.size == 0, 'locator page extent')
     rows = list(ENTRY.iter_unpack(raw)); n = len(rows)
     a = b = 0; delta = bytearray()
@@ -71,7 +87,12 @@ def encode_page(raw, *, compact=True):
         options.append(b'\4'+AFFINE.pack(a,b,da,db))
         if compact:
             options.append(b'\5'+b''.join(map(varint,(a,b,da,db))))
-    return bytes(min(options,key=lambda w:(len(w),w)))
+    best=bytes(min(options,key=lambda w:(len(w),w)))
+    if tuned:
+        for mode,body in ((1,raw),(3,delta)):
+            candidate=bytes((mode,))+tuned_zlib(body)
+            if len(candidate)<len(best):best=candidate
+    return best
 
 
 def decode_page(wire, count, *, compact=True):
@@ -118,8 +139,9 @@ def dir_shape(pages, data_size):
     return width,(bits+7)//8
 
 
-def write_index(out, entries, *, stride,total,blocks,source_size,source_hash,record_hash):
+def write_index(out, entries, *, stride,total,blocks,source_size,source_hash,record_hash,compression_search="standard"):
     """Write sequentially; spool page data and internal offsets, not all locators."""
+    require(compression_search in ("standard","tuned"),"index compression search")
     expected,pages=dimensions(stride,total,blocks,source_size)
     require(isinstance(source_hash,bytes) and isinstance(record_hash,bytes) and len(source_hash)==len(record_hash)==DIGEST,'hash extent')
     count=0; page=bytearray(); modes={}; previous=(0,0)
@@ -127,7 +149,7 @@ def write_index(out, entries, *, stride,total,blocks,source_size,source_hash,rec
         def flush():
             if not page:return
             if data.tell():offsets.write(U64.pack(data.tell()))
-            wire=encode_page(bytes(page))
+            wire=encode_page(bytes(page),tuned=compression_search=="tuned")
             require(decode_page(wire,len(page)//ENTRY.size)==list(ENTRY.iter_unpack(page)),'page inverse')
             data.write(wire);modes[wire[0]]=modes.get(wire[0],0)+1;page.clear()
         for item in entries:
