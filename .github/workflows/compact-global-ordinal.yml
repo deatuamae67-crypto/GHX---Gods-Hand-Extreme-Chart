@@ -5,6 +5,11 @@ on:
       - 'compact_global_ordinal*.py'
       - 'tests/test_compact_global_ordinal.py'
       - 'tests/test_gho3_legacy_parity.py'
+      - 'tests/native_gho3.py'
+      - 'native/src/compact_global_ordinal.cpp'
+      - 'native/include/ghx/compact_global_ordinal.hpp'
+      - 'native/tests/compact_global_ordinal_test.cpp'
+      - 'native/CMakeLists.txt'
       - '.github/workflows/compact-global-ordinal.yml'
   workflow_dispatch:
 permissions:
@@ -25,3 +30,49 @@ jobs:
       - run: python -m unittest discover -s tests -p test_compact_global_ordinal.py -v
       - run: python -m unittest discover -s tests -p test_gho3_legacy_parity.py -v
       - run: python compact_global_ordinal_benchmark.py
+  native-linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zlib1g-dev libbz2-dev liblzma-dev libzstd-dev libssl-dev rapidjson-dev
+      - run: cmake -S native -B build/native -G Ninja -DCMAKE_BUILD_TYPE=Release -DGHX_COMPACT_ORDINAL_RESEARCH=ON
+      - run: cmake --build build/native --target ghx-compact-ordinal-research-test
+      - run: PYTHONPATH=. python tests/native_gho3.py build/native/ghx-compact-ordinal-research-test
+      - run: g++ -std=c++17 -O1 -g -Wall -Wextra -Wpedantic -fsanitize=undefined -fno-sanitize-recover=all -I native/include native/src/compact_global_ordinal.cpp native/tests/compact_global_ordinal_test.cpp -lz -lcrypto -o build/gho3-ubsan
+      - run: PYTHONPATH=. python tests/native_gho3.py build/gho3-ubsan
+  native-windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-zlib
+            mingw-w64-ucrt-x86_64-bzip2
+            mingw-w64-ucrt-x86_64-xz
+            mingw-w64-ucrt-x86_64-zstd
+            mingw-w64-ucrt-x86_64-openssl
+            mingw-w64-ucrt-x86_64-rapidjson
+      - shell: msys2 {0}
+        run: |
+          cmake -S native -B build/native -G Ninja -DCMAKE_BUILD_TYPE=Release -DGHX_COMPACT_ORDINAL_RESEARCH=ON
+          cmake --build build/native --target ghx-compact-ordinal-research-test
+      - shell: pwsh
+        run: |
+          $env:PATH = "C:\msys64\ucrt64\bin;" + $env:PATH
+          $env:PYTHONPATH = "."
+          python tests/native_gho3.py build/native/ghx-compact-ordinal-research-test.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
