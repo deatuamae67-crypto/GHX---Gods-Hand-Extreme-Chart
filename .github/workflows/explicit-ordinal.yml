@@ -3,6 +3,8 @@ on:
   push:
     paths:
       - 'explicit_ordinal*.py'
+      - 'audit_explicit_ordinal.py'
+      - 'tests/test_explicit_id_audit.py'
       - 'integrated_entropy_ordinal_research.py'
       - '*explicit*research.py'
       - 'tests/test_explicit_ordinal.py'
@@ -28,6 +30,7 @@ jobs:
       - run: python -m pip install -r requirements-codecs.txt
       - run: cmake -S native -B build/native -G Ninja -DCMAKE_BUILD_TYPE=Release -DGHX_ORDINAL_RESEARCH=ON -DGHX_EXPLICIT_ID_RESEARCH=ON -DGHX_EXPLICIT_ORDINAL_RESEARCH=ON
       - run: cmake --build build/native --target ghx-ordinal-research-test
+      - run: python -m unittest discover -s tests -p test_explicit_id_audit.py -v
       - run: python -m unittest discover -s tests -p test_explicit_ordinal.py -v
       - run: python -m unittest discover -s tests -p test_integrated_entropy_ordinal.py -v
       - run: python explicit_ordinal_benchmark.py --notes 100000 --kind alternating --native build/native/ghx-ordinal-research-test
@@ -65,6 +68,8 @@ jobs:
         run: |
           $env:GHX_CODEC_LIBRARY_DIR = "C:\msys64\ucrt64\bin"
           $env:PATH = "$env:GHX_CODEC_LIBRARY_DIR;" + $env:PATH
+          python -m unittest discover -s tests -p test_explicit_id_audit.py -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -p test_explicit_ordinal.py -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -p test_integrated_entropy_ordinal.py -v
