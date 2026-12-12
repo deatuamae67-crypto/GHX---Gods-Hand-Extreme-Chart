@@ -14,7 +14,7 @@ import adaptive_explicit_pages_research as adaptive
 import explicit_compression_cache as compression_cache
 import integrated_entropy_ordinal_research as integrated
 
-def run(n,kind,native=None,version=3,local_stride=65536,max_page_bytes=adaptive.MAX_PAGE_BYTES,cache_bytes=compression_cache.DEFAULT_BYTES):
+def run(n,kind,native=None,version=3,local_stride=65536,max_page_bytes=adaptive.MAX_PAGE_BYTES,cache_bytes=compression_cache.DEFAULT_BYTES,compression_search='standard'):
     rng=random.Random(921)
     def notes():
         for i in range(n):
@@ -37,7 +37,7 @@ def run(n,kind,native=None,version=3,local_stride=65536,max_page_bytes=adaptive.
         start=perf_counter()
         paged.pack(src,base,"fast",8388608,16,False,n,False,True)
         pack_seconds=perf_counter()-start;start=perf_counter()
-        report=e.build(base,dest,4096,local_stride,n,version=version,max_page_bytes=max_page_bytes,cache_bytes=cache_bytes)
+        report=e.build(base,dest,4096,local_stride,n,version=version,max_page_bytes=max_page_bytes,cache_bytes=cache_bytes,compression_search=compression_search)
         assert report['max_raw_page_bytes']<=max_page_bytes
         build_seconds=perf_counter()-start
         assert report["notes"]==report["explicit_ids"]==n
@@ -76,8 +76,9 @@ if __name__=="__main__":
     p.add_argument("--local-stride",choices=("auto",*map(str,adaptive.STRIDES)),default="65536")
     p.add_argument("--max-page-bytes",type=int,default=adaptive.MAX_PAGE_BYTES)
     p.add_argument("--cache-bytes",type=int,default=compression_cache.DEFAULT_BYTES)
+    p.add_argument("--compression-search",choices=("standard","tuned"),default="standard")
     a=p.parse_args()
     if not 2<=a.notes<=1000000:p.error("bounded benchmark")
     if a.kind=="unique" and a.notes>10000:p.error("unique benchmark budget")
     run(a.notes,a.kind,a.native.resolve() if a.native else None,a.version,
-        None if a.local_stride=='auto' else int(a.local_stride),a.max_page_bytes,a.cache_bytes)
+        None if a.local_stride=='auto' else int(a.local_stride),a.max_page_bytes,a.cache_bytes,a.compression_search)
