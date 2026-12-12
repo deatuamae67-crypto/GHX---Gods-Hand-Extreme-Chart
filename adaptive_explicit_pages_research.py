@@ -5,6 +5,8 @@ import hashlib
 import explicit_id_profile_research as base
 import compact_explicit_directory_research as directory
 import explicit_id_audit_research as audit
+import extended_explicit_id_research as codecs
+import explicit_compression_cache as cache
 
 STRIDES = directory.STRIDES
 DEFAULT_STRIDES = STRIDES
@@ -28,7 +30,7 @@ def page_bytes(rows, width, stride):
     return (min(rows, stride)*width+7)//8
 
 
-def choose(raw, strides=DEFAULT_STRIDES, *, version=5, max_page_bytes=MAX_PAGE_BYTES):
+def choose(raw, strides=DEFAULT_STRIDES, *, version=5, max_page_bytes=MAX_PAGE_BYTES, cache_bytes=cache.DEFAULT_BYTES):
     """Return (tag, wire, report), minimizing full payload bytes among trials.
 
     Search only the requested legal strides within the packed-ID page budget.
@@ -42,9 +44,10 @@ def choose(raw, strides=DEFAULT_STRIDES, *, version=5, max_page_bytes=MAX_PAGE_B
     rows, width = shape(raw)
     eligible = tuple(sorted(s for s in strides if page_bytes(rows,width,s) <= max_page_bytes))
     require(bool(eligible), 'no stride fits page byte budget')
+    compressor = cache.CompressionCache(codecs.stored, cache_bytes)
     digest = hashlib.sha256(raw).digest(); trials = []; best = None
-    for parent, _ in directory.candidates(raw, eligible):
-        tag, wire = audit.select_payload(parent, len(raw), allow_ghe5=version>=4, allow_ghe6=version==5)
+    for parent, _ in directory.candidates(raw, eligible, compressor=compressor):
+        tag, wire = audit.select_payload(parent, len(raw), allow_ghe5=version>=4, allow_ghe6=version==5, compressor=compressor)
         v = audit.view_for(tag, wire, len(raw), allow_ghe5=version>=4, allow_ghe6=version==5)
         v.verify(digest)
         require(v.rows == rows and v.width == width and v.stride in eligible, 'candidate shape')
@@ -58,4 +61,5 @@ def choose(raw, strides=DEFAULT_STRIDES, *, version=5, max_page_bytes=MAX_PAGE_B
     _, tag, wire, report = best
     report['trials'] = trials
     report['max_page_bytes'] = max_page_bytes
+    report['compression_cache'] = compressor.report()
     return tag, wire, report
