@@ -200,6 +200,7 @@ struct IndexedEntropyView::Impl {
     std::string dictionary_storage;
     std::vector<std::vector<U>> models,starts;
     std::vector<std::vector<unsigned char>> slots;
+    std::vector<std::uint16_t> wide_slots;
     V stream,index;
     std::vector<Column> columns;
     State initial{};
@@ -207,8 +208,69 @@ struct IndexedEntropyView::Impl {
     Impl(unsigned t,std::string w,std::size_t n):tag(t),owned(std::move(w)),payload(owned),expected(n){parse();}
     Impl(unsigned t,const std::filesystem::path& path,U offset,std::size_t length,std::size_t n)
         :tag(t),mapped(std::make_unique<MappedPayload>(path,offset,length)),payload(mapped->bytes()),expected(n){parse();}
+    bool wide()const{return tag==49||tag==50;}
+    void parse_wide(){
+        Cursor c{payload};p=16;ctx=1;
+        constexpr U scale=U(1)<<16;
+        stride=std::size_t(c.get(4));rows=std::size_t(c.get(4));
+        auto k=c.get(2),fm=c.get(1),dm=c.get(1);
+        auto fn=c.get(4),dn=c.get(4),dr=c.get(4),sn=c.get(4);
+        need((stride==256||stride==1024||stride==4096)&&k>=257&&k<=4096&&k<=rows&&rows<=expected/9,"wide model header");
+        need(fn<=2*(k-1)&&dr>=9*k&&dr<=expected&&dn>0&&dn<=dr&&sn>=4,"wide component extent");
+        auto stored_model=c.take(std::size_t(fn));
+        auto stored_dictionary=c.take(std::size_t(dn));
+        stream=c.take(std::size_t(sn));index=c.rest();
+        std::vector<U> f,start;
+        if(fm==2){
+            need(fn==0,"wide uniform extent");
+            for(U j=0;j<k;++j)f.push_back(scale/k+U(j<scale%k));
+        }else{
+            need(fm==0||fm==1,"wide model mode");
+            std::string inflated;
+            V model=stored_model;
+            if(fm==1){inflated=dictionary_inflate(model,std::size_t(2*(k-1)));model=inflated;}
+            need(model.size()==2*(k-1),"wide model extent");
+            Cursor m{model};U sum=0;
+            for(U j=0;j+1<k;++j){
+                auto v=m.get(2);need(v>0&&v<scale-sum,"wide inferred frequency");
+                f.push_back(v);sum+=v;
+            }
+            f.push_back(scale-sum);
+        }
+        U sum=0;wide_slots.reserve(std::size_t(scale));
+        for(U j=0;j<k;++j){
+            auto v=f[std::size_t(j)];
+            need(v>0&&v<=scale-sum,"wide frequency");
+            start.push_back(sum);sum+=v;
+            wide_slots.insert(wide_slots.end(),std::size_t(v),static_cast<std::uint16_t>(j));
+        }
+        need(sum==scale,"wide frequency sum");
+        models.push_back(std::move(f));starts.push_back(std::move(start));
+        need(dm==0||dm==1,"wide dictionary mode");
+        V dictionary=stored_dictionary;
+        if(dm==1){dictionary_storage=dictionary_inflate(dictionary,std::size_t(dr));dictionary=dictionary_storage;}
+        need(dictionary.size()==dr,"wide dictionary extent");
+        Cursor d{dictionary};keys.resize(std::size_t(k));std::unordered_set<V> unique;
+        for(auto& key:keys){
+            auto n=d.get(4);need(n>4&&n<=max_note+4,"wide key extent");
+            key=d.take(std::size_t(n));need(unique.insert(key).second,"duplicate wide key");
+        }
+        need(d.pos==dictionary.size(),"trailing wide dictionary");
+        initial={le(stream.substr(0,4)),4,0};need(L<=initial.x&&initial.x<L*256,"wide initial state");
+        count=(rows-1)/stride;
+        if(tag==49)need(index.size()==8*count,"wide checkpoint extent");
+        else{
+            Cursor t{index};
+            if(count){
+                columns.push_back(column(t,count,L*256-1));
+                columns.push_back(column(t,count,stream.size()-4));
+            }
+            need(t.pos==index.size(),"compact wide checkpoint extent");
+        }
+    }
     void parse(){
-        need((tag==43||tag==44||tag==45||tag==46||tag==47||tag==48)&&expected>0&&expected<=max_block&&payload.size()>8&&payload.size()<=max_block,"indexed frame extent");
+        need(tag>=43&&tag<=50&&expected>0&&expected<=max_block&&payload.size()>8&&payload.size()<=max_block,"indexed frame extent");
+        if(wide()){parse_wide();return;}
         Cursor outer{payload};stride=std::size_t(outer.get(4));auto body_n=outer.get(4);
         need(stride==256||stride==1024||stride==4096,"index stride");
         Cursor body{outer.take(std::size_t(body_n))};index=outer.rest();
@@ -266,7 +328,9 @@ struct IndexedEntropyView::Impl {
     State point(std::size_t i)const{
         need(i<count,"checkpoint ordinal");
         State s{};
-        if(tag==43){
+        if(tag==49){
+            s.x=le(index.substr(8*i,4));s.pos=std::size_t(le(index.substr(8*i+4,4)));
+        }else if(tag==43){
             auto v=extract(index,i,width);s.x=v&mask(31);
             s.pos=4+std::size_t((v>>31)&mask(offset_bits));
             s.prev=unsigned(v>>(31+offset_bits));
@@ -277,14 +341,14 @@ struct IndexedEntropyView::Impl {
         need(s.x>=L&&s.x<L*256&&s.pos>=4&&s.pos<=stream.size()&&s.prev<model_count(),"checkpoint bounds");
         return s;
     }
-    bool multisymbol()const{return tag==45||tag==46||tag==47||tag==48;}
+    bool multisymbol()const{return tag>=45&&tag<=50;}
     unsigned model_count()const{return multisymbol()?ctx:ctx+1;}
     unsigned model_for(unsigned prev)const{return prev%model_count();}
     unsigned step(State& s)const{
         auto scale=U(1)<<p,slot=s.x&(scale-1);
         unsigned b;U f,start;
         if(multisymbol()){
-            auto m=model_for(s.prev);b=slots[m][std::size_t(slot)];
+            auto m=model_for(s.prev);b=wide()?wide_slots[std::size_t(slot)]:slots[m][std::size_t(slot)];
             f=models[m][b];start=starts[m][b];
         }else{
             auto zero=freq[model_for(s.prev)];b=unsigned(slot>=zero);
