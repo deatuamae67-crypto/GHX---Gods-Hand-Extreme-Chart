@@ -12,6 +12,7 @@ on:
       - 'tests/native_ghe5.py'
       - 'tests/native_ghe6.py'
       - 'tests/native_adaptive_pages.py'
+      - 'tests/native_occurrence_conformance.py'
       - '*explicit*research.py'
       - 'tests/test_*explicit*.py'
       - '.github/workflows/native-explicit-id.yml'
@@ -30,6 +31,7 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zlib1g-dev libbz2-dev liblzma-dev libzstd-dev libbrotli-dev libssl-dev rapidjson-dev
       - run: cmake -S native -B build/native -G Ninja -DCMAKE_BUILD_TYPE=Release -DGHX_EXPLICIT_ID_RESEARCH=ON
       - run: cmake --build build/native --target ghx-explicit-id-research-test
+      - run: PYTHONPATH=. python tests/native_occurrence_conformance.py build/native/ghx-explicit-id-research-test
       - run: PYTHONPATH=. python tests/native_adaptive_pages.py build/native/ghx-explicit-id-research-test
       - run: PYTHONPATH=. python tests/native_ghe6.py build/native/ghx-explicit-id-research-test
       - run: PYTHONPATH=. python tests/native_ghe5.py build/native/ghx-explicit-id-research-test
@@ -67,6 +69,8 @@ jobs:
           $env:GHX_CODEC_LIBRARY_DIR = "C:\msys64\ucrt64\bin"
           $env:PATH = "$env:GHX_CODEC_LIBRARY_DIR;" + $env:PATH
           $env:PYTHONPATH = "."
+          python tests/native_occurrence_conformance.py build/native/ghx-explicit-id-research-test.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/native_adaptive_pages.py build/native/ghx-explicit-id-research-test.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/native_ghe6.py build/native/ghx-explicit-id-research-test.exe
