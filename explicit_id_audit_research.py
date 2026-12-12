@@ -41,8 +41,8 @@ def audit_blocks(blocks, declared_notes, max_notes, *, record_check=None, allow_
     totals = dict(actual_notes=0, explicit_ids=0, blocks=0, raw_record_bytes=0,
                   logical_id_bits=0, packed_id_bytes=0, stored_page_bytes=0,
                   directory_bytes=0, dictionary_bytes=0, header_bytes=0,
-                  payload_bytes=0)
-    widths = {}; tag_counts = {}
+                  payload_bytes=0, max_raw_page_bytes=0)
+    widths = {}; tag_counts = {}; stride_counts = {}
     previous = -1
 
     def visit(section, note):
@@ -75,12 +75,14 @@ def audit_blocks(blocks, declared_notes, max_notes, *, record_check=None, allow_
             totals[key] += stats[key]
         widths[view.width] = widths.get(view.width, 0) + count
         tag_counts[tag] = tag_counts.get(tag, 0) + 1
+        stride_counts[view.stride] = stride_counts.get(view.stride, 0) + 1
+        totals['max_raw_page_bytes'] = max(totals['max_raw_page_bytes'], (min(view.rows,view.stride)*view.width+7)//8)
     require(totals['actual_notes'] == totals['explicit_ids'] == declared_notes,
             'explicit total mismatch')
     require(sum(widths.values()) == declared_notes and
             sum(width * count for width, count in widths.items()) == totals['logical_id_bits'],
             'explicit width accounting')
-    return dict(totals, width_counts=widths, tag_counts=tag_counts, record_sha256=sha.hexdigest())
+    return dict(totals, width_counts=widths, tag_counts=tag_counts, stride_counts=stride_counts, record_sha256=sha.hexdigest())
 
 
 def physical_report(report, prefix_bytes, index_bytes, trailer_bytes):
