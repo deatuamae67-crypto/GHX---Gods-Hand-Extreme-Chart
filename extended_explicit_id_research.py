@@ -2,6 +2,8 @@
 Requires native zstd and Brotli shared libraries. No note grammar changes.
 """
 import ctypes as C
+import os
+from pathlib import Path
 from ctypes.util import find_library
 from functools import lru_cache
 import explicit_id_profile_research as e
@@ -16,6 +18,19 @@ I = C.c_int
 
 
 def library(name, *fallback):
+    # Windows CPython uses restricted DLL search; allow an explicitly
+    # configured library directory, including dependent native DLLs.
+    directory = os.environ.get('GHX_CODEC_LIBRARY_DIR')
+    if directory and os.name == 'nt':
+        root = Path(directory).resolve(strict=True)
+        with os.add_dll_directory(str(root)):
+            for filename in (name + '.dll', 'lib' + name + '.dll', *fallback):
+                path = root / filename
+                if path.is_file():
+                    try:
+                        return C.CDLL(str(path))
+                    except OSError:
+                        pass
     for path in (find_library(name), *fallback):
         if path:
             try:
@@ -34,7 +49,7 @@ def bind(lib, name, result, *args):
 
 @lru_cache(maxsize=1)
 def zstd():
-    lib = library('zstd', 'zstd.dll', 'libzstd.so.1', 'libzstd.dylib')
+    lib = library('zstd', 'zstd.dll', 'libzstd.dll', 'libzstd.so.1', 'libzstd.dylib')
     return (bind(lib,'ZSTD_compressBound',S,S),
             bind(lib,'ZSTD_compress',S,V,S,V,S,I),
             bind(lib,'ZSTD_decompress',S,V,S,V,S),
@@ -45,8 +60,8 @@ def zstd():
 
 @lru_cache(maxsize=1)
 def brotli():
-    enc = library('brotlienc', 'brotlienc.dll', 'libbrotlienc.so.1', 'libbrotlienc.dylib')
-    dec = library('brotlidec', 'brotlidec.dll', 'libbrotlidec.so.1', 'libbrotlidec.dylib')
+    enc = library('brotlienc', 'brotlienc.dll', 'libbrotlienc.dll', 'libbrotlienc.so.1', 'libbrotlienc.dylib')
+    dec = library('brotlidec', 'brotlidec.dll', 'libbrotlidec.dll', 'libbrotlidec.so.1', 'libbrotlidec.dylib')
     return (bind(enc,'BrotliEncoderMaxCompressedSize',S,S),
             bind(enc,'BrotliEncoderCompress',I,I,I,I,S,V,C.POINTER(S),V),
             bind(dec,'BrotliDecoderCreateInstance',V,V,V,V),
