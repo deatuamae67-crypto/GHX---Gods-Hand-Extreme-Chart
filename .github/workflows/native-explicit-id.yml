@@ -1,0 +1,67 @@
+name: GHX native explicit ID research
+on:
+  push:
+    paths:
+      - 'native/src/explicit_id_research.cpp'
+      - 'native/include/ghx/explicit_id_research.hpp'
+      - 'native/src/mapped_payload_research.cpp'
+      - 'native/include/ghx/mapped_payload_research.hpp'
+      - 'native/tests/explicit_id_research_test.cpp'
+      - 'native/CMakeLists.txt'
+      - 'tests/native_explicit_id.py'
+      - '*explicit*research.py'
+      - 'tests/test_*explicit*.py'
+      - '.github/workflows/native-explicit-id.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zlib1g-dev libbz2-dev liblzma-dev libzstd-dev libbrotli-dev libssl-dev rapidjson-dev
+      - run: cmake -S native -B build/native -G Ninja -DCMAKE_BUILD_TYPE=Release -DGHX_EXPLICIT_ID_RESEARCH=ON
+      - run: cmake --build build/native --target ghx-explicit-id-research-test
+      - run: PYTHONPATH=. python tests/native_explicit_id.py build/native/ghx-explicit-id-research-test 5003
+      - run: PYTHONPATH=. python tests/native_explicit_id.py build/native/ghx-explicit-id-research-test 100000
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-zlib
+            mingw-w64-ucrt-x86_64-bzip2
+            mingw-w64-ucrt-x86_64-xz
+            mingw-w64-ucrt-x86_64-zstd
+            mingw-w64-ucrt-x86_64-brotli
+            mingw-w64-ucrt-x86_64-openssl
+            mingw-w64-ucrt-x86_64-rapidjson
+      - shell: msys2 {0}
+        run: |
+          cmake -S native -B build/native -G Ninja -DCMAKE_BUILD_TYPE=Release -DGHX_EXPLICIT_ID_RESEARCH=ON
+          cmake --build build/native --target ghx-explicit-id-research-test
+      - shell: pwsh
+        run: |
+          $env:GHX_CODEC_LIBRARY_DIR = "C:\msys64\ucrt64\bin"
+          $env:PATH = "$env:GHX_CODEC_LIBRARY_DIR;" + $env:PATH
+          $env:PYTHONPATH = "."
+          python tests/native_explicit_id.py build/native/ghx-explicit-id-research-test.exe 5003
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/native_explicit_id.py build/native/ghx-explicit-id-research-test.exe 100000
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
