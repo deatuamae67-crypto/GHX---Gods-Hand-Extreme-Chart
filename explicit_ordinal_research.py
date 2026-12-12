@@ -15,6 +15,7 @@ import integrated_entropy_ordinal_research as integrated
 import compact_explicit_directory_research as explicit
 import explicit_id_audit_research as audit
 import adaptive_explicit_pages_research as adaptive_pages
+import explicit_compression_cache as compression_cache
 
 VERSION=3
 ADAPTIVE_VERSION=4
@@ -69,11 +70,13 @@ class View(integrated.View):
         return report
 
 
-def build(source,destination,global_stride=4096,local_stride=65536,max_notes=ghx.DEFAULT_LIMIT,*,version=VERSION,max_page_bytes=adaptive_pages.MAX_PAGE_BYTES):
+def build(source,destination,global_stride=4096,local_stride=65536,max_notes=ghx.DEFAULT_LIMIT,*,version=VERSION,max_page_bytes=adaptive_pages.MAX_PAGE_BYTES,
+          cache_bytes=compression_cache.DEFAULT_BYTES):
     require(type(version) is int and version in (VERSION,ADAPTIVE_VERSION,COMPACT_HEADER_VERSION),"explicit version")
     require(global_stride in old.STRIDES and (local_stride is None or
             type(local_stride) is int and local_stride in explicit.STRIDES),"explicit stride")
     require(type(max_page_bytes) is int and 1<=max_page_bytes<=adaptive_pages.MAX_PAGE_BYTES,"page byte budget")
+    require(type(cache_bytes) is int and 0<=cache_bytes<=compression_cache.MAX_BYTES,"cache byte budget")
     strides=adaptive_pages.DEFAULT_STRIDES if local_stride is None else (local_stride,)
     ghx.distinct(source,destination);dest=Path(destination)
     require(not dest.exists() and not dest.is_symlink(),"destination exists")
@@ -93,7 +96,7 @@ def build(source,destination,global_stride=4096,local_stride=65536,max_notes=ghx
                     require(len(raw)==size and ghx.digest(raw)==digest,"explicit source block digest")
                     found=0
                     for part,rows in chunks(raw):
-                        selected_tag,wire,meta=adaptive_pages.choose(part,strides,version=version,max_page_bytes=max_page_bytes)
+                        selected_tag,wire,meta=adaptive_pages.choose(part,strides,version=version,max_page_bytes=max_page_bytes,cache_bytes=cache_bytes)
                         require(meta["explicit_ids"]==rows and meta["logical_id_bits"]>=rows,"explicit ID accounting")
                         stride_counts[meta["stride"]]=stride_counts.get(meta["stride"],0)+1
                         max_raw_page_bytes=max(max_raw_page_bytes,meta["max_raw_page_bytes"])
