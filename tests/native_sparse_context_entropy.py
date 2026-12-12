@@ -18,13 +18,16 @@ def run(binary,n):
                ((257,"uniform"),(1024,"contextual"),(4096,"order2"),(257,"skewed"))]
         # All keys are explicit input records. Sequential first use then
         # a concentrated tail exercises empty and singleton contexts.
-        ids=list(range(257))+[256]*(n-257);keys=[(0,b"[%d,1,0]"%i) for i in range(257)]
+        ids=list(range(257))+[2,256,256]+[256]*(n-260);keys=[(0,b"[%d,1,0]"%i) for i in range(257)]
         raw=b"".join(w.REC.pack(0,len(keys[i][1]))+keys[i][1] for i in ids)
         cases.append((257,"singleton-context",raw,ids,keys))
         for k,kind,raw,ids,keys in cases:
             h=hashlib.sha256(raw).digest();digest.write_bytes(h);rng=random.Random(921+k)
             for original,info in w.candidates(raw):
                 stride=info["stride"];v=w.View(original,len(raw))
+                if kind=="singleton-context" and info["order"]==2:
+                    assert any(65536 in f for f in v.models)
+                    assert any(not any(f) for f in v.models)
                 ordinals=[0,n-1]+[i for i in (stride-1,stride,stride+1) if i<n]+[rng.randrange(n) for _ in range(100)]
                 query=(" ".join(map(str,ordinals))+"\n").encode()
                 expected=b"".join(w.REC.pack(keys[ids[i]][0],len(keys[ids[i]][1]))+keys[ids[i]][1] for i in ordinals)
