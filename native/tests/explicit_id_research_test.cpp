@@ -41,7 +41,12 @@ int main(int argc,char** argv){
         bool rejected=false;
         try{(void)view->record_at(0);}catch(const std::runtime_error&){rejected=true;}
         if(!rejected)throw std::runtime_error("unverified lookup accepted");
-        view->verify(read(argv[3],32));
+        std::size_t visited=0;
+        view->verify(read(argv[3],32),[&](const ghx::research::ExplicitIdView::Record& record){
+            if(record.note.empty())throw std::runtime_error("empty visitor record");
+            ++visited;
+        });
+        if(visited!=view->rows())throw std::runtime_error("visitor count");
 #ifdef _WIN32
         if(_setmode(_fileno(stdout),_O_BINARY)==-1)throw std::runtime_error("binary stdout");
 #endif
