@@ -82,7 +82,7 @@ std::vector<Pair> page_decode(V wire,std::size_t count){
     return rows;
 }
 U ceildiv(U x,U y){return x/y+U(x%y!=0);}
-bool indexed_tag(unsigned c){return c==43||c==44||c==45||c==46||c==47||c==48;}
+bool indexed_tag(unsigned c){return c>=43&&c<=50;}
 }
 struct OrdinalReader::Impl {
     std::filesystem::path path;
