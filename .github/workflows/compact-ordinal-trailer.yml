@@ -1,0 +1,51 @@
+name: GHX compact ordinal trailer research
+on:
+  push:
+    paths:
+      - 'compact_ordinal_trailer_research.py'
+      - 'compact_global_ordinal_research.py'
+      - 'ordinal_slice.py'
+      - 'tests/test_compact_ordinal_trailer.py'
+      - 'tests/native_compact_trailer.py'
+      - 'native/**/compact_ordinal_trailer*'
+      - '.github/workflows/compact-ordinal-trailer.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s tests -p test_compact_ordinal_trailer.py -v
+      - run: g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -I native/include native/src/compact_ordinal_trailer.cpp native/tests/compact_ordinal_trailer_test.cpp -o trailer-test
+      - run: PYTHONPATH=. python tests/native_compact_trailer.py ./trailer-test
+      - run: g++ -std=c++17 -O1 -g -fsanitize=undefined -fno-sanitize-recover=all -I native/include native/src/compact_ordinal_trailer.cpp native/tests/compact_ordinal_trailer_test.cpp -o trailer-ubsan
+      - run: PYTHONPATH=. python tests/native_compact_trailer.py ./trailer-ubsan
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: mingw-w64-ucrt-x86_64-gcc
+      - shell: msys2 {0}
+        run: g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -I native/include native/src/compact_ordinal_trailer.cpp native/tests/compact_ordinal_trailer_test.cpp -o trailer-test.exe
+      - shell: pwsh
+        run: |
+          $env:PATH = "C:\msys64\ucrt64\bin;" + $env:PATH
+          $env:PYTHONPATH = "."
+          python -m unittest discover -s tests -p test_compact_ordinal_trailer.py -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/native_compact_trailer.py ./trailer-test.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

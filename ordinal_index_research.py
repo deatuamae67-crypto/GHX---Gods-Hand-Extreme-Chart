@@ -22,8 +22,7 @@ CHUNK=1<<20
 def require(ok,msg):
     if not ok:raise ValueError(msg)
 
-def signature(st):
-    return st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns
+from ordinal_file_identity import signature_fd, signature_path
 
 def fingerprint(f):
     h=hashlib.sha256();f.seek(0)
@@ -75,11 +74,11 @@ def points(reader,stride):
     require(first==reader.total,"ordinal source count mismatch")
 
 def validated_source(path,reader,budget):
-    before=signature(os.fstat(reader.file.fileno()))
-    require(before==signature(os.stat(path)),"archive identity changed")
+    before=signature_fd(reader.file.fileno())
+    require(before==signature_path(path),"archive identity changed")
     report=validate_paged.validate(path,budget)
     digest=fingerprint(reader.file)
-    require(before==signature(os.fstat(reader.file.fileno()))==signature(os.stat(path)),"archive changed during verification")
+    require(before==signature_fd(reader.file.fileno())==signature_path(path),"archive changed during verification")
     require(report["actual_notes"]==reader.total,"archive count mismatch")
     return before,digest,bytes.fromhex(report["record_sha256"])
 
@@ -96,7 +95,7 @@ def build(archive,destination,stride=1024,max_notes=ghx.DEFAULT_LIMIT):
                 out.write(entry);h.update(entry);count+=1
             require(count==expected,"ordinal index count")
             out.write(h.digest())
-            require(before==signature(os.fstat(reader.file.fileno()))==signature(os.stat(archive)),"archive changed during build")
+            require(before==signature_fd(reader.file.fileno())==signature_path(archive),"archive changed during build")
         return dict(notes=reader.total,blocks=reader.block_count,stride=stride,
                     index_entries=count,index_bytes=HEADER.size+count*ENTRY.size+DIGEST,
                     archive_sha256=digest.hex(),record_sha256=records.hex())
@@ -112,7 +111,7 @@ class View:
         self.index=None
         try:
             self.index=open(index,"rb")
-            self.index_signature=signature(os.fstat(self.index.fileno()))
+            self.index_signature=signature_fd(self.index.fileno())
             magic,self.stride,self.total,self.blocks,source_size,source_hash,self.record_hash=HEADER.unpack(ghx.exact_read(self.index,HEADER.size))
             require(magic==MAGIC and self.stride in STRIDES,"invalid ordinal index header")
             require(self.total==self.reader.total and self.blocks==self.reader.block_count,"ordinal index source counters")
@@ -138,8 +137,8 @@ class View:
     def __enter__(self):return self
     def __exit__(self,*args):self.close()
     def _stable(self):
-        require(signature(os.fstat(self.reader.file.fileno()))==self.source_signature and
-                signature(os.fstat(self.index.fileno()))==self.index_signature,"verified source or index changed")
+        require(signature_fd(self.reader.file.fileno())==self.source_signature and
+                signature_fd(self.index.fileno())==self.index_signature,"verified source or index changed")
     def _locate(self,i):
         bucket=i//self.stride
         self.index.seek(HEADER.size+bucket*ENTRY.size)

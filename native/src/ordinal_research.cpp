@@ -1,5 +1,10 @@
 #include "ghx/ordinal_research.hpp"
 #include "ghx/indexed_entropy_research.hpp"
+#ifdef GHX_ENABLE_EXPLICIT_ORDINAL
+#include "ghx/explicit_id_research.hpp"
+#include "ghx/compact_global_ordinal.hpp"
+#include "ghx/mapped_payload_research.hpp"
+#endif
 #include <algorithm>
 #include <array>
 #include <limits>
@@ -82,7 +87,12 @@ std::vector<Pair> page_decode(V wire,std::size_t count){
     return rows;
 }
 U ceildiv(U x,U y){return x/y+U(x%y!=0);}
-bool indexed_tag(unsigned c){return c==43||c==44||c==45||c==46||c==47||c==48;}
+bool indexed_tag(unsigned c){return c>=43&&c<=53;}
+bool explicit_tag(unsigned c){return c>=54&&c<=56;}
+bool explicit_profile(unsigned version,unsigned c){return c==54||(version>=4&&c==55)||(version>=5&&c==56);}
+#ifdef GHX_ENABLE_EXPLICIT_ORDINAL
+const char* explicit_magic(unsigned c){return c==54?"GHE4":c==55?"GHE5":"GHE6";}
+#endif
 }
 struct OrdinalReader::Impl {
     std::filesystem::path path;
@@ -95,25 +105,47 @@ struct OrdinalReader::Impl {
     std::vector<Pair> page;
     std::size_t cached_block=std::numeric_limits<std::size_t>::max();
     std::unique_ptr<IndexedEntropyView> local;
+#ifdef GHX_ENABLE_EXPLICIT_ORDINAL
+    std::unique_ptr<ExplicitIdView> explicit_local;
+    std::unique_ptr<CompactGlobalOrdinal> compact_index;
+    U explicit_first=0;
+#endif
     Impl(const std::filesystem::path& p,U budget):path(p),file(p,std::ios::binary){
         need(bool(file)&&std::filesystem::is_regular_file(path),"cannot open ordinal archive");
         size=std::filesystem::file_size(path);stamp=std::filesystem::last_write_time(path);
-        need(size>=60+136+24,"short ordinal archive");
+        need(size>=60+105+24,"short ordinal archive");
         auto trailer=read_at(file,size-24,24);version=unsigned(le(trailer,4,4));prefix=le(trailer,8,8);index_size=le(trailer,16,8);
-        need(V(trailer).substr(0,4)=="GHXO"&&(version==1||version==2)&&prefix>=60&&prefix<=size-24&&index_size==size-24-prefix&&index_size>=136,"ordinal trailer");
+        bool supported=version==1||version==2;
+#ifdef GHX_ENABLE_EXPLICIT_ORDINAL
+        supported=supported||version==3||version==4||version==5||version==6;
+#endif
+        need(V(trailer).substr(0,4)=="GHXO"&&supported&&prefix>=60&&prefix<=size-24&&index_size==size-24-prefix&&index_size>=(version==6?105:136),"ordinal trailer");
         reader=std::make_unique<Reader>(path,false,prefix);
         need(reader->revision()>=3&&reader->revision()<=8,"ordinal archive revision");
-        if(version==2)need(reader->revision()==4&&!reader->indexed(),"research prefix layout");
-        auto head=read_at(file,prefix,96);
-        need(V(head).substr(0,4)=="GHO2","ordinal index magic");
-        stride=le(head,4,4);total=le(head,8,8);
-        need((stride==256||stride==1024||stride==4096)&&total<=budget&&total==reader->declared_notes()&&le(head,16,8)==reader->blocks()&&le(head,24,8)==prefix,"ordinal source counters");
-        entries=ceildiv(total,stride);pages=ceildiv(entries,256);
-        need(pages<=(index_size-136)/8,"ordinal directory bounds");
-        directory=index_size-32-(pages+1)*8;
-        need(directory>=96&&offset(0)==96&&offset(pages)==directory,"ordinal directory endpoints");
-        need(file_hash(file,prefix+96,index_size-128)==read_at(file,prefix+index_size-32,32),"ordinal index digest");
-        need(file_hash(file,0,prefix)==V(head).substr(32,32),"ordinal source digest");
+        if(version>=2)need(reader->revision()==4&&!reader->indexed(),"research prefix layout");
+        auto prefix_digest=file_hash(file,0,prefix);
+        std::string head;
+#ifdef GHX_ENABLE_EXPLICIT_ORDINAL
+        if(version==6){
+            compact_index=std::make_unique<CompactGlobalOrdinal>(file,prefix,index_size);
+            stride=compact_index->stride();total=reader->declared_notes();
+            need(total<=budget,"ordinal note budget");
+            entries=ceildiv(total,stride);
+            need(compact_index->entries()==entries,"ordinal index entry count");
+        }else
+#endif
+        {
+            head=read_at(file,prefix,96);
+            need(V(head).substr(0,4)=="GHO2","ordinal index magic");
+            stride=le(head,4,4);total=le(head,8,8);
+            need((stride==256||stride==1024||stride==4096)&&total<=budget&&total==reader->declared_notes()&&le(head,16,8)==reader->blocks()&&le(head,24,8)==prefix,"ordinal source counters");
+            entries=ceildiv(total,stride);pages=ceildiv(entries,256);
+            need(pages<=(index_size-136)/8,"ordinal directory bounds");
+            directory=index_size-32-(pages+1)*8;
+            need(directory>=96&&offset(0)==96&&offset(pages)==directory,"ordinal directory endpoints");
+            need(file_hash(file,prefix+96,index_size-128)==read_at(file,prefix+index_size-32,32),"ordinal index digest");
+            need(prefix_digest==V(head).substr(32,32),"ordinal source digest");
+        }
         reader->validate_sections();
         U first=0,bucket=0,seen=0,previous=0;Hash records;
         auto visitor=[&](const NoteRecord& note){
@@ -124,9 +156,18 @@ struct OrdinalReader::Impl {
             auto h=reader->block_header(i,budget-first);
             need(h.count<=total-first,"ordinal block count");
             U end=first+h.count;
-            while(bucket<entries&&bucket*stride<end){
+            while(version!=6&&bucket<entries&&bucket*stride<end){
                 need(bucket*stride>=first&&locator(bucket)==Pair(U(i),first),"ordinal locator/source mismatch");++bucket;
             }
+            need(version>=3?explicit_profile(version,h.codec):!explicit_tag(h.codec),"explicit profile/block mismatch");
+#ifdef GHX_ENABLE_EXPLICIT_ORDINAL
+            if(version>=3){
+                need(read_at(file,h.payload_offset,4)==explicit_magic(h.codec),"explicit profile magic");
+                ExplicitIdView v(path,h.payload_offset,h.stored_size,h.raw_size);
+                need(v.rows()==h.count,"explicit block count");
+                v.verify(h.checksum,[&](const ExplicitIdView::Record& n){validate_note_json(n.note);visitor({n.section,n.note});});
+            }else
+#endif
             if(version==2&&indexed_tag(h.codec)){
                 IndexedEntropyView v(h.codec,path,h.payload_offset,h.stored_size,h.raw_size);
                 need(v.rows()==h.count,"indexed block count");
@@ -136,12 +177,40 @@ struct OrdinalReader::Impl {
             }
             need(seen==end,"ordinal record count");first=end;
         }
-        need(seen==total&&first==total&&bucket==entries&&records.finish()==V(head).substr(64,32),"ordinal ordered digest");
+        need(seen==total&&first==total,"ordinal record total");
+        auto ordered_digest=records.finish();
+#ifdef GHX_ENABLE_EXPLICIT_ORDINAL
+        if(version==6){
+            // Derive locators independently from authenticated physical block headers.
+            // No locator from the new index may influence this expected sequence.
+            U next_bucket=0,start=0,end=0;
+            std::size_t next_block=0,current_block=0;
+            compact_index->verify({total,U(reader->blocks()),prefix,prefix_digest,ordered_digest},
+                [&](Pair& want){
+                    if(next_bucket==entries)return false;
+                    U ordinal=next_bucket*stride;
+                    while(ordinal>=end){
+                        need(next_block<reader->blocks(),"compact locator source overflow");
+                        start=end;
+                        auto h=reader->block_header(next_block,total-start);
+                        need(h.count&&h.count<=total-start,"compact locator source count");
+                        end=start+h.count;current_block=next_block++;
+                    }
+                    want={U(current_block),start};++next_bucket;return true;
+                });
+        }else
+#endif
+        {
+            need(bucket==entries&&ordered_digest==V(head).substr(64,32),"ordinal ordered digest");
+        }
         stable();
     }
     void stable()const{need(std::filesystem::file_size(path)==size&&std::filesystem::last_write_time(path)==stamp,"ordinal input changed");}
     U offset(U i){need(i<=pages,"ordinal page index");return le(read_at(file,prefix+directory+i*8,8),0,8);}
     Pair locator(U bucket){
+#ifdef GHX_ENABLE_EXPLICIT_ORDINAL
+        if(compact_index)return compact_index->locator(bucket);
+#endif
         need(bucket<entries,"ordinal bucket");U p=bucket/256;
         if(cached_page!=p){
             U a=offset(p),b=offset(p+1);auto n=std::size_t(std::min<U>(256,entries-p*256));
@@ -162,7 +231,26 @@ struct OrdinalReader::Impl {
         throw std::runtime_error("ordinal scan bound");
     }
     void visit(U i,const NoteVisitor& visitor){
-        stable();auto loc=locate(i);auto h=reader->block_header(loc.block,loc.count);
+        stable();need(i<total,"note ordinal");
+#ifdef GHX_ENABLE_EXPLICIT_ORDINAL
+        if(version>=3&&explicit_local&&i>=explicit_first&&i-explicit_first<explicit_local->rows()){
+            auto r=explicit_local->record_at(std::size_t(i-explicit_first));
+            if(visitor)visitor({r.section,r.note});
+            stable();return;
+        }
+#endif
+        auto loc=locate(i);auto h=reader->block_header(loc.block,loc.count);
+#ifdef GHX_ENABLE_EXPLICIT_ORDINAL
+        if(version>=3){
+            need(explicit_profile(version,h.codec)&&read_at(file,h.payload_offset,4)==explicit_magic(h.codec),"explicit block profile");
+            auto v=std::make_unique<ExplicitIdView>(path,h.payload_offset,h.stored_size,h.raw_size);
+            v->verify(h.checksum);need(v->rows()==loc.count,"explicit ordinal count");
+            explicit_first=loc.first;explicit_local=std::move(v);
+            auto r=explicit_local->record_at(std::size_t(i-explicit_first));
+            if(visitor)visitor({r.section,r.note});
+            stable();return;
+        }
+#endif
         if(version==2&&indexed_tag(h.codec)){
             if(!local||cached_block!=loc.block){
                 auto v=std::make_unique<IndexedEntropyView>(h.codec,path,h.payload_offset,h.stored_size,h.raw_size);

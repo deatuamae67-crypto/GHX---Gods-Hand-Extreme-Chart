@@ -120,7 +120,7 @@ def build(archive,destination,stride=1024,max_notes=ghx.DEFAULT_LIMIT):
             count,modes=write_pages(out,old.points(reader,stride))
             require(count==(reader.total+stride-1)//stride,"locator count mismatch")
             size=out.tell()
-            require(before==old.signature(os.fstat(reader.file.fileno()))==old.signature(os.stat(archive)),"archive changed during build")
+            require(before==old.signature_fd(reader.file.fileno())==old.signature_path(archive),"archive changed during build")
         return dict(notes=reader.total,blocks=reader.block_count,stride=stride,
                     index_entries=count,index_bytes=size,old_index_bytes=HEADER.size+count*ENTRY.size+old.DIGEST,
                     page_modes=modes,archive_sha256=digest.hex(),record_sha256=records.hex())
@@ -130,7 +130,7 @@ class View(old.View):
     def __init__(self,archive,index,max_notes=ghx.DEFAULT_LIMIT):
         self.reader=paged.PagedReader(archive);self.index=None
         try:
-            self.index=open(index,"rb");self.index_signature=old.signature(os.fstat(self.index.fileno()))
+            self.index=open(index,"rb");self.index_signature=old.signature_fd(self.index.fileno())
             magic,self.stride,self.total,self.blocks,source_size,source_hash,self.record_hash=HEADER.unpack(ghx.exact_read(self.index,HEADER.size))
             require(magic==MAGIC and self.stride in old.STRIDES,"invalid compressed ordinal header")
             require(self.total==self.reader.total and self.blocks==self.reader.block_count,"ordinal source counters")

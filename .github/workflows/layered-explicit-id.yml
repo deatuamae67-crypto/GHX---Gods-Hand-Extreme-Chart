@@ -1,0 +1,29 @@
+name: GHX layered explicit ID research
+on:
+  push:
+    paths:
+      - 'layered_explicit_id*.py'
+      - 'explicit_id_profile_research.py'
+      - 'tests/test_layered_explicit_id.py'
+      - 'tests/test_explicit_id_profile.py'
+      - '.github/workflows/layered-explicit-id.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  research:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s tests -p test_explicit_id_profile.py -v
+      - run: python -m unittest discover -s tests -p test_layered_explicit_id.py -v
+      - shell: bash
+        run: PYTHONPATH=tests python layered_explicit_id_benchmark.py

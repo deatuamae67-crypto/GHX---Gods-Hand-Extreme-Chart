@@ -1,0 +1,156 @@
+name: GHX explicit ordinal archive research
+on:
+  push:
+    paths:
+      - 'explicit_ordinal*.py'
+      - 'audit_explicit_ordinal.py'
+      - 'explicit_occurrence_conformance.py'
+      - 'explicit_block_partition.py'
+      - 'explicit_block_partition_benchmark.py'
+      - 'explicit_partition_search.py'
+      - 'explicit_partition_search_benchmark.py'
+      - 'tests/test_explicit_partition_search.py'
+      - 'select_explicit_partition.py'
+      - 'tests/test_explicit_block_partition.py'
+      - 'tests/test_explicit_partition_archive.py'
+      - 'compact_global_ordinal_research.py'
+      - 'ordinal_slice.py'
+      - 'embedded_ordinal_index_research.py'
+      - 'upgrade_compact_ordinal.py'
+      - 'tests/test_ghxo_compact_index.py'
+      - 'native/src/compact_global_ordinal.cpp'
+      - 'native/include/ghx/compact_global_ordinal.hpp'
+      - 'explicit_compression_cache.py'
+      - 'tuned_explicit_compression.py'
+      - 'tests/test_tuned_explicit*.py'
+      - 'tests/test_explicit_cache_ordinal.py'
+      - 'tests/test_explicit_occurrence_conformance.py'
+      - 'tests/test_explicit_source_conformance.py'
+      - 'tests/test_explicit_id_audit.py'
+      - 'integrated_entropy_ordinal_research.py'
+      - '*explicit*research.py'
+      - 'tests/test_explicit_ordinal.py'
+      - 'tests/test_adaptive_explicit_profile.py'
+      - 'tests/test_adaptive_explicit_pages.py'
+      - 'tests/test_adaptive_explicit_page_ordinal.py'
+      - 'tests/test_adaptive_explicit_ordinal.py'
+      - 'tests/test_adaptive_ghe6_profile.py'
+      - 'tests/test_adaptive_ghe6_ordinal.py'
+      - 'native/src/ordinal_research.cpp'
+      - 'native/src/explicit_id_research.cpp'
+      - 'native/include/ghx/explicit_id_research.hpp'
+      - 'native/src/mapped_payload_research.cpp'
+      - 'native/CMakeLists.txt'
+      - '.github/workflows/explicit-ordinal.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zlib1g-dev libbz2-dev liblzma-dev libzstd-dev libbrotli-dev libssl-dev rapidjson-dev
+      - run: python -m pip install -r requirements-codecs.txt
+      - run: cmake -S native -B build/native -G Ninja -DCMAKE_BUILD_TYPE=Release -DGHX_ORDINAL_RESEARCH=ON -DGHX_EXPLICIT_ID_RESEARCH=ON -DGHX_EXPLICIT_ORDINAL_RESEARCH=ON
+      - run: cmake --build build/native --target ghx-ordinal-research-test
+      - run: python -m unittest discover -s tests -p test_explicit_id_audit.py -v
+      - run: python -m unittest discover -s tests -p test_ghxo_compact_index.py -v
+      - run: python -m unittest discover -s tests -p 'test_explicit_*partition*.py' -v
+      - run: python explicit_block_partition_benchmark.py
+      - run: python explicit_partition_search_benchmark.py
+      - run: python -m unittest discover -s tests -p test_explicit_cache_ordinal.py -v
+      - run: python -m unittest discover -s tests -p 'test_explicit_*conformance.py' -v
+      - run: python -m unittest discover -s tests -p test_explicit_ordinal.py -v
+      - run: python -m unittest discover -s tests -p 'test_adaptive_explicit*.py' -v
+      - run: python -m unittest discover -s tests -p 'test_adaptive_ghe6*.py' -v
+      - run: python -m unittest discover -s tests -p test_integrated_entropy_ordinal.py -v
+      - run: python explicit_ordinal_benchmark.py --notes 100000 --kind alternating --native build/native/ghx-ordinal-research-test
+      - run: python explicit_ordinal_benchmark.py --notes 6000 --kind unique --native build/native/ghx-ordinal-research-test
+      - run: python explicit_ordinal_benchmark.py --version 4 --notes 6000 --kind unique --native build/native/ghx-ordinal-research-test
+      - run: python explicit_ordinal_benchmark.py --version 4 --notes 100000 --kind identical --native build/native/ghx-ordinal-research-test
+      - run: python explicit_ordinal_benchmark.py --version 5 --notes 100000 --kind identical --native build/native/ghx-ordinal-research-test
+      - run: python explicit_ordinal_benchmark.py --version 5 --notes 6000 --kind unique --native build/native/ghx-ordinal-research-test
+      - run: python explicit_ordinal_benchmark.py --version 5 --notes 6000 --kind unique --local-stride auto --max-page-bytes 2048 --native build/native/ghx-ordinal-research-test
+      - run: python explicit_ordinal_benchmark.py --version 5 --notes 6000 --kind unique --compression-search tuned --native build/native/ghx-ordinal-research-test
+      - run: python explicit_ordinal_benchmark.py --version 6 --notes 100000 --kind identical --native build/native/ghx-ordinal-research-test
+      - run: python explicit_ordinal_benchmark.py --version 6 --notes 6000 --kind unique --index-search tuned --native build/native/ghx-ordinal-research-test
+      - run: python explicit_ordinal_benchmark.py --notes 1000000 --kind identical --native build/native/ghx-ordinal-research-test
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-zlib
+            mingw-w64-ucrt-x86_64-bzip2
+            mingw-w64-ucrt-x86_64-xz
+            mingw-w64-ucrt-x86_64-zstd
+            mingw-w64-ucrt-x86_64-brotli
+            mingw-w64-ucrt-x86_64-openssl
+            mingw-w64-ucrt-x86_64-rapidjson
+      - run: python -m pip install -r requirements-codecs.txt
+      - shell: msys2 {0}
+        run: |
+          cmake -S native -B build/native -G Ninja -DCMAKE_BUILD_TYPE=Release -DGHX_ORDINAL_RESEARCH=ON -DGHX_EXPLICIT_ID_RESEARCH=ON -DGHX_EXPLICIT_ORDINAL_RESEARCH=ON
+          cmake --build build/native --target ghx-ordinal-research-test
+      - shell: pwsh
+        run: |
+          $env:GHX_CODEC_LIBRARY_DIR = "C:\msys64\ucrt64\bin"
+          $env:PATH = "$env:GHX_CODEC_LIBRARY_DIR;" + $env:PATH
+          python -m unittest discover -s tests -p test_explicit_id_audit.py -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s tests -p test_ghxo_compact_index.py -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s tests -p 'test_explicit_*partition*.py' -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python explicit_block_partition_benchmark.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python explicit_partition_search_benchmark.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s tests -p test_explicit_cache_ordinal.py -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s tests -p 'test_explicit_*conformance.py' -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s tests -p test_explicit_ordinal.py -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s tests -p 'test_adaptive_explicit*.py' -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s tests -p 'test_adaptive_ghe6*.py' -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s tests -p test_integrated_entropy_ordinal.py -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python explicit_ordinal_benchmark.py --notes 100000 --kind alternating --native build/native/ghx-ordinal-research-test.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python explicit_ordinal_benchmark.py --notes 6000 --kind unique --native build/native/ghx-ordinal-research-test.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python explicit_ordinal_benchmark.py --version 4 --notes 6000 --kind unique --native build/native/ghx-ordinal-research-test.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python explicit_ordinal_benchmark.py --version 4 --notes 100000 --kind identical --native build/native/ghx-ordinal-research-test.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python explicit_ordinal_benchmark.py --version 5 --notes 100000 --kind identical --native build/native/ghx-ordinal-research-test.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python explicit_ordinal_benchmark.py --version 5 --notes 6000 --kind unique --native build/native/ghx-ordinal-research-test.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python explicit_ordinal_benchmark.py --version 5 --notes 6000 --kind unique --local-stride auto --max-page-bytes 2048 --native build/native/ghx-ordinal-research-test.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python explicit_ordinal_benchmark.py --version 5 --notes 6000 --kind unique --compression-search tuned --native build/native/ghx-ordinal-research-test.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python explicit_ordinal_benchmark.py --version 6 --notes 100000 --kind identical --native build/native/ghx-ordinal-research-test.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python explicit_ordinal_benchmark.py --version 6 --notes 6000 --kind unique --index-search tuned --native build/native/ghx-ordinal-research-test.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
