@@ -69,19 +69,23 @@ def id_at(data, i, width):
 
 
 class View:
+    magic = MAGIC
+    strides = STRIDES
+    unpack_component = staticmethod(unpack)
+
     def __init__(self, wire, expected):
         require(type(expected) is int and 0 < expected <= MAX and HEAD.size <= len(wire) <= MAX, 'frame extent')
         self.wire = bytes(wire)
         self.expected = expected
         magic, width, dm, k, rows, stride, dr, dn, sn = HEAD.unpack_from(self.wire)
-        require(magic == MAGIC and 1 <= k <= 4096 and width == max(1, (k - 1).bit_length()), 'explicit header')
-        require(stride in STRIDES and k <= rows <= expected // 9 and 9 * k <= dr <= expected and 0 < dn <= dr, 'component bounds')
+        require(magic == self.magic and 1 <= k <= 4096 and width == max(1, (k - 1).bit_length()), 'explicit header')
+        require(stride in self.strides and k <= rows <= expected // 9 and 9 * k <= dr <= expected and 0 < dn <= dr, 'component bounds')
         self.width, self.rows, self.stride = width, rows, stride
         self.pages = (rows + stride - 1) // stride
         start = HEAD.size + dn
         end = start + 4 * (self.pages + 1)
         require(end + sn == len(wire), 'frame size')
-        dictionary = unpack(dm, self.wire[HEAD.size:start], dr)
+        dictionary = self.unpack_component(dm, self.wire[HEAD.size:start], dr)
         self.keys = []
         seen = set()
         pos = 0
@@ -120,7 +124,7 @@ class View:
             return self.cache[1]
         data = self.data[self.offset(page):self.offset(page + 1)]
         bits = self.page_count(page) * self.width
-        raw = unpack(data[0], bytes(data[1:]), (bits + 7) // 8)
+        raw = self.unpack_component(data[0], bytes(data[1:]), (bits + 7) // 8)
         if bits % 8:
             require(raw[-1] >> (bits % 8) == 0, 'page padding')
         self.cache = (page, raw)
@@ -172,7 +176,11 @@ class View:
 
 
 def decode(wire, expected):
-    view = View(wire, expected)
+    return decode_view(View(wire, expected))
+
+
+def decode_view(view):
+    expected = view.expected
     out = bytearray()
     # Separate sequential bit accumulator rather than direct ordinal extraction.
     for page in range(view.pages):
@@ -197,9 +205,13 @@ def decode(wire, expected):
 
 
 def candidates(raw, strides=STRIDES):
+    return build_candidates(raw, strides, View, stored)
+
+
+def build_candidates(raw, strides, view_type, compressor):
     require(0 < len(raw) <= MAX, 'source extent')
     strides = tuple(strides)
-    require(bool(strides) and len(set(strides)) == len(strides) and all(s in STRIDES for s in strides), 'stride search')
+    require(bool(strides) and len(set(strides)) == len(strides) and all(s in view_type.strides for s in strides), 'stride search')
     pos = 0; keys = []; lookup = {}; ids = array('H')
     while pos < len(raw):
         require(len(raw) - pos >= 8, 'short record')
@@ -213,18 +225,18 @@ def candidates(raw, strides=STRIDES):
         ids.append(lookup[key])
     k = len(keys); width = max(1, (k - 1).bit_length())
     dictionary = b''.join(U32.pack(len(key)) + key for key in keys)
-    dm, stored_dict = stored(dictionary)
+    dm, stored_dict = compressor(dictionary)
     digest = hashlib.sha256(raw).digest(); result = []
     for stride in strides:
         data = bytearray(); directory = bytearray(U32.pack(0))
         for start in range(0, len(ids), stride):
             page = pack_ids(ids[start:start + stride], width)
-            mode, body = stored(page)
+            mode, body = compressor(page)
             data.append(mode); data.extend(body); directory.extend(U32.pack(len(data)))
-        wire = HEAD.pack(MAGIC, width, dm, k, len(ids), stride, len(dictionary), len(stored_dict), len(data)) + stored_dict + directory + data
+        wire = HEAD.pack(view_type.magic, width, dm, k, len(ids), stride, len(dictionary), len(stored_dict), len(data)) + stored_dict + directory + data
         if len(wire) > MAX:
             continue
-        v = View(wire, len(raw)); v.verify(digest)
-        require(decode(wire, len(raw)) == raw, 'inverse mismatch')
+        v = view_type(wire, len(raw)); v.verify(digest)
+        require(decode_view(view_type(wire, len(raw))) == raw, 'inverse mismatch')
         result.append((bytes(wire), dict(v.audit(), stride=stride, distinct=k)))
     return result
