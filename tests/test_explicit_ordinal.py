@@ -52,8 +52,22 @@ class ExplicitOrdinal(unittest.TestCase):
             self.assertGreaterEqual(report["logical_id_bits"],n)
             self.assertEqual(report["record_sha256"],digest)
             self.assertEqual(report["total_bytes"],dest.stat().st_size)
-            with e.View(dest,n) as view:
+            with patch.object(explicit,"decode",side_effect=AssertionError("full block expansion")):
+                view=e.View(dest,n)
+            with view:
                 self.assertEqual(view.version,3)
+                accounting=view.audit(digest)
+                self.assertTrue(accounting["trusted_digest_matched"])
+                self.assertFalse(view.audit()["trusted_digest_matched"])
+                self.assertEqual(accounting["actual_notes"],n)
+                self.assertEqual(accounting["explicit_ids"],n)
+                self.assertEqual(accounting["width_counts"],{12:4096,2:201})
+                self.assertEqual(accounting["total_bytes"],dest.stat().st_size)
+                self.assertEqual(accounting["total_bytes"],accounting["payload_bytes"]+
+                    accounting["prefix_framing_bytes"]+accounting["index_bytes"]+accounting["trailer_bytes"])
+                with self.assertRaises(ValueError):view.audit("00"*32)
+                accounting["width_counts"].clear()
+                self.assertEqual(view.audit()["width_counts"],{12:4096,2:201})
                 for j in range(view.blocks):
                     tag,count,size,_,payload=view.reader.block_payload(j)
                     self.assertEqual(tag,e.TAG)
