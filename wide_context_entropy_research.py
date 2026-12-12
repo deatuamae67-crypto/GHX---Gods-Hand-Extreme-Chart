@@ -131,11 +131,11 @@ class View:
         require(stride in STRIDES and order in ORDERS and reserved==0 and 257<=k<=4096 and k<=rows<=expected//9,'header extent')
         contexts=1<<(2*order);self.mask=contexts-1;self.stride=stride;self.rows=rows;self.k=k
         self.offset_bits=(sn-4).bit_length();self.width=31+self.offset_bits+2*order;self.count=(rows-1)//stride
-        require(fm in (0,1) and dm in (0,1) and 2*contexts<=fr<=contexts*(2+4*k) and 0<fn<=fr and 9*k<=dr<=expected and 0<dn<=dr and sn>=4,'component extent')
+        require(fm in (0,1) and dm in (0,1) and self.model_extent(fr,k,contexts) and 0<fn<=fr and 9*k<=dr<=expected and 0<dn<=dr and sn>=4,'component extent')
         require(HEAD.size+fn+dn+sn+(self.width*self.count+7)//8==len(wire),'frame size')
         pos=HEAD.size;data=wire[pos:pos+fn];pos+=fn
         data=inflate(data,fr) if fm else data;require(len(data)==fr,'model size')
-        self.models=unpack_models(data,k,contexts);self.starts=[starts_for(f) for f in self.models]
+        self.models=self.read_models(data,k,contexts);self.starts=[starts_for(f) for f in self.models]
         data=wire[pos:pos+dn];pos+=dn;data=inflate(data,dr) if dm else data
         require(len(data)==dr,'dictionary size');self.keys=[];seen=set();at=0
         for _ in range(k):
@@ -154,6 +154,12 @@ class View:
                 if v:table.extend(array('H',[s])*v)
             self.slots.append(table)
         self.verified=False
+    @staticmethod
+    def model_extent(fr,k,contexts):
+        return 2*contexts<=fr<=contexts*(2+4*k)
+    @staticmethod
+    def read_models(data,k,contexts):
+        return unpack_models(data,k,contexts)
     def point(self,j):
         require(type(j) is int and 0<=j<self.count,'checkpoint ordinal')
         byte,shift=divmod(j*self.width,8);n=(shift+self.width+7)//8
