@@ -1,5 +1,9 @@
 #include "ghx/ordinal_research.hpp"
 #include "ghx/indexed_entropy_research.hpp"
+#ifdef GHX_ENABLE_EXPLICIT_ORDINAL
+#include "ghx/explicit_id_research.hpp"
+#include "ghx/mapped_payload_research.hpp"
+#endif
 #include <algorithm>
 #include <array>
 #include <limits>
@@ -95,15 +99,23 @@ struct OrdinalReader::Impl {
     std::vector<Pair> page;
     std::size_t cached_block=std::numeric_limits<std::size_t>::max();
     std::unique_ptr<IndexedEntropyView> local;
+#ifdef GHX_ENABLE_EXPLICIT_ORDINAL
+    std::unique_ptr<ExplicitIdView> explicit_local;
+    U explicit_first=0;
+#endif
     Impl(const std::filesystem::path& p,U budget):path(p),file(p,std::ios::binary){
         need(bool(file)&&std::filesystem::is_regular_file(path),"cannot open ordinal archive");
         size=std::filesystem::file_size(path);stamp=std::filesystem::last_write_time(path);
         need(size>=60+136+24,"short ordinal archive");
         auto trailer=read_at(file,size-24,24);version=unsigned(le(trailer,4,4));prefix=le(trailer,8,8);index_size=le(trailer,16,8);
-        need(V(trailer).substr(0,4)=="GHXO"&&(version==1||version==2)&&prefix>=60&&prefix<=size-24&&index_size==size-24-prefix&&index_size>=136,"ordinal trailer");
+        bool supported=version==1||version==2;
+#ifdef GHX_ENABLE_EXPLICIT_ORDINAL
+        supported=supported||version==3;
+#endif
+        need(V(trailer).substr(0,4)=="GHXO"&&supported&&prefix>=60&&prefix<=size-24&&index_size==size-24-prefix&&index_size>=136,"ordinal trailer");
         reader=std::make_unique<Reader>(path,false,prefix);
         need(reader->revision()>=3&&reader->revision()<=8,"ordinal archive revision");
-        if(version==2)need(reader->revision()==4&&!reader->indexed(),"research prefix layout");
+        if(version>=2)need(reader->revision()==4&&!reader->indexed(),"research prefix layout");
         auto head=read_at(file,prefix,96);
         need(V(head).substr(0,4)=="GHO2","ordinal index magic");
         stride=le(head,4,4);total=le(head,8,8);
@@ -127,6 +139,16 @@ struct OrdinalReader::Impl {
             while(bucket<entries&&bucket*stride<end){
                 need(bucket*stride>=first&&locator(bucket)==Pair(U(i),first),"ordinal locator/source mismatch");++bucket;
             }
+            need((h.codec==54)==(version==3),"explicit profile/block mismatch");
+#ifdef GHX_ENABLE_EXPLICIT_ORDINAL
+            if(version==3){
+                // The profile requires GHE4, not merely any explicit payload.
+                need(read_at(file,h.payload_offset,4)=="GHE4","explicit profile magic");
+                ExplicitIdView v(path,h.payload_offset,h.stored_size,h.raw_size);
+                need(v.rows()==h.count,"explicit block count");
+                v.verify(h.checksum,[&](const ExplicitIdView::Record& n){validate_note_json(n.note);visitor({n.section,n.note});});
+            }else
+#endif
             if(version==2&&indexed_tag(h.codec)){
                 IndexedEntropyView v(h.codec,path,h.payload_offset,h.stored_size,h.raw_size);
                 need(v.rows()==h.count,"indexed block count");
@@ -162,7 +184,26 @@ struct OrdinalReader::Impl {
         throw std::runtime_error("ordinal scan bound");
     }
     void visit(U i,const NoteVisitor& visitor){
-        stable();auto loc=locate(i);auto h=reader->block_header(loc.block,loc.count);
+        stable();need(i<total,"note ordinal");
+#ifdef GHX_ENABLE_EXPLICIT_ORDINAL
+        if(version==3&&explicit_local&&i>=explicit_first&&i-explicit_first<explicit_local->rows()){
+            auto r=explicit_local->record_at(std::size_t(i-explicit_first));
+            if(visitor)visitor({r.section,r.note});
+            stable();return;
+        }
+#endif
+        auto loc=locate(i);auto h=reader->block_header(loc.block,loc.count);
+#ifdef GHX_ENABLE_EXPLICIT_ORDINAL
+        if(version==3){
+            need(h.codec==54&&read_at(file,h.payload_offset,4)=="GHE4","explicit block profile");
+            auto v=std::make_unique<ExplicitIdView>(path,h.payload_offset,h.stored_size,h.raw_size);
+            v->verify(h.checksum);need(v->rows()==loc.count,"explicit ordinal count");
+            explicit_first=loc.first;explicit_local=std::move(v);
+            auto r=explicit_local->record_at(std::size_t(i-explicit_first));
+            if(visitor)visitor({r.section,r.note});
+            stable();return;
+        }
+#endif
         if(version==2&&indexed_tag(h.codec)){
             if(!local||cached_block!=loc.block){
                 auto v=std::make_unique<IndexedEntropyView>(h.codec,path,h.payload_offset,h.stored_size,h.raw_size);
