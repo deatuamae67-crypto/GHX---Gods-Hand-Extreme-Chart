@@ -1,0 +1,27 @@
+name: GHX compact explicit directory research
+on:
+  push:
+    paths:
+      - 'compact_explicit_directory*.py'
+      - '*explicit_id_research.py'
+      - 'explicit_id_profile_research.py'
+      - 'tests/test_*explicit*.py'
+      - '.github/workflows/compact-explicit-directory.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  research:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: sudo apt-get update && sudo apt-get install -y libzstd1 libbrotli1
+      - run: python -m unittest discover -s tests -p test_explicit_id_profile.py -v
+      - run: python -m unittest discover -s tests -p test_layered_explicit_id.py -v
+      - run: python -m unittest discover -s tests -p test_extended_explicit_id.py -v
+      - run: python -m unittest discover -s tests -p test_compact_explicit_directory.py -v
+      - run: PYTHONPATH=tests python compact_explicit_directory_benchmark.py
