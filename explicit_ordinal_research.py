@@ -1,4 +1,4 @@
-"""GHXO v3: every physical note block is GHE4 explicit fixed-width IDs.
+"""GHXO v3/v4: every physical note block uses explicit fixed-width IDs.
 
 Reblock contiguous source records when necessary. No fallback to joint
 entropy or count-based note grammars. This remains a research wrapper.
@@ -16,6 +16,7 @@ import compact_explicit_directory_research as explicit
 import explicit_id_audit_research as audit
 
 VERSION=3
+ADAPTIVE_VERSION=4
 TAG=integrated.EXPLICIT_TAG
 RAW_TARGET=4<<20
 KEY_LIMIT=4096
@@ -41,9 +42,9 @@ def chunks(raw):
 
 class View(integrated.View):
     def __init__(self,path,max_notes=ghx.DEFAULT_LIMIT):
-        require(integrated.versioned_extent(path)[0]==VERSION,"explicit profile required")
+        require(integrated.versioned_extent(path)[0] in (VERSION,ADAPTIVE_VERSION),"explicit profile required")
         super().__init__(path,max_notes)
-        if self.version!=VERSION:
+        if self.version not in (VERSION,ADAPTIVE_VERSION):
             self.close()
             raise ValueError("explicit profile changed")
 
@@ -58,13 +59,15 @@ class View(integrated.View):
         report=audit.physical_report(self._prefix_report,self.archive_size,
                                      self.sidecar_size,integrated.TRAILER.size)
         report["width_counts"]=dict(report["width_counts"])
-        report["version"]=VERSION
+        report["tag_counts"]=dict(report["tag_counts"])
+        report["version"]=self.version
         report["trusted_digest_matched"]=expected_record_sha256 is not None
         self._stable()
         return report
 
 
-def build(source,destination,global_stride=4096,local_stride=65536,max_notes=ghx.DEFAULT_LIMIT):
+def build(source,destination,global_stride=4096,local_stride=65536,max_notes=ghx.DEFAULT_LIMIT,*,version=VERSION):
+    require(type(version) is int and version in (VERSION,ADAPTIVE_VERSION),"explicit version")
     require(global_stride in old.STRIDES and local_stride in explicit.STRIDES,"explicit stride")
     ghx.distinct(source,destination);dest=Path(destination)
     require(not dest.exists() and not dest.is_symlink(),"destination exists")
@@ -87,8 +90,9 @@ def build(source,destination,global_stride=4096,local_stride=65536,max_notes=ghx
                         require(bool(choices),"no eligible explicit payload")
                         wire,meta=min(choices,key=lambda p:len(p[0]))
                         require(meta["explicit_ids"]==rows and meta["logical_id_bits"]>=rows,"explicit ID accounting")
+                        selected_tag,wire=audit.select_payload(wire,len(part),allow_ghe5=version==ADAPTIVE_VERSION)
                         spool.append(out.tell(),None)
-                        paged.write_block(out,TAG,rows,len(part),ghx.digest(part),wire,True)
+                        paged.write_block(out,selected_tag,rows,len(part),ghx.digest(part),wire,True)
                         blocks+=1;found+=rows;total+=rows
                         logical_bits+=meta["logical_id_bits"];packed_bytes+=meta["packed_id_bytes"]
                         payload_bytes+=len(wire)
@@ -99,7 +103,7 @@ def build(source,destination,global_stride=4096,local_stride=65536,max_notes=ghx
             chart=ghx.encode_json(reader.root_chart)
         a=prefix.stat().st_size
         with paged.PagedReader(prefix) as reader,index.open("wb") as out:
-            report=integrated.verify_prefix(reader,max_notes,explicit_only=True)
+            report=integrated.verify_prefix(reader,max_notes,explicit_only=True,allow_ghe5=version==ADAPTIVE_VERSION)
             require(report["record_sha256"]==records.hex() and ghx.encode_json(reader.root_chart)==chart
                     and reader.block_count==blocks,"explicit source identity")
             out.write(compressed.HEADER.pack(compressed.MAGIC,global_stride,total,blocks,a,old.fingerprint(reader.file),records))
@@ -108,9 +112,9 @@ def build(source,destination,global_stride=4096,local_stride=65536,max_notes=ghx
         n=index.stat().st_size
         with candidate.open("wb") as out:
             embedded.copy_slice(prefix,out,0,a);embedded.copy_slice(index,out,0,n)
-            out.write(integrated.TRAILER.pack(b"GHXO",VERSION,a,n))
+            out.write(integrated.TRAILER.pack(b"GHXO",version,a,n))
         with View(candidate,max_notes) as view:
-            require(view.record_hash==records and view.total==total,"explicit final identity")
+            require(view.version==version and view.record_hash==records and view.total==total,"explicit final identity")
             report=view.audit(records.hex())
             require(report["blocks"]==blocks and report["logical_id_bits"]==logical_bits
                     and report["packed_id_bytes"]==packed_bytes and report["payload_bytes"]==payload_bytes,
