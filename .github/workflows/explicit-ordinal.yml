@@ -5,6 +5,13 @@ on:
       - 'explicit_ordinal*.py'
       - 'audit_explicit_ordinal.py'
       - 'explicit_occurrence_conformance.py'
+      - 'compact_global_ordinal_research.py'
+      - 'ordinal_slice.py'
+      - 'embedded_ordinal_index_research.py'
+      - 'upgrade_compact_ordinal.py'
+      - 'tests/test_ghxo_compact_index.py'
+      - 'native/src/compact_global_ordinal.cpp'
+      - 'native/include/ghx/compact_global_ordinal.hpp'
       - 'explicit_compression_cache.py'
       - 'tuned_explicit_compression.py'
       - 'tests/test_tuned_explicit*.py'
@@ -44,6 +51,7 @@ jobs:
       - run: cmake -S native -B build/native -G Ninja -DCMAKE_BUILD_TYPE=Release -DGHX_ORDINAL_RESEARCH=ON -DGHX_EXPLICIT_ID_RESEARCH=ON -DGHX_EXPLICIT_ORDINAL_RESEARCH=ON
       - run: cmake --build build/native --target ghx-ordinal-research-test
       - run: python -m unittest discover -s tests -p test_explicit_id_audit.py -v
+      - run: python -m unittest discover -s tests -p test_ghxo_compact_index.py -v
       - run: python -m unittest discover -s tests -p test_explicit_cache_ordinal.py -v
       - run: python -m unittest discover -s tests -p 'test_explicit_*conformance.py' -v
       - run: python -m unittest discover -s tests -p test_explicit_ordinal.py -v
@@ -58,6 +66,8 @@ jobs:
       - run: python explicit_ordinal_benchmark.py --version 5 --notes 6000 --kind unique --native build/native/ghx-ordinal-research-test
       - run: python explicit_ordinal_benchmark.py --version 5 --notes 6000 --kind unique --local-stride auto --max-page-bytes 2048 --native build/native/ghx-ordinal-research-test
       - run: python explicit_ordinal_benchmark.py --version 5 --notes 6000 --kind unique --compression-search tuned --native build/native/ghx-ordinal-research-test
+      - run: python explicit_ordinal_benchmark.py --version 6 --notes 100000 --kind identical --native build/native/ghx-ordinal-research-test
+      - run: python explicit_ordinal_benchmark.py --version 6 --notes 6000 --kind unique --native build/native/ghx-ordinal-research-test
       - run: python explicit_ordinal_benchmark.py --notes 1000000 --kind identical --native build/native/ghx-ordinal-research-test
   windows:
     runs-on: windows-latest
@@ -93,6 +103,8 @@ jobs:
           $env:PATH = "$env:GHX_CODEC_LIBRARY_DIR;" + $env:PATH
           python -m unittest discover -s tests -p test_explicit_id_audit.py -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s tests -p test_ghxo_compact_index.py -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -p test_explicit_cache_ordinal.py -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -p 'test_explicit_*conformance.py' -v
@@ -120,4 +132,8 @@ jobs:
           python explicit_ordinal_benchmark.py --version 5 --notes 6000 --kind unique --local-stride auto --max-page-bytes 2048 --native build/native/ghx-ordinal-research-test.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python explicit_ordinal_benchmark.py --version 5 --notes 6000 --kind unique --compression-search tuned --native build/native/ghx-ordinal-research-test.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python explicit_ordinal_benchmark.py --version 6 --notes 100000 --kind identical --native build/native/ghx-ordinal-research-test.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python explicit_ordinal_benchmark.py --version 6 --notes 6000 --kind unique --native build/native/ghx-ordinal-research-test.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
