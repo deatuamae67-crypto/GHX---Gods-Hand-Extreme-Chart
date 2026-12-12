@@ -13,6 +13,7 @@ import compressed_ordinal_index_research as compressed
 import embedded_ordinal_index_research as embedded
 import integrated_entropy_ordinal_research as integrated
 import compact_explicit_directory_research as explicit
+import explicit_id_audit_research as audit
 
 VERSION=3
 TAG=integrated.EXPLICIT_TAG
@@ -45,6 +46,22 @@ class View(integrated.View):
         if self.version!=VERSION:
             self.close()
             raise ValueError("explicit profile changed")
+
+    def audit(self,expected_record_sha256=None):
+        """Return verified physical accounting, optionally bound to a trusted source digest."""
+        self._stable()
+        if expected_record_sha256 is not None:
+            require(isinstance(expected_record_sha256,str) and
+                    len(expected_record_sha256)==64 and
+                    expected_record_sha256.lower()==self.record_hash.hex(),
+                    "trusted ordered record digest mismatch")
+        report=audit.physical_report(self._prefix_report,self.archive_size,
+                                     self.sidecar_size,integrated.TRAILER.size)
+        report["width_counts"]=dict(report["width_counts"])
+        report["version"]=VERSION
+        report["trusted_digest_matched"]=expected_record_sha256 is not None
+        self._stable()
+        return report
 
 
 def build(source,destination,global_stride=4096,local_stride=65536,max_notes=ghx.DEFAULT_LIMIT):
@@ -94,8 +111,9 @@ def build(source,destination,global_stride=4096,local_stride=65536,max_notes=ghx
             out.write(integrated.TRAILER.pack(b"GHXO",VERSION,a,n))
         with View(candidate,max_notes) as view:
             require(view.record_hash==records and view.total==total,"explicit final identity")
+            report=view.audit(records.hex())
+            require(report["blocks"]==blocks and report["logical_id_bits"]==logical_bits
+                    and report["packed_id_bytes"]==packed_bytes and report["payload_bytes"]==payload_bytes,
+                    "explicit encoder/reader accounting mismatch")
         os.link(candidate,dest)
-    return dict(version=VERSION,notes=total,explicit_ids=total,blocks=blocks,
-                logical_id_bits=logical_bits,packed_id_bytes=packed_bytes,payload_bytes=payload_bytes,
-                source_bytes=before[2],prefix_bytes=a,index_bytes=n,total_bytes=a+n+integrated.TRAILER.size,
-                record_sha256=records.hex())
+    return dict(report,notes=total,source_bytes=before[2])
