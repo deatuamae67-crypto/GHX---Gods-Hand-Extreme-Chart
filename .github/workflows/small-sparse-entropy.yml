@@ -1,0 +1,32 @@
+name: GHX small sparse entropy research
+on:
+  push:
+    paths:
+      - 'small_sparse_entropy*.py'
+      - 'compact_context_models_research.py'
+      - 'wide_context_entropy_research.py'
+      - 'tests/test_small_sparse_entropy.py'
+      - 'tests/test_compact_context_models.py'
+      - 'tests/test_wide_context_entropy.py'
+      - '.github/workflows/small-sparse-entropy.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  research:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s tests -p test_wide_context_entropy.py -v
+      - run: python -m unittest discover -s tests -p test_compact_context_models.py -v
+      - run: python -m unittest discover -s tests -p test_small_sparse_entropy.py -v
+      - shell: bash
+        run: PYTHONPATH=tests python small_sparse_entropy_benchmark.py --notes 100000
