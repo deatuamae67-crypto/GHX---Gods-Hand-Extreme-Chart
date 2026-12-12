@@ -83,7 +83,7 @@ class View(e.View):
 
     def audit(self):
         report = super().audit()
-        report['dictionary_mode'] = e.HEAD.unpack_from(self.wire)[2]
+        report['dictionary_mode'] = self.dictionary_mode
         modes = {}
         for p in range(self.pages):
             mode = self.data[self.offset(p)]
