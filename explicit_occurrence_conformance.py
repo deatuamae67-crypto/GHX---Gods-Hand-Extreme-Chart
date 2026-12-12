@@ -18,7 +18,7 @@ PAGE = struct.Struct('<II')  # number of slots, width; followed by packed bytes
 
 class OccurrenceScan:
     def __init__(self, blocks, declared_notes, max_notes, *, version=5):
-        require(type(version) is int and version in (3, 4, 5), 'profile version')
+        require(type(version) is int and version in (3, 4, 5, 6), 'profile version')
         require(type(declared_notes) is int and type(max_notes) is int and
                 0 <= declared_notes <= max_notes < 2**64, 'note budget')
         self.report = None
