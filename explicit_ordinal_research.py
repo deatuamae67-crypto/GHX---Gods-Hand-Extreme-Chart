@@ -73,13 +73,14 @@ class View(integrated.View):
 
 
 def build(source,destination,global_stride=4096,local_stride=65536,max_notes=ghx.DEFAULT_LIMIT,*,version=VERSION,max_page_bytes=adaptive_pages.MAX_PAGE_BYTES,
-          cache_bytes=compression_cache.DEFAULT_BYTES,compression_search='standard'):
+          cache_bytes=compression_cache.DEFAULT_BYTES,compression_search='standard',index_search='standard'):
     require(type(version) is int and version in (VERSION,ADAPTIVE_VERSION,COMPACT_HEADER_VERSION,COMPACT_INDEX_VERSION),"explicit version")
     require(global_stride in old.STRIDES and (local_stride is None or
             type(local_stride) is int and local_stride in explicit.STRIDES),"explicit stride")
     require(type(max_page_bytes) is int and 1<=max_page_bytes<=adaptive_pages.MAX_PAGE_BYTES,"page byte budget")
     require(type(cache_bytes) is int and 0<=cache_bytes<=compression_cache.MAX_BYTES,"cache byte budget")
     require(compression_search in ("standard","tuned"),"compression search")
+    require(index_search in ("standard","tuned") and (version==COMPACT_INDEX_VERSION or index_search=="standard"),"index compression search")
     strides=adaptive_pages.DEFAULT_STRIDES if local_stride is None else (local_stride,)
     ghx.distinct(source,destination);dest=Path(destination)
     require(not dest.exists() and not dest.is_symlink(),"destination exists")
@@ -122,7 +123,7 @@ def build(source,destination,global_stride=4096,local_stride=65536,max_notes=ghx
             if version==COMPACT_INDEX_VERSION:
                 index_report=compact_global.write_index(out,old.points(reader,global_stride),
                     stride=global_stride,total=total,blocks=blocks,source_size=a,
-                    source_hash=source_hash,record_hash=records)
+                    source_hash=source_hash,record_hash=records,compression_search=index_search)
                 count=index_report["entries"]
             else:
                 out.write(compressed.HEADER.pack(compressed.MAGIC,global_stride,total,blocks,a,source_hash,records))
