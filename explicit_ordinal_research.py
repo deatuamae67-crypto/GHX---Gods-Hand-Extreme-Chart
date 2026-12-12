@@ -1,4 +1,4 @@
-"""GHXO v3/v4/v5: every physical note block uses explicit fixed-width IDs.
+"""GHXO v3/v4/v5/v6: every physical note block uses explicit fixed-width IDs.
 
 Reblock contiguous source records when necessary. No fallback to joint
 entropy or count-based note grammars. This remains a research wrapper.
@@ -10,6 +10,7 @@ import ghx
 import ghx_paged as paged
 import ordinal_index_research as old
 import compressed_ordinal_index_research as compressed
+import compact_global_ordinal_research as compact_global
 import embedded_ordinal_index_research as embedded
 import integrated_entropy_ordinal_research as integrated
 import compact_explicit_directory_research as explicit
@@ -20,6 +21,7 @@ import explicit_compression_cache as compression_cache
 VERSION=3
 ADAPTIVE_VERSION=4
 COMPACT_HEADER_VERSION=5
+COMPACT_INDEX_VERSION=6
 TAG=integrated.EXPLICIT_TAG
 RAW_TARGET=4<<20
 KEY_LIMIT=4096
@@ -45,9 +47,9 @@ def chunks(raw):
 
 class View(integrated.View):
     def __init__(self,path,max_notes=ghx.DEFAULT_LIMIT):
-        require(integrated.versioned_extent(path)[0] in (VERSION,ADAPTIVE_VERSION,COMPACT_HEADER_VERSION),"explicit profile required")
+        require(integrated.versioned_extent(path)[0] in (VERSION,ADAPTIVE_VERSION,COMPACT_HEADER_VERSION,COMPACT_INDEX_VERSION),"explicit profile required")
         super().__init__(path,max_notes)
-        if self.version not in (VERSION,ADAPTIVE_VERSION,COMPACT_HEADER_VERSION):
+        if self.version not in (VERSION,ADAPTIVE_VERSION,COMPACT_HEADER_VERSION,COMPACT_INDEX_VERSION):
             self.close()
             raise ValueError("explicit profile changed")
 
@@ -72,7 +74,7 @@ class View(integrated.View):
 
 def build(source,destination,global_stride=4096,local_stride=65536,max_notes=ghx.DEFAULT_LIMIT,*,version=VERSION,max_page_bytes=adaptive_pages.MAX_PAGE_BYTES,
           cache_bytes=compression_cache.DEFAULT_BYTES,compression_search='standard'):
-    require(type(version) is int and version in (VERSION,ADAPTIVE_VERSION,COMPACT_HEADER_VERSION),"explicit version")
+    require(type(version) is int and version in (VERSION,ADAPTIVE_VERSION,COMPACT_HEADER_VERSION,COMPACT_INDEX_VERSION),"explicit version")
     require(global_stride in old.STRIDES and (local_stride is None or
             type(local_stride) is int and local_stride in explicit.STRIDES),"explicit stride")
     require(type(max_page_bytes) is int and 1<=max_page_bytes<=adaptive_pages.MAX_PAGE_BYTES,"page byte budget")
@@ -97,7 +99,7 @@ def build(source,destination,global_stride=4096,local_stride=65536,max_notes=ghx
                     require(len(raw)==size and ghx.digest(raw)==digest,"explicit source block digest")
                     found=0
                     for part,rows in chunks(raw):
-                        selected_tag,wire,meta=adaptive_pages.choose(part,strides,version=version,max_page_bytes=max_page_bytes,cache_bytes=cache_bytes,compression_search=compression_search)
+                        selected_tag,wire,meta=adaptive_pages.choose(part,strides,version=min(version,COMPACT_HEADER_VERSION),max_page_bytes=max_page_bytes,cache_bytes=cache_bytes,compression_search=compression_search)
                         require(meta["explicit_ids"]==rows and meta["logical_id_bits"]>=rows,"explicit ID accounting")
                         stride_counts[meta["stride"]]=stride_counts.get(meta["stride"],0)+1
                         max_raw_page_bytes=max(max_raw_page_bytes,meta["max_raw_page_bytes"])
@@ -113,11 +115,18 @@ def build(source,destination,global_stride=4096,local_stride=65536,max_notes=ghx
             chart=ghx.encode_json(reader.root_chart)
         a=prefix.stat().st_size
         with paged.PagedReader(prefix) as reader,index.open("wb") as out:
-            report=integrated.verify_prefix(reader,max_notes,explicit_only=True,allow_ghe5=version>=ADAPTIVE_VERSION,allow_ghe6=version==COMPACT_HEADER_VERSION)
+            report=integrated.verify_prefix(reader,max_notes,explicit_only=True,allow_ghe5=version>=ADAPTIVE_VERSION,allow_ghe6=version>=COMPACT_HEADER_VERSION)
             require(report["record_sha256"]==records.hex() and ghx.encode_json(reader.root_chart)==chart
                     and reader.block_count==blocks,"explicit source identity")
-            out.write(compressed.HEADER.pack(compressed.MAGIC,global_stride,total,blocks,a,old.fingerprint(reader.file),records))
-            count,_=compressed.write_pages(out,old.points(reader,global_stride))
+            source_hash=old.fingerprint(reader.file)
+            if version==COMPACT_INDEX_VERSION:
+                index_report=compact_global.write_index(out,old.points(reader,global_stride),
+                    stride=global_stride,total=total,blocks=blocks,source_size=a,
+                    source_hash=source_hash,record_hash=records)
+                count=index_report["entries"]
+            else:
+                out.write(compressed.HEADER.pack(compressed.MAGIC,global_stride,total,blocks,a,source_hash,records))
+                count,_=compressed.write_pages(out,old.points(reader,global_stride))
             require(count==(total+global_stride-1)//global_stride,"explicit locator count")
         n=index.stat().st_size
         with candidate.open("wb") as out:
