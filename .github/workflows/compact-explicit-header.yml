@@ -4,6 +4,7 @@ on:
     paths:
       - 'compact_explicit_header*.py'
       - 'adaptive_explicit_pages*.py'
+      - 'explicit_occurrence_conformance.py'
       - '*explicit*research.py'
       - 'tests/test_*explicit*.py'
       - '.github/workflows/compact-explicit-header.yml'
@@ -28,3 +29,4 @@ jobs:
       - run: PYTHONPATH=tests python compact_explicit_header_benchmark.py
       - run: python -m unittest discover -s tests -p test_adaptive_explicit_pages.py -v
       - run: PYTHONPATH=tests python adaptive_explicit_pages_benchmark.py
+      - run: python -m unittest discover -s tests -p test_explicit_occurrence_conformance.py -v
