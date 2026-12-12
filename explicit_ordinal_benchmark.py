@@ -62,6 +62,10 @@ def run(n,kind,native=None,version=3,local_stride=65536,max_page_bytes=adaptive.
                 for older in (3,4):
                     bad.write_bytes(wire[:-integrated.TRAILER.size]+integrated.TRAILER.pack(b'GHXO',older,a,index))
                     call(bad,n,False)
+            if version==6:
+                for older in (3,4,5):
+                    bad.write_bytes(wire[:-integrated.TRAILER.size]+integrated.TRAILER.pack(b'GHXO',older,a,index))
+                    call(bad,n,False)
         print(json.dumps(dict(fixture=kind,json_bytes=src.stat().st_size,
               framing_bytes=report["total_bytes"]-report["payload_bytes"],
               pack_seconds=pack_seconds,build_seconds=build_seconds,
@@ -72,7 +76,7 @@ if __name__=="__main__":
     p.add_argument("--notes",type=int,default=100000)
     p.add_argument("--kind",choices=("identical","alternating","rare","unique"),default="alternating")
     p.add_argument("--native",type=Path)
-    p.add_argument("--version",type=int,choices=(3,4,5),default=3)
+    p.add_argument("--version",type=int,choices=(3,4,5,6),default=3)
     p.add_argument("--local-stride",choices=("auto",*map(str,adaptive.STRIDES)),default="65536")
     p.add_argument("--max-page-bytes",type=int,default=adaptive.MAX_PAGE_BYTES)
     p.add_argument("--cache-bytes",type=int,default=compression_cache.DEFAULT_BYTES)
