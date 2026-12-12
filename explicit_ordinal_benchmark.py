@@ -53,7 +53,6 @@ def run(n,kind,native=None):
             for data in (wire[:-1],wire+b'x',wire[:-integrated.TRAILER.size]+integrated.TRAILER.pack(b"GHXO",2,a,index)):
                 bad.write_bytes(data);call(bad,n,False)
         print(json.dumps(dict(fixture=kind,json_bytes=src.stat().st_size,
-              physical_bits_per_note=8*report["total_bytes"]/n,
               framing_bytes=report["total_bytes"]-report["payload_bytes"],
               pack_seconds=pack_seconds,build_seconds=build_seconds,
               queries=len(ordinals),native_verified=native is not None,**report)),flush=True)
