@@ -85,7 +85,7 @@ class View:
         start = HEAD.size + dn
         end = start + self.directory_size(sn)
         require(end + sn == len(wire), 'frame size')
-        dictionary = self.unpack_component(dm, self.wire[HEAD.size:start], dr)
+        dictionary = self.unpack_dictionary(dm, self.wire[HEAD.size:start], dr, k)
         self.keys = []
         seen = set()
         pos = 0
@@ -112,6 +112,9 @@ class View:
             last = nxt
         self.cache = None
         self.verified = False
+
+    def unpack_dictionary(self, mode, data, size, keys):
+        return self.unpack_component(mode, data, size)
 
     def directory_size(self, stored_size):
         return 4 * (self.pages + 1)
