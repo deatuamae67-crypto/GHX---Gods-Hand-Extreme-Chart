@@ -18,6 +18,9 @@ on:
       - 'compact_dictionary_entropy_research.py'
       - 'higher_order_entropy_research.py'
       - 'higher_order_entropy_benchmark.py'
+      - 'wide_entropy_research.py'
+      - 'compact_wide_index_research.py'
+      - 'ordinal_file_identity.py'
       - '.github/workflows/native-ordinal-research.yml'
   workflow_dispatch:
 permissions:
