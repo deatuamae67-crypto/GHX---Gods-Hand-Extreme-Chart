@@ -126,7 +126,7 @@ class JSONStream:
             fail("expected JSON token " + char)
         self.pos += 1
 
-    def value(self, limit=None):
+    def value(self, limit=None, *, with_text=False):
         if limit is None:limit=manifest_budget()
         if not self.peek():
             fail("unexpected end of JSON")
@@ -138,8 +138,9 @@ class JSONStream:
                 if complete:
                     if end - self.pos > limit:
                         fail("JSON value exceeds limit")
+                    result = (value, self.buf[self.pos:end]) if with_text else value
                     self.pos = end
-                    return value
+                    return result
             except json.JSONDecodeError:
                 pass
             if self.eof or len(self.buf) - self.pos > limit:
@@ -179,7 +180,12 @@ class JSONStream:
             self.expect(",")
 
 
-def parse_chart(source, emit, emit_section=None):
+def parse_chart(source, emit, emit_section=None, *, raw_notes=False):
+    """Emit validated notes. With raw_notes pass original text as a third argument.
+
+    Use a UTF-8 stream opened with newline='' for byte-exact note arrays.
+    The parser may refill during a note, so the splice belongs in value().
+    """
     stream = JSONStream(source)
 
     def notes():
@@ -191,9 +197,14 @@ def parse_chart(source, emit, emit_section=None):
                     return stream.value()
 
                 def note(_):
-                    value = stream.value(MAX_NOTE)
-                    validate_note(value)
-                    emit(i, value)
+                    if raw_notes:
+                        value, text = stream.value(MAX_NOTE, with_text=True)
+                        validate_note(value)
+                        emit(i, value, text)
+                    else:
+                        value = stream.value(MAX_NOTE)
+                        validate_note(value)
+                        emit(i, value)
 
                 stream.array(note)
                 return []
@@ -867,49 +878,59 @@ def verify(path, source=None, limit=DEFAULT_LIMIT):
         return count
 
 
+def write_chart(chart, records, write, write_note):
+    """Fill the section skeleton from a sorted stream. Keep only the next record.
+
+    write receives JSON text. write_note serializes a single record, allowing
+    strict archives to retain the original UTF-8 bytes of each note array.
+    """
+    records = iter(records)
+    current = next(records, None)
+
+    def obj(value, special):
+        write("{")
+        for i, (key, val) in enumerate(value.items()):
+            if i:
+                write(",")
+            write(encode_json(key) + ":")
+            if key in special:
+                special[key](val)
+            else:
+                write(encode_json(val))
+        write("}")
+
+    def sections(values):
+        nonlocal current
+        write("[")
+        for i, section in enumerate(values):
+            if i:
+                write(",")
+
+            def notes(_):
+                nonlocal current
+                write("[")
+                first = True
+                while current is not None and current[0] == i:
+                    if not first:
+                        write(",")
+                    write_note(current[1])
+                    first = False
+                    current = next(records, None)
+                write("]")
+            obj(section, {"sectionNotes": notes})
+        write("]")
+
+    obj(chart, {"song": lambda value: obj(value, {"notes": sections})})
+    if current is not None:
+        fail("unconsumed notes")
+    write("\n")
+
+
 def unpack(source, destination, limit=DEFAULT_LIMIT):
     distinct(source, destination)
     with Reader(source) as reader, atomic_output(destination, binary=False) as out:
-        records = reader.records(limit)
-        current = next(records, None)
-
-        def obj(value, special):
-            out.write("{")
-            for i, (key, val) in enumerate(value.items()):
-                if i:
-                    out.write(",")
-                out.write(encode_json(key) + ":")
-                if key in special:
-                    special[key](val)
-                else:
-                    out.write(encode_json(val))
-            out.write("}")
-
-        def sections(values):
-            nonlocal current
-            out.write("[")
-            for i, section in enumerate(values):
-                if i:
-                    out.write(",")
-
-                def notes(_):
-                    nonlocal current
-                    out.write("[")
-                    first = True
-                    while current is not None and current[0] == i:
-                        if not first:
-                            out.write(",")
-                        out.write(encode_json(current[1]))
-                        first = False
-                        current = next(records, None)
-                    out.write("]")
-                obj(section, {"sectionNotes": notes})
-            out.write("]")
-
-        obj(reader.chart, {"song": lambda value: obj(value, {"notes": sections})})
-        if current is not None:
-            fail("unconsumed notes")
-        out.write("\n")
+        write_chart(reader.chart, reader.records(limit), out.write,
+                    lambda note: out.write(encode_json(note)))
         return reader.total
 
 

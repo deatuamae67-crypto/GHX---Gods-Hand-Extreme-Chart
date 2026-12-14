@@ -53,10 +53,20 @@ def extent(path):
 def verify_prefix(reader,budget,*,explicit_only=False,allow_ghe5=False,allow_ghe6=False):
     require(reader.revision==4 and not reader.indexed and type(budget) is int and 0<=reader.total<=budget<2**64,"research layout/budget")
     if explicit_only:
+        # Only the syntax verdict for immutable short JSON values is shared.
+        # Every ID is still decoded, ordered, checked against its section,
+        # visited and included in both digests. The set is local to this open.
+        validated = set()
         def check_record(section,note):
             require(0<=section<len(reader.sections) and "sectionNotes" in reader.sections[section]
                     and 0<len(note)<=ghx.MAX_NOTE,"invalid explicit record")
-            ghx.validate_note(ghx.decode_json(note))
+            if len(note) > 128:
+                ghx.validate_note(ghx.decode_json(note))
+            elif note not in validated:
+                ghx.validate_note(ghx.decode_json(note))
+                if len(validated) == 4096:
+                    validated.clear()
+                validated.add(note)
         report=explicit_audit.audit_blocks(
             (reader.block_payload(i) for i in range(reader.block_count)),
             reader.total,budget,record_check=check_record,allow_ghe5=allow_ghe5,allow_ghe6=allow_ghe6)

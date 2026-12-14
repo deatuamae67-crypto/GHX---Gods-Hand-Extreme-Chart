@@ -1,9 +1,11 @@
 #include "ghx/explicit_id_research.hpp"
+#include "ghx/explicit_lookup.hpp"
 #include "ghx/mapped_payload_research.hpp"
 #include "ghx/codec.hpp"
 #include <algorithm>
 #include <array>
 #include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <stdexcept>
 #include <unordered_set>
@@ -199,8 +201,22 @@ struct ExplicitIdView::Impl {
         need(offset(0)==0 && offset(pages)==sn,"directory sentinels");
         for(std::size_t p=0;p<pages;++p){auto a=offset(p),b=offset(p+1);need(a<b && b<=sn && b-a>=2 && b-a<=1+(count(p)*width+7)/8,"page extent");}
         dictionary=dictionary_component(version,dm,packed_dict,std::size_t(dr),std::size_t(k));
+        // Normalize the owned dictionary once, in place. Its wire keys
+        // are length, section, JSON. Ordered hashing uses section, JSON
+        // byte count, JSON. The two headers have exactly the same size.
         Cursor d{dictionary};std::unordered_set<V> seen;
-        for(U j=0;j<k;++j){auto n=d.get(4);need(n>4 && n<=max_note+4,"key extent");auto key=d.take(std::size_t(n));need(seen.insert(key).second,"duplicate key");keys.push_back(key);}
+        keys.reserve(std::size_t(k));
+        for(U j=0;j<k;++j){
+            const auto start=d.pos;
+            const auto n=d.get(4);need(n>4&&n<=max_note+4,"key extent");
+            auto key=d.take(std::size_t(n));
+            auto* p=dictionary.data()+start;
+            std::memcpy(p,key.data(),4);
+            for(unsigned i=0;i<4;++i)p[4+i]=char(((n-4)>>(8*i))&255);
+            V record(p,std::size_t(n)+4);
+            need(seen.insert(record).second,"duplicate key");
+            keys.push_back(record);
+        }
         need(d.pos==dictionary.size(),"trailing dictionary");
     }
     V page(std::size_t p){
@@ -215,22 +231,56 @@ struct ExplicitIdView::Impl {
     V key(V bytes,std::size_t i) const {
         auto id=extract(bytes,i,width);need(id<keys.size(),"ID range");return keys[std::size_t(id)];
     }
-    void verify(V digest,const ExplicitIdView::Visitor& visitor){
+    void verify(V digest,const ExplicitIdView::Visitor& visitor,
+                const BytesVisitor& stream={},const BytesVisitor& validate={}){
         verified=false;cached_page=std::numeric_limits<std::size_t>::max();
         need(digest.size()==32,"digest extent");
         std::unique_ptr<EVP_MD_CTX,decltype(&EVP_MD_CTX_free)> md(EVP_MD_CTX_new(),EVP_MD_CTX_free);
         need(bool(md) && EVP_DigestInit_ex(md.get(),EVP_sha256(),nullptr)==1,"SHA init");
-        auto hash=[&](V bytes){need(EVP_DigestUpdate(md.get(),bytes.data(),bytes.size())==1,"SHA update");};
-        std::vector<bool> seen(keys.size(),false);std::size_t distinct=0,size=0;
-        for(std::size_t p=0;p<pages;++p){auto bytes=page(p);
-            for(std::size_t i=0;i<count(p);++i){auto id=extract(bytes,i,width);need(id<keys.size(),"ID range");
-                if(!seen[std::size_t(id)]){need(id==distinct,"first-use order");seen[std::size_t(id)]=true;++distinct;}
-                auto k=keys[std::size_t(id)];auto note=k.substr(4);need(8+note.size()<=expected-size,"record budget");size+=8+note.size();
-                std::array<char,4> length{};for(unsigned j=0;j<4;++j)length[j]=char((note.size()>>(8*j))&255);
-                hash(k.substr(0,4));hash(V(length.data(),length.size()));hash(note);
-                if(visitor)visitor({std::uint32_t(le(k.substr(0,4))),note});
+        // Every slot is consumed independently. Batch only the bytes
+        // submitted to SHA-256, in the original occurrence order.
+        std::string chunk;chunk.reserve(std::min<std::size_t>(expected,65536));
+        auto commit=[&](V bytes){
+            need(EVP_DigestUpdate(md.get(),bytes.data(),bytes.size())==1,"SHA update");
+            if(stream)stream(bytes);
+        };
+        auto flush=[&](){if(!chunk.empty()){commit(chunk);chunk.clear();}};
+        std::size_t distinct=0,size=0;
+        const unsigned mask=(1u<<width)-1;
+        for(std::size_t p=0;p<pages;++p){
+            auto bytes=page(p);
+            unsigned bits=0,available=0;
+            std::size_t next=0;
+            const auto rows_here=count(p);
+            for(std::size_t i=0;i<rows_here;++i){
+                // The refilled window contains at most 12 + 7 bits.
+                while(available<width){
+                    need(next<bytes.size(),"packed extent");
+                    bits|=unsigned(static_cast<unsigned char>(bytes[next++]))<<available;
+                    available+=8;
+                }
+                const auto id=bits&mask;
+                bits>>=width;available-=width;
+                need(id<keys.size(),"ID range");
+                auto record=keys[id];
+                auto note=record.substr(8);
+                // First-use order means the known IDs are [0, distinct).
+                if(id>=distinct){
+                    need(id==distinct,"first-use order");
+                    if(validate)validate(note);
+                    ++distinct;
+                }
+                need(record.size()<=expected-size,"record budget");size+=record.size();
+                if(record.size()>=65536){flush();commit(record);}
+                else{
+                    if(record.size()>65536-chunk.size())flush();
+                    chunk.append(record);
+                }
+                if(visitor)visitor({std::uint32_t(le(record.substr(0,4))),note});
             }
+            need(next==bytes.size()&&!bits,"packed padding");
         }
+        flush();
         need(size==expected && distinct==keys.size(),"record extent");
         std::array<unsigned char,EVP_MAX_MD_SIZE> result{};unsigned len=0;
         need(EVP_DigestFinal_ex(md.get(),result.data(),&len)==1 && len==32,"SHA final");
@@ -241,9 +291,23 @@ ExplicitIdView::ExplicitIdView(std::string payload,std::size_t expected):impl_(s
 ExplicitIdView::ExplicitIdView(const std::filesystem::path& path,U offset,std::size_t length,std::size_t expected):impl_(std::make_unique<Impl>(path,offset,length,expected)){}
 ExplicitIdView::~ExplicitIdView()=default;
 void ExplicitIdView::verify(V digest,const Visitor& visitor){impl_->verify(digest,visitor);}
+void ExplicitIdView::verify_ordered(V digest,const Visitor& visitor,const BytesVisitor& stream,
+                                    const BytesVisitor& validate){
+    need(bool(visitor)&&bool(stream)&&bool(validate),"strict verification callbacks");
+    impl_->verify(digest,visitor,stream,validate);
+}
+void ExplicitIdView::retain_verified_ids(ExplicitLookup& lookup){
+    auto& v=*impl_;
+    need(v.verified&&!v.mapped,"lookup needs fully verified owned frame");
+    lookup.append(v.rows,v.width,v.dictionary,v.keys,v.pages,[&](std::size_t p){return v.page(p);});
+}
+void ExplicitIdView::accept_authenticated_frame(){
+    need(!impl_->mapped,"authenticated frame must own immutable bytes");
+    impl_->verified=true;
+}
 ExplicitIdView::Record ExplicitIdView::record_at(std::size_t ordinal){
     auto& v=*impl_;need(v.verified && ordinal<v.rows,"unverified or invalid ordinal");
-    auto k=v.key(v.page(ordinal/v.stride),ordinal%v.stride);return {std::uint32_t(le(k.substr(0,4))),k.substr(4)};
+    auto k=v.key(v.page(ordinal/v.stride),ordinal%v.stride);return {std::uint32_t(le(k.substr(0,4))),k.substr(8)};
 }
 std::size_t ExplicitIdView::rows() const noexcept{return impl_->rows;}
 std::size_t ExplicitIdView::stride() const noexcept{return impl_->stride;}

@@ -51,8 +51,6 @@ def audit_blocks(blocks, declared_notes, max_notes, *, record_check=None, allow_
         previous = section
         if record_check is not None:
             record_check(section, note)
-        sha.update(base.REC.pack(section, len(note)))
-        sha.update(note)
 
     for tag, count, size, digest, payload in blocks:
         require(type(count) is int and 0 < count <= declared_notes - totals['actual_notes'],
@@ -60,7 +58,7 @@ def audit_blocks(blocks, declared_notes, max_notes, *, record_check=None, allow_
         require(isinstance(digest, bytes) and len(digest) == 32, 'block digest extent')
         view = view_for(tag, payload, size, allow_ghe5=allow_ghe5, allow_ghe6=allow_ghe6)
         require(view.rows == count, 'explicit ID count')
-        view.verify(digest, visitor=visit)
+        view.verify(digest, visitor=visit, ordered=sha)
         stats = view.audit()
         require(stats['explicit_ids'] == count and stats['logical_id_bits'] == count * view.width,
                 'explicit ID accounting')

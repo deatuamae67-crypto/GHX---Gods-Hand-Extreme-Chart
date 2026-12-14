@@ -6,8 +6,12 @@ on:
       - 'boundary_dp*.py'
       - 'vocabulary_boundary*.py'
       - 'explicit_block_partition*.py'
+      - 'select_explicit_partition.py'
+      - 'explicit_partition_search.py'
       - '*explicit*research.py'
-      - 'tests/test_joint_boundary_page.py'
+      - 'tests/test_joint_boundary*.py'
+      - 'explicit_compression_cache.py'
+      - 'tuned_explicit_compression.py'
       - '.github/workflows/joint-boundary-page.yml'
   workflow_dispatch:
 permissions:
@@ -22,5 +26,6 @@ jobs:
         with:
           python-version: '3.12'
       - run: sudo apt-get update && sudo apt-get install -y libzstd1 libbrotli1
-      - run: python -m unittest discover -s tests -p test_joint_boundary_page.py -v
+      - run: python -m unittest discover -s tests -p 'test_joint_boundary*.py' -v
       - run: python joint_boundary_page_benchmark.py
+      - run: python joint_boundary_page_benchmark.py --compare-caps

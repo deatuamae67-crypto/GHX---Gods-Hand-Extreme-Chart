@@ -40,10 +40,15 @@ jobs:
           update: false
           install: mingw-w64-ucrt-x86_64-gcc
       - shell: msys2 {0}
-        run: g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -I native/include native/src/compact_ordinal_trailer.cpp native/tests/compact_ordinal_trailer_test.cpp -o trailer-test.exe
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -I native/include native/src/compact_ordinal_trailer.cpp native/tests/compact_ordinal_trailer_test.cpp -o trailer-test.exe
+          # Use the UCRT64 toolchain installed by setup-msys2 on this runner.
+          test -n "$MINGW_PREFIX" && test -d "$MINGW_PREFIX/bin" || exit 1
+          codec_dir=$(cygpath -aw "$MINGW_PREFIX/bin") || exit 1
+          printf 'GHX_CODEC_LIBRARY_DIR=%s\n' "$codec_dir" >> "$GITHUB_ENV"
       - shell: pwsh
         run: |
-          $env:PATH = "C:\msys64\ucrt64\bin;" + $env:PATH
+          $env:PATH = "$env:GHX_CODEC_LIBRARY_DIR;" + $env:PATH
           $env:PYTHONPATH = "."
           python -m unittest discover -s tests -p test_compact_ordinal_trailer.py -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

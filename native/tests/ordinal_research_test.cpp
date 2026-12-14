@@ -14,8 +14,8 @@ void write32(std::uint32_t n){for(unsigned j=0;j<4;++j)std::cout.put(char((n>>(8
 }
 int main(int argc,char** argv){
     try{
-        if(argc!=3)throw std::runtime_error("usage: GHXO BUDGET; ordinals on stdin");
-        ghx::research::OrdinalReader view(argv[1],number(argv[2]));
+        if(argc<3||argc>5)throw std::runtime_error("usage: GHXO BUDGET [AUTH_BYTES [LOOKUP_BYTES]]");
+        ghx::research::OrdinalReader view(argv[1],number(argv[2]),argc>=4?number(argv[3]):64ull<<20,argc==5?number(argv[4]):0);
 #ifdef _WIN32
         if(_setmode(_fileno(stdout),_O_BINARY)==-1)throw std::runtime_error("binary stdout");
 #endif
@@ -28,6 +28,12 @@ int main(int argc,char** argv){
                 std::cout.write(r.json.data(),static_cast<std::streamsize>(r.json.size()));
             });
         }
-        std::cout.flush();if(!std::cout)throw std::runtime_error("output failure");return 0;
+        std::cout.flush();if(!std::cout)throw std::runtime_error("output failure");
+        if(argc==5)std::cerr<<"LOOKUP "<<(view.lookup()?view.lookup()->bytes():0)<<'\n';
+        if(argc>=4){
+            const auto stats=view.query_stats();
+            std::cerr<<"AUTH "<<stats.table_bytes<<' '<<stats.authenticated_loads<<' '<<stats.replayed_loads<<'\n';
+        }
+        return 0;
     }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }

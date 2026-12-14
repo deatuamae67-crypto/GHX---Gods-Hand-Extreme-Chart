@@ -1,4 +1,4 @@
-"""Convert verified strict GHXO v5 to v6, replacing only the global index."""
+"""Convert verified strict GHXO v3 through v5 to v6, replacing only the global index."""
 import argparse
 import json
 import os
@@ -16,14 +16,14 @@ require=old.require
 def upgrade(source,destination,max_notes=ghx.DEFAULT_LIMIT,*,index_search='standard'):
     """Preserve the entire note prefix and publish only a strictly smaller file.
 
-    This is metadata-only migration; the note prefix is not re-encoded.
+    This migration copies the note prefix verbatim.
     The original archive is retained and both views are fully verified.
     """
     require(index_search in ('standard','tuned'),'index compression search')
     dest=Path(destination);ghx.distinct(source,dest)
     require(not dest.exists() and not dest.is_symlink(),"destination exists")
     with explicit.View(source,max_notes) as before, tempfile.TemporaryDirectory(prefix=".ghxo-index-",dir=dest.parent) as tmp:
-        require(before.version==5,"upgrade requires GHXO v5")
+        require(before.version in (3,4,5),"upgrade requires strict GHXO v3 through v5")
         before._stable()
         prefix=before.archive_size;index=Path(tmp)/"index";candidate=Path(tmp)/"candidate"
         with index.open("wb") as out:

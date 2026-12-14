@@ -63,9 +63,15 @@ def pack_ids(ids, width):
 
 
 def id_at(data, i, width):
-    byte, shift = divmod(i * width, 8)
-    count = (shift + width + 7) // 8
-    return (int.from_bytes(data[byte:byte + count], 'little') >> shift) & ((1 << width) - 1)
+    """Read the fixed-width slot directly, touching at most three bytes."""
+    bit = i * width
+    byte, shift = bit >> 3, bit & 7
+    value = data[byte]
+    if shift + width > 8:
+        value |= data[byte + 1] << 8
+        if shift + width > 16:
+            value |= data[byte + 2] << 16
+    return (value >> shift) & ((1 << width) - 1)
 
 
 class View:
@@ -146,29 +152,48 @@ class View:
         self.cache = (page, raw)
         return raw
 
-    def verify(self, digest=None, *, visitor=None):
+    def verify(self, digest=None, *, visitor=None, ordered=None):
+        """Hash each ID separately. The optional running digest is provisional until success."""
         self.verified = False
         self.cache = None
         sha = hashlib.sha256()
         size = distinct = rows = 0
-        seen = set()
+        # Cache the framing of short keys. This stays bounded by the
+        # dictionary, even if the frame has many more slots than keys.
+        fields = [None] * len(self.keys)
         for page in range(self.pages):
             data = self.page(page)
-            for i in range(self.page_count(page)):
+            count = self.page_count(page)
+            require(len(data) == (count*self.width+7)//8, 'page extent')
+            for i in range(count):
                 symbol = id_at(data, i, self.width)
-                require(symbol < len(self.keys), 'ID range')
-                if symbol not in seen:
+                require(symbol < len(fields), 'ID range')
+                item = fields[symbol]
+                if item is None:
                     require(symbol == distinct, 'first-use order')
-                    seen.add(symbol)
                     distinct += 1
-                key = self.keys[symbol]
-                n = len(key) - 4
-                size += 8 + n
+                    key = self.keys[symbol]
+                    section = U32.unpack_from(key)[0]
+                    n = len(key)-4
+                    header = REC.pack(section, n)
+                    # Avoid retaining a second copy of very large keys.
+                    note = key[4:] if n <= 128 else None
+                    item = fields[symbol] = (section, note, header + note if note is not None else header)
+                section, note, framed = item
+                if note is None:
+                    note = self.keys[symbol][4:]
+                    sha.update(framed)
+                    if ordered is not None:
+                        ordered.update(framed)
+                    framed = note
+                size += REC.size + len(note)
                 require(size <= self.expected, 'raw extent')
-                sha.update(key[:4]); sha.update(U32.pack(n)); sha.update(key[4:])
+                sha.update(framed)
+                if ordered is not None:
+                    ordered.update(framed)
                 if visitor is not None:
-                    visitor(U32.unpack_from(key)[0], key[4:])
-                rows += 1
+                    visitor(section, note)
+            rows += count
         require(size == self.expected and rows == self.rows and distinct == len(self.keys), 'record extent')
         result = sha.digest()
         if digest is not None:
@@ -226,10 +251,9 @@ def candidates(raw, strides=STRIDES):
     return build_candidates(raw, strides, View, stored)
 
 
-def build_candidates(raw, strides, view_type, compressor):
+def collect_ids(raw):
+    """Preserve first-use dictionary order and append one ID per input record."""
     require(0 < len(raw) <= MAX, 'source extent')
-    strides = tuple(strides)
-    require(bool(strides) and len(set(strides)) == len(strides) and all(s in view_type.strides for s in strides), 'stride search')
     pos = 0; keys = []; lookup = {}; ids = array('H')
     while pos < len(raw):
         require(len(raw) - pos >= 8, 'short record')
@@ -238,9 +262,20 @@ def build_candidates(raw, strides, view_type, compressor):
         key = U32.pack(section) + raw[pos:pos + n]; pos += n
         if key not in lookup:
             if len(keys) == 4096:
-                return []
+                return None
             lookup[key] = len(keys); keys.append(key)
         ids.append(lookup[key])
+    return keys, ids
+
+
+def build_candidates(raw, strides, view_type, compressor):
+    require(0 < len(raw) <= MAX, 'source extent')
+    strides = tuple(strides)
+    require(bool(strides) and len(set(strides)) == len(strides) and all(s in view_type.strides for s in strides), 'stride search')
+    parsed = collect_ids(raw)
+    if parsed is None:
+        return []
+    keys, ids = parsed
     k = len(keys); width = max(1, (k - 1).bit_length())
     dictionary = b''.join(U32.pack(len(key)) + key for key in keys)
     dm, stored_dict = compressor(dictionary)

@@ -53,9 +53,13 @@ jobs:
         run: |
           cmake -S native -B build/native -G Ninja -DCMAKE_BUILD_TYPE=Release -DGHX_INDEXED_ENTROPY_RESEARCH=ON
           cmake --build build/native --target ghx-indexed-entropy-research-test
+          # Use the UCRT64 toolchain installed by setup-msys2 on this runner.
+          test -n "$MINGW_PREFIX" && test -d "$MINGW_PREFIX/bin" || exit 1
+          codec_dir=$(cygpath -aw "$MINGW_PREFIX/bin") || exit 1
+          printf 'GHX_CODEC_LIBRARY_DIR=%s\n' "$codec_dir" >> "$GITHUB_ENV"
       - run: python -m pip install -r requirements-codecs.txt
       - shell: pwsh
         run: |
-          $env:PATH = "C:\msys64\ucrt64\bin;" + $env:PATH
+          $env:PATH = "$env:GHX_CODEC_LIBRARY_DIR;" + $env:PATH
           $env:PYTHONPATH = "."
           python tests/native_mapped_entropy_research.py build/native/ghx-indexed-entropy-research-test.exe

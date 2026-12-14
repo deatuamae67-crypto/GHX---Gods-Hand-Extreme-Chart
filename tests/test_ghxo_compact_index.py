@@ -19,6 +19,24 @@ class CompactIndexArchive(unittest.TestCase):
         try: codecs.zstd();codecs.brotli()
         except RuntimeError as exc:raise unittest.SkipTest(str(exc))
 
+    def test_older_strict_frames_survive_migration(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source, base = root/'chart.json', root/'base.ghx'
+            notes = [b'[%d,1,0]' % (i//256) for i in range(4097)]
+            source.write_bytes(b'{"song":{"notes":[{"sectionNotes":['+b','.join(notes)+b']}]}}')
+            paged.pack(source,base,"fast",8388608,16,False,len(notes),False,True)
+            for version in (3, 4):
+                old, new = root/f'old-{version}', root/f'new-{version}'
+                before = explicit.build(base, old, 256, 256, len(notes), version=version)
+                after = upgrade.upgrade(old, new, len(notes))
+                prefix = before['prefix_bytes']
+                self.assertEqual(new.read_bytes()[:prefix],old.read_bytes()[:prefix])
+                self.assertEqual(new.read_bytes()[prefix:prefix+4],b'GHO3')
+                self.assertGreater(after['saved_bytes'], 0)
+                with explicit.View(new, len(notes)) as view:
+                    self.assertTrue(audit.check_occurrences(view, source, len(notes))['source_match'])
+
     def test_exact_prefix_and_migration(self):
         for kind,n in (("identical",100000),("unique",6000)):
             with self.subTest(kind=kind),tempfile.TemporaryDirectory() as tmp:
