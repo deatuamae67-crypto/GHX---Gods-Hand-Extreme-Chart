@@ -174,7 +174,7 @@ class GroupEntries:
         return self.rows[j]
 
 
-def validate(path,max_notes=10_000_000,*,logical_size=None,reuse_decoded_blocks=True):
+def validate(path,max_notes=10_000_000,*,logical_size=None,reuse_decoded_blocks=True,cache_note_checks=False):
     require(type(max_notes) is int and 0<=max_notes<2**64,"invalid note budget")
     with open(path,"rb") as f:
         magic,revision=struct.unpack("<4sI",read_exact(f,8))
@@ -236,6 +236,11 @@ def validate(path,max_notes=10_000_000,*,logical_size=None,reuse_decoded_blocks=
             sections=SectionPages(f,root,start,directory_end)
         physical=8;previous_section=-1;total=0;record_digest=hashlib.sha256()
         cached_key=None;cached_raw=None
+        # The strict importer disables block reuse. It may cache the syntax
+        # verdict and exact temporal bounds of short immutable JSON arrays.
+        # Every record still contributes its own bytes, section, bounds and
+        # count, including on an exact cache hit.
+        checked = {}
         for i in range(pages):
             pos,first,stored_len,raw_len,checksum=page_entry(i)
             require(first==physical,"page first block mismatch")
@@ -295,10 +300,19 @@ def validate(path,max_notes=10_000_000,*,logical_size=None,reuse_decoded_blocks=
                     require(cursor+8<=len(raw),"truncated record")
                     section,n=struct.unpack_from("<II",raw,cursor);cursor+=8
                     require(0<n<=1024**2 and cursor+n<=len(raw) and previous_section<=section<len(sections) and "sectionNotes" in sections[section],"invalid record extent")
-                    note=load_json(raw[cursor:cursor+n]);cursor+=n
-                    require(type(note) is list and len(note)>=3 and type(note[0]) in (int,Decimal) and type(note[1]) is int and type(note[2]) in (int,Decimal),"invalid note")
+                    text=bytes(raw[cursor:cursor+n]);cursor+=n
+                    cacheable=cache_note_checks and n<=128
+                    verdict=checked.get(text) if cacheable else None
+                    if verdict is None:
+                        note=load_json(text)
+                        require(type(note) is list and len(note)>=3 and type(note[0]) in (int,Decimal) and type(note[1]) is int and type(note[2]) in (int,Decimal),"invalid note")
+                        verdict=(temporal_number(str(note[0])),temporal_end(note)) if indexed else ()
+                        if cacheable:
+                            if len(checked)==4096:
+                                checked.clear()
+                            checked[text]=verdict
                     if indexed:
-                        t=temporal_number(str(note[0]));e=temporal_end(note)
+                        t,e=verdict
                         low=t if low is None else min(low,t)
                         high=t if high is None else max(high,t)
                         latest=e if latest is None else max(latest,e)

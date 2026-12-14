@@ -40,11 +40,18 @@ class OccurrenceScan:
             require(isinstance(digest, bytes) and len(digest) == 32, 'block digest extent')
             view = audit.view_for(tag, wire, size, allow_ghe5=version>=4, allow_ghe6=version>=5)
             require(view.rows == count and 1 <= view.width <= 12, 'explicit slot count')
-            block_hash = hashlib.sha256(); expanded = found = next_key = 0
-            seen = set()
+            block_hash = hashlib.sha256()
+            expanded = found = 0
+            # First-use order makes the set of seen symbols a dense prefix.
+            # Cache only short dictionary values, never occurrences or pages.
+            # The cache is bounded by the 4,096-key limit and reset per block.
+            decoded = []
+            key_count = len(view.keys)
+            mask = (1 << view.width) - 1
             for page in range(view.pages):
                 n = view.page_count(page); width = view.width
                 raw = view.page(page)
+                require(0 < n <= count - found, 'page count')
                 require(len(raw) == (n*width+7)//8, 'packed slot extent')
                 packed.update(PAGE.pack(n,width)); packed.update(raw)
                 pages += 1; packed_bytes += len(raw); slots_bits += n*width
@@ -53,21 +60,37 @@ class OccurrenceScan:
                     while bits < width:
                         require(pos < len(raw), 'missing individual slot')
                         acc |= raw[pos] << bits; pos += 1; bits += 8
-                    symbol = acc & ((1<<width)-1); acc >>= width; bits -= width
-                    require(symbol < len(view.keys), 'slot outside dictionary')
-                    if symbol not in seen:
-                        require(symbol == next_key, 'first-use order')
-                        seen.add(symbol); next_key += 1
-                    key = view.keys[symbol]; section = int.from_bytes(key[:4], 'little'); note = key[4:]
-                    require(section >= previous, 'section order'); previous = section
-                    rec = base.REC.pack(section,len(note))
-                    expanded += len(rec)+len(note); found += 1; total += 1
-                    require(expanded <= size and found <= count and total <= declared_notes, 'record budget')
-                    block_hash.update(rec); block_hash.update(note)
-                    ordered.update(rec); ordered.update(note)
-                    yield section,note
+                    symbol = acc & mask
+                    acc >>= width
+                    bits -= width
+                    if symbol >= len(decoded):
+                        require(symbol < key_count, 'slot outside dictionary')
+                        require(symbol == len(decoded), 'first-use order')
+                        key = view.keys[symbol]
+                        section = int.from_bytes(key[:4], 'little')
+                        header = base.REC.pack(section, len(key)-4)
+                        if len(key) <= 132:
+                            note = key[4:]
+                            decoded.append((section, note, header + note))
+                        else:
+                            decoded.append((section, None, header))
+                    section, note, framed = decoded[symbol]
+                    require(section >= previous, 'section order')
+                    previous = section
+                    if note is None:
+                        note = view.keys[symbol][4:]
+                        block_hash.update(framed)
+                        ordered.update(framed)
+                        framed = note
+                    expanded += base.REC.size + len(note)
+                    require(expanded <= size, 'record budget')
+                    block_hash.update(framed)
+                    ordered.update(framed)
+                    yield section, note
+                found += n
+                total += n
                 require(pos == len(raw) and acc == 0 and bits == len(raw)*8-n*width, 'packed slot termination')
-            require(found == count and expanded == size and next_key == len(view.keys), 'block extent')
+            require(found == count and expanded == size and len(decoded) == key_count, 'block extent')
             require(block_hash.digest() == digest, 'block digest')
             block_count += 1
         require(total == declared_notes and slots_bits >= total, 'occurrence count')

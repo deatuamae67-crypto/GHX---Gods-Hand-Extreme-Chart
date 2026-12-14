@@ -18,6 +18,7 @@ import explicit_id_audit_research as audit
 import adaptive_explicit_pages_research as adaptive_pages
 import explicit_compression_cache as compression_cache
 import explicit_block_partition as partitioning
+import joint_boundary_page_research as joint
 
 VERSION=3
 ADAPTIVE_VERSION=4
@@ -54,6 +55,11 @@ class View(integrated.View):
             self.close()
             raise ValueError("explicit profile changed")
 
+    def snapshot(self, max_bytes):
+        """Create an optional, independent, bounded direct lookup after admission."""
+        import explicit_lookup_research
+        return explicit_lookup_research.build(self, max_bytes)
+
     def audit(self,expected_record_sha256=None):
         """Return verified physical accounting, optionally bound to a trusted source digest."""
         self._stable()
@@ -74,17 +80,26 @@ class View(integrated.View):
 
 
 def build(source,destination,global_stride=4096,local_stride=65536,max_notes=ghx.DEFAULT_LIMIT,*,version=VERSION,max_page_bytes=adaptive_pages.MAX_PAGE_BYTES,
-          cache_bytes=compression_cache.DEFAULT_BYTES,compression_search='standard',index_search='standard',merge_source_blocks=False,raw_target=RAW_TARGET,key_limit=KEY_LIMIT):
+          cache_bytes=compression_cache.DEFAULT_BYTES,compression_search='standard',index_search='standard',merge_source_blocks=False,raw_target=RAW_TARGET,key_limit=KEY_LIMIT,
+          joint_search=False,align_rows=0,packing='standard'):
     require(type(version) is int and version in (VERSION,ADAPTIVE_VERSION,COMPACT_HEADER_VERSION,COMPACT_INDEX_VERSION),"explicit version")
-    require(global_stride in old.STRIDES and (local_stride is None or
+    require(type(max_notes) is int and 0<=max_notes<1<<64,"note budget")
+    require(type(global_stride) is int and global_stride in old.STRIDES and (local_stride is None or
             type(local_stride) is int and local_stride in explicit.STRIDES),"explicit stride")
     require(type(max_page_bytes) is int and 1<=max_page_bytes<=adaptive_pages.MAX_PAGE_BYTES,"page byte budget")
     require(type(cache_bytes) is int and 0<=cache_bytes<=compression_cache.MAX_BYTES,"cache byte budget")
     require(compression_search in ("standard","tuned"),"compression search")
     require(index_search in ("standard","tuned") and (version==COMPACT_INDEX_VERSION or index_search=="standard"),"index compression search")
     require(type(merge_source_blocks) is bool,"merge policy")
-    require(type(raw_target) is int and 9<=raw_target<=RAW_TARGET,"raw block target")
+    require(type(align_rows) is int and 0<=align_rows<=1<<20 and
+            (not align_rows or (version==6 and merge_source_blocks)),"v6 ordinal alignment requires merged blocks")
+    require(type(raw_target) is int and 9<=raw_target<=(7<<20 if align_rows else RAW_TARGET),"raw block target")
     require(type(key_limit) is int and 1<=key_limit<=KEY_LIMIT,"block key limit")
+    require(type(joint_search) is bool and (not joint_search or
+            (version>=COMPACT_HEADER_VERSION and local_stride is None and max_page_bytes>=joint.MIN_PAGE_BYTES)),
+            "joint search needs v5/v6, automatic strides and at least 384 page bytes")
+    require(packing in adaptive_pages.header.PACKING and
+            (packing=="standard" or (version==6 and not joint_search)),"GHE6 storage packing")
     strides=adaptive_pages.DEFAULT_STRIDES if local_stride is None else (local_stride,)
     ghx.distinct(source,destination);dest=Path(destination)
     require(not dest.exists() and not dest.is_symlink(),"destination exists")
@@ -104,9 +119,25 @@ def build(source,destination,global_stride=4096,local_stride=65536,max_notes=ghx
                         raw=reader.decode_payload(tag,payload,size)
                         require(len(raw)==size and ghx.digest(raw)==digest,"explicit source block digest")
                         yield bytes(raw),count
-                for part,rows in partitioning.partition(verified_blocks(),target=raw_target,
-                        key_limit=key_limit,merge=merge_source_blocks):
-                    selected_tag,wire,meta=adaptive_pages.choose(part,strides,version=min(version,COMPACT_HEADER_VERSION),max_page_bytes=max_page_bytes,cache_bytes=cache_bytes,compression_search=compression_search)
+                def encode_parts():
+                    for part,rows in partitioning.partition(verified_blocks(),target=raw_target,
+                            key_limit=key_limit,merge=merge_source_blocks,align_rows=align_rows):
+                        if not joint_search:
+                            tag,wire,meta=adaptive_pages.choose(part,strides,
+                                version=min(version,COMPACT_HEADER_VERSION),max_page_bytes=max_page_bytes,
+                                cache_bytes=cache_bytes,compression_search=compression_search,packing=packing)
+                            yield part,rows,tag,wire,meta
+                            continue
+                        blocks,plan=joint.choose(part,rows,max_page_bytes=max_page_bytes,
+                            cache_bytes=cache_bytes,compression_search=compression_search)
+                        for block,chosen in zip(blocks,plan["selected"],strict=True):
+                            checked=joint.v.h.View(block.wire,len(block.raw))
+                            checked.verify(ghx.digest(block.raw))
+                            require(checked.stride==chosen["stride"] and checked.rows==block.rows,
+                                    "joint winner geometry")
+                            meta=dict(checked.audit(),stride=checked.stride,max_raw_page_bytes=chosen["max_page_bytes"])
+                            yield block.raw,block.rows,audit.GHE6_TAG,block.wire,meta
+                for part,rows,selected_tag,wire,meta in encode_parts():
                     require(meta["explicit_ids"]==rows and meta["logical_id_bits"]>=rows,"explicit ID accounting")
                     stride_counts[meta["stride"]]=stride_counts.get(meta["stride"],0)+1
                     max_raw_page_bytes=max(max_raw_page_bytes,meta["max_raw_page_bytes"])

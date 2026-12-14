@@ -143,8 +143,9 @@ def dir_shape(pages, data_size):
     return width,(bits+7)//8
 
 
-def write_index(out, entries, *, stride,total,blocks,source_size,source_hash,record_hash,compression_search="standard"):
+def write_index(out, entries, *, stride,total,blocks,source_size,source_hash,record_hash,compression_search="standard",max_bytes=LIMIT):
     """Write sequentially; spool page data and internal offsets, not all locators."""
+    require(type(max_bytes) is int and 105<=max_bytes<=LIMIT,"index byte budget")
     require(compression_search in ("standard","tuned","libdeflate"),"index compression search")
     alternate=None
     if compression_search=="libdeflate":
@@ -160,6 +161,7 @@ def write_index(out, entries, *, stride,total,blocks,source_size,source_hash,rec
             if data.tell():offsets.write(U64.pack(data.tell()))
             wire=encode_page(bytes(page),tuned=compression_search!="standard",alternate=alternate)
             require(decode_page(wire,len(page)//ENTRY.size)==list(ENTRY.iter_unpack(page)),'page inverse')
+            require(data.tell()+len(wire)<=max_bytes,"index spool byte budget")
             data.write(wire);modes[wire[0]]=modes.get(wire[0],0)+1;page.clear()
         for item in entries:
             require(len(item)==ENTRY.size and count<expected,'locator count')
@@ -171,6 +173,7 @@ def write_index(out, entries, *, stride,total,blocks,source_size,source_hash,rec
         flush();require(count==expected,'locator count')
         data_size=data.tell();width,directory_size=dir_shape(pages,data_size)
         head=MAGIC+bytes((STRIDES.index(stride),))+b''.join(map(varint,(total,blocks,source_size,data_size)))+source_hash+record_hash
+        require(len(head)+data_size+directory_size+DIGEST<=max_bytes,"index byte budget")
         sha=hashlib.sha256();written=0
         def emit(raw):
             nonlocal written

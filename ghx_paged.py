@@ -336,8 +336,9 @@ def write_block(out,codec,rows,size,checksum,payload,compact=False):
 
 
 def pack(source,destination,profile="absolute",block_size=1<<20,page_rows=256,indexed=True,
-         max_notes=ghx.DEFAULT_LIMIT,adaptive=False,compact_blocks=False,section_rows=None,reuse_identical_blocks=True):
-    """Write revision 3 directly; never build a complete flat block index."""
+         max_notes=ghx.DEFAULT_LIMIT,adaptive=False,compact_blocks=False,section_rows=None,reuse_identical_blocks=True,
+         *,raw_notes=False):
+    """Stream a paged chart. raw_notes retains the validated UTF-8 note arrays."""
     if profile not in ghx.PROFILES or type(block_size) is not int or not 1<=block_size<=ghx.MAX_BLOCK:
         ghx.fail("invalid compression settings")
     if type(page_rows) is not int or not 1<=page_rows<=PAGE_ROWS_MAX:
@@ -355,7 +356,7 @@ def pack(source,destination,profile="absolute",block_size=1<<20,page_rows=256,in
         expected=hashlib.sha256();raw=bytearray();count=total=0
         bounds=ghx_index.Bounds()
         window=ghx_segment.WindowCache(lambda d:ghx.compress(d,profile),adaptive,reuse_identical_blocks)
-        with open(source,encoding="utf-8") as src,candidate.open("wb") as out, \
+        with open(source,encoding="utf-8",newline="" if raw_notes else None) as src,candidate.open("wb") as out, \
                 tempfile.TemporaryFile(dir=tmp) as pages,tempfile.TemporaryFile(dir=tmp) as entries, \
                 tempfile.TemporaryFile(dir=tmp) as section_pages,tempfile.TemporaryFile(dir=tmp) as section_entries:
             spool=PageSpool(pages,entries,page_rows,indexed,compact_blocks)
@@ -371,16 +372,18 @@ def pack(source,destination,profile="absolute",block_size=1<<20,page_rows=256,in
                     spool.append(out.tell(),entry)
                     write_block(out,codec,rows,len(part),ghx.digest(part),stored,compact_blocks)
                 raw.clear();count=0;bounds=ghx_index.Bounds()
-            def emit(section,note):
+            def emit(section,note,original=None):
                 nonlocal count,total
                 if total>=max_notes:ghx.fail("note budget exceeded")
-                payload=ghx.encode_json(note).encode("utf-8")
+                payload=(original if raw_notes else ghx.encode_json(note)).encode("utf-8")
                 if not 0<len(payload)<=ghx.MAX_NOTE or section>=2**32:ghx.fail("note or section exceeds limit")
                 record=ghx.RECORD.pack(section,len(payload))+payload
                 if raw and len(raw)+len(record)>block_size:flush()
                 if indexed:bounds.add(note)
                 raw.extend(record);expected.update(record);count+=1;total+=1
-            chart=ghx.parse_chart(src,emit,section_spool.append if section_spool is not None else None);flush()
+            chart=ghx.parse_chart(src,emit,section_spool.append if section_spool is not None else None,
+                                 raw_notes=raw_notes)
+            flush()
             spool.finish(out,chart,total,section_spool);out.flush();os.fsync(out.fileno())
         report=validate_paged.validate(candidate,max_notes)
         if report["actual_notes"]!=total or report["record_sha256"]!=expected.hexdigest():

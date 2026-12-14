@@ -101,6 +101,8 @@ struct OrdinalReader::Impl {
     std::filesystem::file_time_type stamp;
     U size=0,prefix=0,index_size=0,total=0,stride=0,entries=0,pages=0,directory=0;
     unsigned version=0;
+    QueryStats stats;
+    ExplicitLookup lookup;
     U cached_page=limit;
     std::vector<Pair> page;
     std::size_t cached_block=std::numeric_limits<std::size_t>::max();
@@ -109,8 +111,21 @@ struct OrdinalReader::Impl {
     std::unique_ptr<ExplicitIdView> explicit_local;
     std::unique_ptr<CompactGlobalOrdinal> compact_index;
     U explicit_first=0;
+    struct Proof {U first,count;std::array<unsigned char,32> digest;};
+    std::vector<Proof> proofs;
+    static std::array<unsigned char,32> identity(const Reader::BlockHeader& h,V payload){
+        Hash hash;
+        for(U field:{U(h.codec),h.count,h.payload_offset,U(h.raw_size),U(h.stored_size)}){
+            std::array<char,8> raw{};
+            for(unsigned i=0;i<8;++i)raw[i]=char((field>>(i*8))&255);
+            hash.add(V(raw.data(),raw.size()));
+        }
+        hash.add(h.checksum);hash.add(payload);
+        auto digest=hash.finish();std::array<unsigned char,32> result{};
+        std::copy(digest.begin(),digest.end(),result.begin());return result;
+    }
 #endif
-    Impl(const std::filesystem::path& p,U budget):path(p),file(p,std::ios::binary){
+    Impl(const std::filesystem::path& p,U budget,[[maybe_unused]] U authentication_bytes,[[maybe_unused]] U lookup_bytes):path(p),file(p,std::ios::binary){
         need(bool(file)&&std::filesystem::is_regular_file(path),"cannot open ordinal archive");
         size=std::filesystem::file_size(path);stamp=std::filesystem::last_write_time(path);
         need(size>=60+105+24,"short ordinal archive");
@@ -146,11 +161,20 @@ struct OrdinalReader::Impl {
             need(file_hash(file,prefix+96,index_size-128)==read_at(file,prefix+index_size-32,32),"ordinal index digest");
             need(prefix_digest==V(head).substr(32,32),"ordinal source digest");
         }
+#ifdef GHX_ENABLE_EXPLICIT_ORDINAL
+        if(version>=3)lookup.begin(lookup_bytes,total,reader->blocks());
+        if(version>=3&&reader->blocks()&&reader->blocks()<=authentication_bytes/sizeof(Proof)){
+            proofs.reserve(reader->blocks());
+            if(proofs.capacity()>authentication_bytes/sizeof(Proof))std::vector<Proof>().swap(proofs);
+            stats.table_bytes=proofs.capacity()*sizeof(Proof);
+        }
+#endif
         reader->validate_sections();
         U first=0,bucket=0,seen=0,previous=0;Hash records;
         auto visitor=[&](const NoteRecord& note){
             need(seen<total&&note.section<reader->sections()&&reader->section_has_notes(note.section)&&(!seen||note.section>=previous),"ordinal record order");
-            records.record(note);previous=note.section;++seen;
+            if(version<3)records.record(note);
+            previous=note.section;++seen;
         };
         for(std::size_t i=0;i<reader->blocks();++i){
             auto h=reader->block_header(i,budget-first);
@@ -162,10 +186,16 @@ struct OrdinalReader::Impl {
             need(version>=3?explicit_profile(version,h.codec):!explicit_tag(h.codec),"explicit profile/block mismatch");
 #ifdef GHX_ENABLE_EXPLICIT_ORDINAL
             if(version>=3){
-                need(read_at(file,h.payload_offset,4)==explicit_magic(h.codec),"explicit profile magic");
-                ExplicitIdView v(path,h.payload_offset,h.stored_size,h.raw_size);
+                auto payload=read_at(file,h.payload_offset,h.stored_size);
+                need(V(payload).substr(0,4)==explicit_magic(h.codec),"explicit profile magic");
+                Proof proof{first,h.count,{}};
+                if(stats.table_bytes)proof.digest=identity(h,payload);
+                ExplicitIdView v(std::move(payload),h.raw_size);
                 need(v.rows()==h.count,"explicit block count");
-                v.verify(h.checksum,[&](const ExplicitIdView::Record& n){validate_note_json(n.note);visitor({n.section,n.note});});
+                v.verify_ordered(h.checksum,[&](const ExplicitIdView::Record& n){visitor({n.section,n.note});},
+                                 [&](V bytes){records.add(bytes);},validate_note_json);
+                if(lookup_bytes)v.retain_verified_ids(lookup);
+                if(stats.table_bytes)proofs.push_back(proof);
             }else
 #endif
             if(version==2&&indexed_tag(h.codec)){
@@ -203,7 +233,11 @@ struct OrdinalReader::Impl {
         {
             need(bucket==entries&&ordered_digest==V(head).substr(64,32),"ordinal ordered digest");
         }
-        stable();
+        stable();lookup.finish();
+#ifdef GHX_ENABLE_EXPLICIT_ORDINAL
+        // A complete snapshot no longer needs cold frame proofs.
+        if(lookup.ready()){std::vector<Proof>().swap(proofs);stats.table_bytes=0;}
+#endif
     }
     void stable()const{need(std::filesystem::file_size(path)==size&&std::filesystem::last_write_time(path)==stamp,"ordinal input changed");}
     U offset(U i){need(i<=pages,"ordinal page index");return le(read_at(file,prefix+directory+i*8,8),0,8);}
@@ -220,19 +254,38 @@ struct OrdinalReader::Impl {
         return page[std::size_t(bucket%256)];
     }
     Location locate(U i){
-        need(i<total,"note ordinal");auto pair=locator(i/stride);
+        need(i<total,"note ordinal");
+        if(lookup.ready()){
+            auto loc=lookup.locate(i);
+            return {loc.block,loc.first,loc.count,1};
+        }
+        auto pair=locator(i/stride);
         U first=pair.second;need(pair.first<reader->blocks()&&first<=i/stride*stride,"invalid locator");
         auto block=std::size_t(pair.first);
         for(unsigned steps=1;steps<=stride;++steps){
-            auto h=reader->block_header(block,total-first);
-            if(i-first<h.count)return {block,first,h.count,steps};
-            first+=h.count;need(++block<reader->blocks(),"locator overflow");
+            U count;
+#ifdef GHX_ENABLE_EXPLICIT_ORDINAL
+            if(!proofs.empty()){
+                const auto& proof=proofs.at(block);
+                need(proof.first==first,"ordinal locator differs from verified frame");
+                count=proof.count;
+            }else
+#endif
+            count=reader->block_header(block,total-first).count;
+            if(steps==1)need(i/stride*stride-first<count,"ordinal bucket mismatch");
+            if(i-first<count)return {block,first,count,steps};
+            first+=count;need(++block<reader->blocks(),"locator overflow");
         }
         throw std::runtime_error("ordinal scan bound");
     }
     void visit(U i,const NoteVisitor& visitor){
         stable();need(i<total,"note ordinal");
 #ifdef GHX_ENABLE_EXPLICIT_ORDINAL
+        if(lookup.ready()){
+            auto r=lookup.at(i);
+            if(visitor)visitor({r.section,r.note});
+            stable();return;
+        }
         if(version>=3&&explicit_local&&i>=explicit_first&&i-explicit_first<explicit_local->rows()){
             auto r=explicit_local->record_at(std::size_t(i-explicit_first));
             if(visitor)visitor({r.section,r.note});
@@ -242,9 +295,18 @@ struct OrdinalReader::Impl {
         auto loc=locate(i);auto h=reader->block_header(loc.block,loc.count);
 #ifdef GHX_ENABLE_EXPLICIT_ORDINAL
         if(version>=3){
-            need(explicit_profile(version,h.codec)&&read_at(file,h.payload_offset,4)==explicit_magic(h.codec),"explicit block profile");
-            auto v=std::make_unique<ExplicitIdView>(path,h.payload_offset,h.stored_size,h.raw_size);
-            v->verify(h.checksum);need(v->rows()==loc.count,"explicit ordinal count");
+            auto payload=read_at(file,h.payload_offset,h.stored_size);
+            need(h.count==loc.count&&explicit_profile(version,h.codec)&&
+                 V(payload).substr(0,4)==explicit_magic(h.codec),"explicit block profile");
+            if(!proofs.empty()){
+                const auto& proof=proofs.at(loc.block);
+                need(proof.first==loc.first&&proof.count==loc.count&&proof.digest==identity(h,payload),
+                     "explicit frame changed after verification");
+            }
+            auto v=std::make_unique<ExplicitIdView>(std::move(payload),h.raw_size);
+            need(v->rows()==loc.count,"explicit ordinal count");
+            if(!proofs.empty()){v->accept_authenticated_frame();++stats.authenticated_loads;}
+            else{v->verify(h.checksum);++stats.replayed_loads;}
             explicit_first=loc.first;explicit_local=std::move(v);
             auto r=explicit_local->record_at(std::size_t(i-explicit_first));
             if(visitor)visitor({r.section,r.note});
@@ -265,7 +327,10 @@ struct OrdinalReader::Impl {
         stable();
     }
 };
-OrdinalReader::OrdinalReader(const std::filesystem::path& p,U b):impl_(std::make_unique<Impl>(p,b)){}
+OrdinalReader::OrdinalReader(const std::filesystem::path& p,U b,U bytes,U lookup_bytes):
+    impl_(std::make_unique<Impl>(p,b,bytes,lookup_bytes)){}
+const ExplicitLookup* OrdinalReader::lookup()const noexcept{return impl_->lookup.ready()?&impl_->lookup:nullptr;}
+OrdinalReader::QueryStats OrdinalReader::query_stats()const noexcept{return impl_->stats;}
 OrdinalReader::~OrdinalReader()=default;
 U OrdinalReader::notes()const{return impl_->total;}
 OrdinalReader::Location OrdinalReader::locate(U i){impl_->stable();auto p=impl_->locate(i);impl_->stable();return p;}

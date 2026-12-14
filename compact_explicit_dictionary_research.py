@@ -95,20 +95,26 @@ class View(c.View):
         return restore(plain,size,keys,variant)
 
 
-def compact(wire, expected, *, compressor=None):
-    if compressor is None: compressor = x.stored
-    parent = c.View(wire,expected)
-    fields = list(e.HEAD.unpack_from(wire)); size,stored = fields[6:8]
-    start = e.HEAD.size+stored
-    choices = [(fields[2],wire[e.HEAD.size:start])]
+def select_dictionary(keys, size, initial, compressor):
+    """Rank the full dictionary and both reversible metadata transforms."""
+    choices = [initial]
     for variant in (0,1):
-        plain = transform(parent.keys,variant)
+        plain = transform(keys,variant)
         if len(plain) >= size: continue
         choices.append((FLAG,bytes((variant,))+plain))
         mode,body = compressor(plain)
         if mode:
             choices.append((FLAG|mode,bytes((variant,))+varint(len(plain))+body))
-    mode,body = min(choices,key=lambda p:(len(p[1]),p[0],p[1]))
+    return min(choices,key=lambda p:(len(p[1]),p[0],p[1]))
+
+
+
+def compact(wire, expected, *, compressor=None):
+    if compressor is None: compressor = x.stored
+    parent = c.View(wire,expected)
+    fields = list(e.HEAD.unpack_from(wire)); size,stored = fields[6:8]
+    start = e.HEAD.size+stored
+    mode,body = select_dictionary(parent.keys, size, (fields[2],wire[e.HEAD.size:start]), compressor)
     fields[0] = MAGIC; fields[2] = mode; fields[7] = len(body)
     result = e.HEAD.pack(*fields)+body+wire[start:]
     v = View(result,expected)
