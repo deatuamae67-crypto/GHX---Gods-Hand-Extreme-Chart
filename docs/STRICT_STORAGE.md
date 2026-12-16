@@ -212,7 +212,7 @@ The writer can flush ordinary Zstandard blocks near physical frame boundaries in
 
 ### Limits and access cost
 
-The Python reader and the fork normally cap a materialized transport at 8 GiB. The projected stream and reconstructed file each have limits. Scratch space also includes temporary directories, index spools and, during encoding, trials. Keep the local input immutable. `open_view` owns its temporary archive until the context exits.
+The Python reader and the fork normally cap a materialized transport at 8 GiB. The standalone audit CLI (including `ghx-audit.pyz audit`) accepts `--max-archive-bytes N` for an explicitly budgeted `.ghxs` or `.ghxo.zst` transport; the default is unchanged. This is separate from `--max-notes` and `--max-export-bytes`, and does not guarantee that the host has sufficient disk or memory. The projected stream and reconstructed file each have limits. Scratch space also includes temporary directories, index spools and, during encoding, trials. Keep the local input immutable. `open_view` owns its temporary archive until the context exits.
 
 ```python
 from strict_storage_research import open_view
@@ -242,6 +242,30 @@ python tools/benchmark_strict_access.py song.ghxs --check-all --queries 1000000 
 The standalone C++ `OrdinalReader` accepts a reconstructed GHXO. Its fourth constructor argument sets an optional snapshot byte budget, zero by default. After full admission, `lookup()` returns a pointer when the complete table fits. `lookup()->at(i)` borrows an immutable note view. Keep the reader alive. On insufficient budget, use `visit(i, callback)`. A separate bounded authentication table avoids replaying already verified unchanged blocks on cold reads.
 
 The C++ snapshot stores exact packed IDs, dictionary bytes, offsets and frame descriptors. A uniform layout with an optional short tail uses integer division and needs no anchor table. For irregular layouts it stores an anchor every 4,096 ordinals. Direct ordinal lookup has a fixed bound in chart length, with at most 12 frame comparisons after an anchor and a three-byte ID window. Equal-length dictionary keys use a fixed stride. Variable-length keys use two-byte offsets when the indexed dictionary fits in 65,535 bytes and four-byte offsets otherwise. Memory grows with the input. Import, verification and a full traversal must each inspect every occurrence. Copying a returned note costs its byte length. Timing searches, gameplay and compression trials have their own costs.
+
+### Read a transport directly from a ZIP member
+
+Choose one exact member name; no member is extracted to a directory. Only
+unencrypted stored and DEFLATE-compressed ZIP entries are accepted. Duplicate
+names, missing entries, malformed archives, incorrect CRCs and budget
+violations are rejected. The complete transport is still admitted through
+the ordinary verified reader, including its private temporary GHXO restoration.
+This does not make compressed transport admission constant time or remove
+the need for scratch disk. ZIP directory parsing uses the Python standard
+library; the member budget does not measure total directory memory.
+
+```sh
+python audit_explicit_ordinal.py bundle.zip --zip-member charts/song.ghxs \
+    --source-chart song.json --source-note-bytes
+```
+
+`--max-member-bytes` limits the uncompressed ZIP member (the GHXS/GHXO.ZST
+transport), independently of `--max-archive-bytes` and `--max-notes`.
+Both byte budgets default to 8 GiB. This mode checks occurrences and permits
+an inspection JSON export, but does not perform WR submission identity checks;
+use the actual transport file for those checks. The report names the ZIP
+member and reports restored archive accounting, not the size of the ZIP
+container. Python callers can use `strict_storage_research.open_zip_view`.
 
 ## Exact frame search on build
 

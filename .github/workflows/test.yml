@@ -53,3 +53,17 @@ jobs:
       - name: THR versus GHX benchmark (20000 explicit notes)
         if: matrix.os == 'ubuntu-latest' && matrix.python == '3.12'
         run: python thr_benchmark.py --notes 20000
+      - name: Build portable strict verifier
+        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.12'
+        run: |
+          python tools/package_verifier.py ghx-audit.pyz > ghx-audit-build.json
+          python -I ghx-audit.pyz --help
+      - name: Publish strict verifier artifact
+        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.12'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ghx-strict-verifier-${{ github.sha }}
+          path: |
+            ghx-audit.pyz
+            ghx-audit-build.json
+          if-no-files-found: error

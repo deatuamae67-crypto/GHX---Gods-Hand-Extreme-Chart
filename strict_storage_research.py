@@ -21,6 +21,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import zipfile
 
 import compact_explicit_header_research as header
 import compact_global_ordinal_research as compact
@@ -348,14 +349,30 @@ def _restore_frames(projected, candidate, max_notes, limit, version, expected, r
 
 
 @contextmanager
-def _restored(source, candidate, max_notes, limit, ghxs):
+def _restored(source, candidate, max_notes, limit, ghxs, *, zip_member=None,
+              max_member_bytes=MAX_ARCHIVE_BYTES):
     import zstandard as zstd
     require(type(ghxs) is bool, 'storage mode')
     require(type(limit) is int and 189 <= limit < 1 << 64, 'archive byte budget')
     require(type(max_notes) is int and 0 <= max_notes < 1 << 64, 'note budget')
-    with Path(source).open('rb') as src:
-        before = old.signature_fd(src.fileno())
+    with ExitStack() as stack:
+        origin = stack.enter_context(Path(source).open('rb'))
+        before = old.signature_fd(origin.fileno())
         require(before == old.signature_path(source), 'storage source identity')
+        src = origin
+        if zip_member is not None:
+            require(type(max_member_bytes) is int and 0 < max_member_bytes < 1 << 64,
+                    'ZIP member byte budget')
+            require(isinstance(zip_member, str) and zip_member, 'ZIP member name')
+            archive = stack.enter_context(zipfile.ZipFile(origin, 'r'))
+            matches = [info for info in archive.infolist() if info.filename == zip_member]
+            require(len(matches) == 1, 'ZIP member missing or ambiguous')
+            entry = matches[0]
+            require(not entry.is_dir() and not entry.flag_bits & 1
+                    and entry.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED),
+                    'unsupported ZIP member')
+            require(0 < entry.file_size <= max_member_bytes, 'ZIP member byte budget')
+            src = stack.enter_context(archive.open(entry, 'r'))
         projected = tokens = False
         mode = 0
         if ghxs:
@@ -403,7 +420,8 @@ def _restored(source, candidate, max_notes, limit, ghxs):
                                               4 if projected else 60)
             except zstd.ZstdError as exc:
                 raise ValueError('invalid Zstandard frame') from exc
-        require(before == old.signature_fd(src.fileno()) == old.signature_path(source), 'storage changed')
+        require(zip_member is None or not src.read(1), 'trailing ZIP member data')
+        require(before == old.signature_fd(origin.fileno()) == old.signature_path(source), 'storage changed')
     if ghxs:
         require(hashlib.sha256(header[:-32] + digest).digest() == header[-32:], 'GHXS body binding')
         if projected:
@@ -972,6 +990,27 @@ def open_view(source, max_notes=ghx.DEFAULT_LIMIT, *, ghxs=True, max_archive_byt
         path = Path(tmp) / 'archive.ghxo'
         with _restored(source, path, max_notes, max_archive_bytes, ghxs) as view:
             yield view
+
+
+@contextmanager
+def open_zip_view(source, member, max_notes=ghx.DEFAULT_LIMIT, *,
+                  max_archive_bytes=MAX_ARCHIVE_BYTES, max_member_bytes=MAX_ARCHIVE_BYTES):
+    """Read one explicitly selected transport from a ZIP, without extracting the member.
+
+    The restored GHXO and its indexes still use private temporary storage.
+    Both transport and restored-byte budgets apply; normal admission is unchanged.
+    """
+    require(isinstance(member, str), 'ZIP member name')
+    name = member.lower()
+    require(name.endswith(('.ghxs', '.ghxo.zst')), 'ZIP member must be GHXS or GHXO.ZST')
+    try:
+        with tempfile.TemporaryDirectory(prefix='.ghxs-zip-') as tmp:
+            path = Path(tmp) / 'archive.ghxo'
+            with _restored(source, path, max_notes, max_archive_bytes, name.endswith('.ghxs'),
+                           zip_member=member, max_member_bytes=max_member_bytes) as view:
+                yield view
+    except zipfile.BadZipFile as exc:
+        raise ValueError('invalid ZIP archive or member CRC') from exc
 
 
 def main():

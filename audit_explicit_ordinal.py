@@ -114,6 +114,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive")
     parser.add_argument("--max-notes", type=int, default=ghx.DEFAULT_LIMIT)
+    parser.add_argument("--max-archive-bytes", type=int,
+                        help="limit restored GHXS or GHXO.ZST archive bytes (default 8 GiB)")
+    parser.add_argument("--zip-member", help="exact GHXS or GHXO.ZST entry name inside a ZIP")
+    parser.add_argument("--max-member-bytes", type=int,
+                        help="limit uncompressed ZIP member bytes before GHX admission (default 8 GiB)")
     parser.add_argument("--expected-record-sha256",
                         help="trusted ordered-record SHA-256 from the original source")
     parser.add_argument("--check-occurrences", action="store_true",
@@ -138,6 +143,10 @@ def main():
         if not args.export_json or Path(args.export_json).name.lower() == 'events.json':
             parser.error("choose a chart output path separate from the events.json sidecar")
     args.wr_list = args.wr_list or args.submission is not None or args.downloaded_chart is not None
+    if args.zip_member is not None and args.wr_list:
+        parser.error("ZIP member audit does not establish a submission file identity; use the transport file itself for --wr-list")
+    if args.max_member_bytes is not None and (args.zip_member is None or not 0 < args.max_member_bytes < 1 << 64):
+        parser.error("--max-member-bytes requires --zip-member and a positive uint64 budget")
     if args.wr_list and not args.source_chart:
         parser.error("--wr-list requires --source-chart with the original Psych JSON")
     if (args.events_json or args.output_dir) and not args.wr_list:
@@ -151,14 +160,29 @@ def main():
         initial = old.signature_path(args.archive)
     if args.source_note_bytes and not args.source_chart:
         parser.error("--source-note-bytes requires --source-chart")
-    name = args.archive.lower()
-    if name.endswith(('.ghxs', '.ghxo.zst')):
-        from strict_storage_research import open_view
-        archive = open_view(args.archive, args.max_notes, ghxs=name.endswith('.ghxs'))
+    name = (args.archive if args.zip_member is None else args.zip_member).lower()
+    transport = name.endswith(('.ghxs', '.ghxo.zst'))
+    if args.zip_member is not None and not transport:
+        parser.error("--zip-member requires a GHXS or GHXO.ZST entry")
+    if args.max_archive_bytes is not None:
+        if not transport or not 189 <= args.max_archive_bytes < 1 << 64:
+            parser.error('--max-archive-bytes requires a compressed transport and a valid byte budget (189 to 2**64-1)')
+    if transport:
+        from strict_storage_research import open_view, open_zip_view, MAX_ARCHIVE_BYTES
+        budget = MAX_ARCHIVE_BYTES if args.max_archive_bytes is None else args.max_archive_bytes
+        if args.zip_member is None:
+            archive = open_view(args.archive, args.max_notes, ghxs=name.endswith('.ghxs'),
+                                max_archive_bytes=budget)
+        else:
+            archive = open_zip_view(args.archive, args.zip_member, args.max_notes,
+                                    max_archive_bytes=budget,
+                                    max_member_bytes=MAX_ARCHIVE_BYTES if args.max_member_bytes is None else args.max_member_bytes)
     else:
         archive = explicit.View(args.archive, args.max_notes)
     with archive as view, ExitStack() as pending:
         report = view.audit(args.expected_record_sha256)
+        if args.zip_member is not None:
+            report["zip_member"] = args.zip_member
         if args.check_occurrences or args.source_chart is not None:
             report["occurrence_conformance"] = check_occurrences(
                 view, args.source_chart, args.max_notes, raw_notes=args.source_note_bytes, review=review)
