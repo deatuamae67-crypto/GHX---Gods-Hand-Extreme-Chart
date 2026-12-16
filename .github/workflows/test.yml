@@ -20,7 +20,7 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: Install native codec libraries (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libzstd-dev libbrotli-dev
+        run: sudo apt-get update && sudo apt-get install -y libzstd-dev libbrotli-dev libdeflate0
       - name: Install native codec libraries (Windows)
         if: runner.os == 'Windows'
         uses: msys2/setup-msys2@v2
@@ -30,6 +30,7 @@ jobs:
           install: >-
             mingw-w64-ucrt-x86_64-zstd
             mingw-w64-ucrt-x86_64-brotli
+            mingw-w64-ucrt-x86_64-libdeflate
       - name: Expose native codec libraries (Windows)
         if: runner.os == 'Windows'
         shell: msys2 {0}
@@ -41,7 +42,7 @@ jobs:
       - name: Install Python codec dependencies
         run: python -m pip install -r requirements-codecs.txt
       - name: Verify codec dependencies
-        run: python -c "import zstandard; from extended_explicit_id_research import zstd, brotli; zstd(); brotli()"
+        run: python -c "import zstandard; from extended_explicit_id_research import zstd, brotli; zstd(); brotli(); from alternate_deflate_research import library; library()"
       - name: Run complete reference test suite
         run: python -m unittest discover -s tests -v
       - run: python ghx.py --help
