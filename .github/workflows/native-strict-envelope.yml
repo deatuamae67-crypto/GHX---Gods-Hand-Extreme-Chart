@@ -3,13 +3,19 @@ on:
   push:
     paths:
       - 'native/**'
-      - 'strict_*research.py'
+      # The reference helpers import one another transitively. Cover every
+      # root Python module, including future reference dependencies.
+      - '*.py'
+      - 'requirements-codecs.txt'
       - 'tests/native_strict_envelope.py'
       - '.github/workflows/native-strict-envelope.yml'
   pull_request:
     paths:
       - 'native/**'
-      - 'strict_*research.py'
+      # The reference helpers import one another transitively. Cover every
+      # root Python module, including future reference dependencies.
+      - '*.py'
+      - 'requirements-codecs.txt'
       - 'tests/native_strict_envelope.py'
       - '.github/workflows/native-strict-envelope.yml'
   workflow_dispatch:

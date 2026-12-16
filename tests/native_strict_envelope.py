@@ -1,4 +1,5 @@
 """Differential gate for the partial native GHXS v10 envelope inverse."""
+import os
 import random
 import subprocess
 import sys
@@ -17,7 +18,9 @@ def compare(mode, arg, wire, python):
         expected = None
     r = subprocess.run([binary, mode, str(arg)], input=wire, capture_output=True, timeout=15)
     if expected is None:
-        assert r.returncode != 0, (mode, arg, wire[:64], "accepted invalid input")
+        assert r.returncode == 1 and not r.stdout and r.stderr, (
+            mode, arg, wire[:64], "expected caught rejection without output",
+            r.returncode, r.stdout[:64], r.stderr[:256])
     else:
         assert r.returncode == 0 and r.stdout == expected, (mode, arg, wire[:64], r.stderr, r.stdout[:64], expected[:64])
     checks += 1
@@ -46,6 +49,40 @@ for src in (b'{"song":{"notes":[{"mustHitSection":true,"sectionNotes":[]}]}}',
     meta(wire, len(src))
     meta(wire, len(src)-1)
     meta(envelope.encode(src), len(src)*2)
+
+# Test overlapping alternatives together, especially the shorter comma/brace
+# key prefix versus the earlier, longer syntax tokens. Every pair occurs
+# consecutively, allowing matches which cross the original token boundary.
+pairs = b''.join(a+b for a in envelope._SYNTAX for b in envelope._SYNTAX)
+syntax(envelope.encode(pairs), len(pairs))
+# Multi-megabyte ordinary metadata, prefix-heavy nonmatches, and a mixed
+# stream. The existing per-process timeout also guards against a return to
+# scanning the full syntax table at every byte. No machine-specific speedup
+# or subsecond wall-clock threshold is asserted.
+for payload in (b'a' * (8 << 20), b'{,x"' * (2 << 20),
+                b'plain,[]' * (1 << 20)):
+    syntax(envelope.encode(payload), len(payload))
+    syntax(envelope.encode(payload), len(payload)-1)
+large = b'{"song":{"notes":[],"artist":"' + b'a' * (8 << 20) + b'"}}'
+meta(envelope.encode(metadata.encode(large)), len(large))
+
+# CLI-level regressions: these do not use the Python envelope oracle.
+for arg in ("67108865", "18446744073709551616", "9"*100, "-1", "", "1x"):
+    r = subprocess.run([binary, "syntax", arg], input=b"a", capture_output=True, timeout=15)
+    assert r.returncode == 1 and not r.stdout and r.stderr, (arg, r.returncode, r.stdout, r.stderr)
+    checks += 1
+# A closed output pipe must not kill the process or masquerade as an
+# invalid-input rejection. POSIX SIGPIPE handling is exercised explicitly.
+if os.name == "posix":
+    read_fd, write_fd = os.pipe()
+    os.close(read_fd)
+    try:
+        r = subprocess.run([binary, "syntax", "1"], input=b"a",
+                           stdout=write_fd, stderr=subprocess.PIPE, timeout=15)
+    finally:
+        os.close(write_fd)
+    assert r.returncode == 2 and b"output failure" in r.stderr, (r.returncode, r.stderr)
+    checks += 1
 
 def numbers(*items):
     return b''.join(map(varint, items))

@@ -15,3 +15,11 @@ PYTHONPATH=. python tests/native_strict_envelope.py build/native/ghx-strict-enve
 The Apple encoder compatibility change separately preserves the exact token-rendering gate on all platforms. CI results pending.
 
 Temporary CI policy (2026-12-16): the prior native envelope conformance run succeeded on both macOS ARM64 and Linux. Automatic runs now target Linux only; macOS remains available through the manual `apple` input. This avoids Apple runner disruption affecting ongoing work, without removing the portable source path. Existing Windows/Linux workflows remain unchanged.
+
+## Follow-up to PR #7 review
+
+The syntax canonicality check uses a bounded byte trie, preserving the first-matching-alternative precedence of the Python regex. Ordinary bytes no longer scan the syntax table. The differential driver distinguishes caught validation errors (exit 1, diagnostic on stderr, no stdout) from unexpected exceptions and output failures (exit 2); crashes and partial output fail the gate. Added overlapping-token and 8 MiB metadata cases and explicit workflow path filters for reference helpers. No wire-format change. New CI results pending.
+
+## Follow-up to PR #8 review
+
+All root Python modules now trigger the differential workflow, avoiding gaps in transitive imports. The driver parses decimal limits against its 64 MiB bound before multiplication, treats oversized and invalid limits as normal input rejections, and ignores SIGPIPE where available so output failures return status 2. Input I/O failures also return status 2. Added oversized-limit and POSIX closed-pipe regression checks. CI pending.
