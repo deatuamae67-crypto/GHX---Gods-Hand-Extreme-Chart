@@ -212,7 +212,7 @@ The writer can flush ordinary Zstandard blocks near physical frame boundaries in
 
 ### Limits and access cost
 
-The Python reader and the fork normally cap a materialized transport at 8 GiB. The projected stream and reconstructed file each have limits. Scratch space also includes temporary directories, index spools and, during encoding, trials. Keep the local input immutable. `open_view` owns its temporary archive until the context exits.
+The Python reader and the fork normally cap a materialized transport at 8 GiB. The standalone audit CLI (including `ghx-audit.pyz audit`) accepts `--max-archive-bytes N` for an explicitly budgeted `.ghxs` or `.ghxo.zst` transport; the default is unchanged. This is separate from `--max-notes` and `--max-export-bytes`, and does not guarantee that the host has sufficient disk or memory. The projected stream and reconstructed file each have limits. Scratch space also includes temporary directories, index spools and, during encoding, trials. Keep the local input immutable. `open_view` owns its temporary archive until the context exits.
 
 ```python
 from strict_storage_research import open_view

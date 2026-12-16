@@ -114,6 +114,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive")
     parser.add_argument("--max-notes", type=int, default=ghx.DEFAULT_LIMIT)
+    parser.add_argument("--max-archive-bytes", type=int,
+                        help="limit restored GHXS or GHXO.ZST archive bytes (default 8 GiB)")
     parser.add_argument("--expected-record-sha256",
                         help="trusted ordered-record SHA-256 from the original source")
     parser.add_argument("--check-occurrences", action="store_true",
@@ -152,9 +154,15 @@ def main():
     if args.source_note_bytes and not args.source_chart:
         parser.error("--source-note-bytes requires --source-chart")
     name = args.archive.lower()
-    if name.endswith(('.ghxs', '.ghxo.zst')):
-        from strict_storage_research import open_view
-        archive = open_view(args.archive, args.max_notes, ghxs=name.endswith('.ghxs'))
+    transport = name.endswith(('.ghxs', '.ghxo.zst'))
+    if args.max_archive_bytes is not None:
+        if not transport or not 189 <= args.max_archive_bytes < 1 << 64:
+            parser.error('--max-archive-bytes requires a compressed transport and a valid byte budget (189 to 2**64-1)')
+    if transport:
+        from strict_storage_research import open_view, MAX_ARCHIVE_BYTES
+        budget = MAX_ARCHIVE_BYTES if args.max_archive_bytes is None else args.max_archive_bytes
+        archive = open_view(args.archive, args.max_notes, ghxs=name.endswith('.ghxs'),
+                            max_archive_bytes=budget)
     else:
         archive = explicit.View(args.archive, args.max_notes)
     with archive as view, ExitStack() as pending:

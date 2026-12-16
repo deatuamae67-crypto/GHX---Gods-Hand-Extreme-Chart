@@ -1,6 +1,6 @@
 # Checking individual notes for the FNF Note World Record List
 
-This is an offline implementation of the mechanical parts of the supplied rulebook v1.0. The output is evidence for review. Only the list staff can decide eligibility.
+This is an offline implementation of the mechanical parts of the supplied rulebook v1.0. The output is evidence for review. Only the list staff can decide eligibility. The project maintainer reports that GHX has been accepted by the list. This does not automatically approve any particular chart or submission; the verifier still leaves the per-submission staff decision pending, and this repository does not establish a universal comparison with IUTK.
 
 ## Start with the original chart
 
@@ -41,7 +41,7 @@ python ghx-audit.pyz audit song.ghxs --source-chart song.json --source-note-byte
     --wr-list --export-json inspect.json
 ```
 
-Use Python 3.10 or later with `zstandard==0.25.0` and the shared Zstandard and Brotli libraries. On Windows, set `GHX_CODEC_LIBRARY_DIR` to the directory containing the codec DLLs. All commands accept `--max-notes` and `--help`. The `json` and `audit` commands expose the same checks as `wr_list.py` and `audit_explicit_ordinal.py`. The optional `build`, `pack`, `optimize` and `unpack` commands run the corresponding strict storage operations. Skip the build command when reviewing an existing submission. To prioritize size over encoder time, use `--maximum` in place of `--fast` and a new destination. The archive contains source code. Its checksums alone cannot establish that its author is trustworthy.
+Use Python 3.10 or later with `zstandard==0.25.0` and the shared Zstandard and Brotli libraries. On Windows, set `GHX_CODEC_LIBRARY_DIR` to the directory containing the codec DLLs. All commands accept `--max-notes` and `--help`. The `json` and `audit` commands expose the same checks as `wr_list.py` and `audit_explicit_ordinal.py`. The optional `build`, `pack`, `optimize` and `unpack` commands run the corresponding strict storage operations. Skip the build command when reviewing an existing submission. To prioritize size over encoder time, use `--maximum` in place of `--fast` and a new destination. The reference CI also publishes a commit-specific `ghx-audit.pyz` artifact with a build report after its Ubuntu/Python 3.12 checks succeed. The archive contains source code. Its checksums alone cannot establish that its author is trustworthy.
 
 ## What is checked
 

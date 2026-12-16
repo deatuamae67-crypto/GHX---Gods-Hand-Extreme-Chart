@@ -53,6 +53,14 @@ class VerifierPackage(unittest.TestCase):
         self.assertEqual(first['wr_list']['total_individual_notes'], 3)
         info = run('unpack', result, raw)
         self.assertEqual(info['record_sha256'], first['record_sha256'])
+        admitted = run('audit', result, '--source-chart', src, '--source-note-bytes',
+                       '--max-archive-bytes', '1048576')
+        self.assertEqual(admitted['record_sha256'], first['record_sha256'])
+        for archive, budget in ((result, '189'), (result, '0'), (result, str(1 << 64)),
+                                (raw, '1048576')):
+            refused = subprocess.run([*cmd, 'audit', archive, '--max-archive-bytes', budget],
+                                     cwd=self.folder, capture_output=True, timeout=60)
+            self.assertNotEqual(refused.returncode, 0)
         for action in ('pack', 'optimize'):
             target = self.folder/(action+'.ghxs')
             opts = ['--maximum'] if action == 'optimize' else []
