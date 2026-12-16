@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import warnings
 import zipfile
 
 import strict_storage_research as storage
@@ -72,6 +73,45 @@ class VerifierPackage(unittest.TestCase):
                              capture_output=True, timeout=60)
         self.assertNotEqual(bad.returncode, 0)
         self.assertIn(b'destination exists', bad.stderr)
+
+    def test_zip_member_audit_without_member_extraction(self):
+        src = self.folder/'zip-source.json'
+        stored = self.folder/'zip-source.ghxs'
+        restored = self.folder/'zip-source.ghxo'
+        zstd = self.folder/'zip-source.ghxo.zst'
+        src.write_bytes(b'{"song":{"notes":[{"sectionNotes":[[1.20,0,0],[1.20,0,0],[3,4,0]]}]}}')
+        original = storage.build(src, stored, maximum=True)
+        storage.unpack(stored, restored)
+        storage.pack(restored, zstd, ghxs=False)
+        command = [sys.executable, '-I', self.tool, 'audit']
+        for mode, payload in ((zipfile.ZIP_STORED, stored), (zipfile.ZIP_DEFLATED, zstd)):
+            with self.subTest(mode=mode):
+                bundle = self.folder/('member-%d.zip' % mode)
+                member = 'nested/' + payload.name
+                with zipfile.ZipFile(bundle, 'w', compression=mode) as out:
+                    out.write(payload, member)
+                args = [*command, bundle, '--zip-member', member,
+                        '--source-chart', src, '--source-note-bytes']
+                report = json.loads(subprocess.check_output(args, cwd=self.folder, timeout=60))
+                self.assertEqual(report['record_sha256'], original['record_sha256'])
+                self.assertEqual(report['occurrence_conformance']['source_occurrences_compared'], 3)
+                self.assertEqual(report['zip_member'], member)
+                self.assertFalse((self.folder/'nested').exists())
+                for extra in (['--max-member-bytes', '1'], ['--wr-list'],
+                              ['--max-archive-bytes', '189']):
+                    refused = subprocess.run([*args, *extra], cwd=self.folder, capture_output=True, timeout=60)
+                    self.assertNotEqual(refused.returncode, 0)
+                bad = subprocess.run([*command, bundle, '--zip-member', 'missing.ghxs'],
+                                     cwd=self.folder, capture_output=True, timeout=60)
+                self.assertNotEqual(bad.returncode, 0)
+        duplicate = self.folder/'duplicate.zip'
+        with zipfile.ZipFile(duplicate, 'w') as out, warnings.catch_warnings():
+            warnings.simplefilter('ignore', UserWarning)
+            out.write(stored, 'same.ghxs')
+            out.write(stored, 'same.ghxs')
+        with self.assertRaisesRegex(ValueError, 'missing or ambiguous'):
+            with storage.open_zip_view(duplicate, 'same.ghxs'):
+                pass
 
     def test_offline_review_and_export(self):
         source, archive, dst = (self.folder/name for name in ('input.json', 'test.ghxs', 'inspect.json'))

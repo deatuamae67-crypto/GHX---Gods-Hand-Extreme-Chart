@@ -243,6 +243,30 @@ The standalone C++ `OrdinalReader` accepts a reconstructed GHXO. Its fourth cons
 
 The C++ snapshot stores exact packed IDs, dictionary bytes, offsets and frame descriptors. A uniform layout with an optional short tail uses integer division and needs no anchor table. For irregular layouts it stores an anchor every 4,096 ordinals. Direct ordinal lookup has a fixed bound in chart length, with at most 12 frame comparisons after an anchor and a three-byte ID window. Equal-length dictionary keys use a fixed stride. Variable-length keys use two-byte offsets when the indexed dictionary fits in 65,535 bytes and four-byte offsets otherwise. Memory grows with the input. Import, verification and a full traversal must each inspect every occurrence. Copying a returned note costs its byte length. Timing searches, gameplay and compression trials have their own costs.
 
+### Read a transport directly from a ZIP member
+
+Choose one exact member name; no member is extracted to a directory. Only
+unencrypted stored and DEFLATE-compressed ZIP entries are accepted. Duplicate
+names, missing entries, malformed archives, incorrect CRCs and budget
+violations are rejected. The complete transport is still admitted through
+the ordinary verified reader, including its private temporary GHXO restoration.
+This does not make compressed transport admission constant time or remove
+the need for scratch disk. ZIP directory parsing uses the Python standard
+library; the member budget does not measure total directory memory.
+
+```sh
+python audit_explicit_ordinal.py bundle.zip --zip-member charts/song.ghxs \
+    --source-chart song.json --source-note-bytes
+```
+
+`--max-member-bytes` limits the uncompressed ZIP member (the GHXS/GHXO.ZST
+transport), independently of `--max-archive-bytes` and `--max-notes`.
+Both byte budgets default to 8 GiB. This mode checks occurrences and permits
+an inspection JSON export, but does not perform WR submission identity checks;
+use the actual transport file for those checks. The report names the ZIP
+member and reports restored archive accounting, not the size of the ZIP
+container. Python callers can use `strict_storage_research.open_zip_view`.
+
 ## Exact frame search on build
 
 When both the alignment and packing are left automatic, `build --maximum` first measures the usual literal-column layout. For an average of at most two logical bits per ID it also compares up to six exact divisors of the note count using front-coded keys. The candidates are the largest three eligible sizes in each of 8,192–16,384 and 16,385–65,535 rows. The estimated raw frame must fit in 7 MiB and there must be at least eight frames. Byte and dictionary limits can impose earlier cuts. Only an actual reduction of the complete file wins. The report includes `layout_trials` and `saved_vs_first_layout` for this search. Each trial visits all records. Use explicit `--align-rows` and `--packing` to repeat one choice directly. The search does not establish a global optimum.
