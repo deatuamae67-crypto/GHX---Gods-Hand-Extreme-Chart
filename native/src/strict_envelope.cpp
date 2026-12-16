@@ -59,16 +59,50 @@ void expect(V wire,std::size_t& pos,V part){
 void expect_byte(V wire,std::size_t& pos,unsigned c){
     need(pos<wire.size()&&byte(wire[pos])==c,"noncanonical metadata encoding");++pos;
 }
-void verify_syntax(V plain,V wire){
-    const auto& table=syntax();std::size_t at=0,pos=0;
-    while(at<plain.size()){
-        bool found=false;
+// The Python regex uses first matching alternative, not longest match.
+// A byte trie preserves the table's precedence while ordinary bytes
+// require one failed edge lookup, rather than a scan of all 73 tokens.
+struct SyntaxNode {
+    std::array<std::uint16_t,256> next{};
+    std::size_t token=std::numeric_limits<std::size_t>::max();
+};
+const std::vector<SyntaxNode>& syntax_trie(){
+    static const auto trie=[]{
+        std::vector<SyntaxNode> nodes(1);
+        const auto& table=syntax();
         for(std::size_t i=0;i<table.size();++i){
-            if(plain.substr(at,table[i].size())==table[i]){
-                expect_byte(wire,pos,unsigned(128+i));at+=table[i].size();found=true;break;
+            std::uint16_t node=0;
+            for(char c:table[i]){
+                auto edge=nodes[node].next[byte(c)];
+                if(!edge){
+                    need(nodes.size()<=std::numeric_limits<std::uint16_t>::max(),"syntax trie extent");
+                    edge=static_cast<std::uint16_t>(nodes.size());
+                    nodes[node].next[byte(c)]=edge;
+                    nodes.emplace_back();
+                }
+                node=edge;
             }
+            nodes[node].token=std::min(nodes[node].token,i);
         }
-        if(found)continue;
+        return nodes;
+    }();
+    return trie;
+}
+void verify_syntax(V plain,V wire){
+    const auto& table=syntax();
+    const auto& trie=syntax_trie();
+    std::size_t at=0,pos=0;
+    while(at<plain.size()){
+        std::size_t best=table.size();
+        std::uint16_t node=0;
+        for(std::size_t j=at;j<plain.size();++j){
+            node=trie[node].next[byte(plain[j])];
+            if(!node)break;
+            best=std::min(best,trie[node].token);
+        }
+        if(best<table.size()){
+            expect_byte(wire,pos,unsigned(128+best));at+=table[best].size();continue;
+        }
         unsigned c=byte(plain[at++]);need(c!=0,"NUL in tokenized metadata");
         if(c>=128)expect_byte(wire,pos,0);
         expect_byte(wire,pos,c);

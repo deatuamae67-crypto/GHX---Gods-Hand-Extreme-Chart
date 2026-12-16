@@ -29,6 +29,15 @@ int main(int argc,char** argv){
         else if(mode=="metadata")out=ghx::research::expand_v10_metadata(wire,std::size_t(n));
         else if(mode=="frame"&&n<=1)out=ghx::research::expand_v10_frame(wire,n==1);
         else throw std::runtime_error("invalid mode");
-        std::cout.write(out.data(),std::streamsize(out.size()));return std::cout?0:1;
-    }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
+        std::cout.write(out.data(),std::streamsize(out.size()));
+        std::cout.flush();
+        if(!std::cout){std::cerr<<"output failure\n";return 2;}
+        return 0;
+    }catch(const std::runtime_error& e){
+        // The envelope's explicit validation failures use runtime_error.
+        std::cerr<<e.what()<<'\n';return 1;
+    }catch(const std::exception& e){
+        // Unexpected library/resource errors must not pass rejection tests.
+        std::cerr<<"unexpected exception: "<<e.what()<<'\n';return 2;
+    }
 }

@@ -4,12 +4,22 @@ on:
     paths:
       - 'native/**'
       - 'strict_*research.py'
+      - 'compact_explicit_dictionary_research.py'
+      - 'strict_columns_research.py'
+      - 'extended_explicit_id_research.py'
+      - 'explicit_id_profile_research.py'
+      - 'requirements-codecs.txt'
       - 'tests/native_strict_envelope.py'
       - '.github/workflows/native-strict-envelope.yml'
   pull_request:
     paths:
       - 'native/**'
       - 'strict_*research.py'
+      - 'compact_explicit_dictionary_research.py'
+      - 'strict_columns_research.py'
+      - 'extended_explicit_id_research.py'
+      - 'explicit_id_profile_research.py'
+      - 'requirements-codecs.txt'
       - 'tests/native_strict_envelope.py'
       - '.github/workflows/native-strict-envelope.yml'
   workflow_dispatch:
