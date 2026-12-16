@@ -9,7 +9,7 @@
 #endif
 int main(int argc,char** argv){
     try{
-        if(argc!=3)throw std::runtime_error("syntax|metadata LIMIT or frame 0|1");
+        if(argc!=3)throw std::runtime_error("syntax|metadata LIMIT or frame 0|1 or header 0");
 #ifdef _WIN32
         if(_setmode(_fileno(stdin),_O_BINARY)==-1||_setmode(_fileno(stdout),_O_BINARY)==-1)
             {std::cerr<<"binary standard IO\n";return 2;}
@@ -41,6 +41,11 @@ int main(int argc,char** argv){
         std::string out;
         if(mode=="syntax")out=ghx::research::expand_v10_syntax(wire,std::size_t(n));
         else if(mode=="metadata")out=ghx::research::expand_v10_metadata(wire,std::size_t(n));
+        else if(mode=="header"&&n==0){
+            auto h=ghx::research::parse_v10_transport_header(wire);
+            out=std::to_string(h.stride)+","+std::to_string(h.outer_mode)+","+std::to_string(h.projection)+","+
+                std::to_string(h.ranked)+","+std::to_string(h.paired)+","+std::to_string(h.layered)+"\n"+h.body_binding;
+        }
         else if(mode=="frame"&&n<=1)out=ghx::research::expand_v10_frame(wire,n==1);
         else throw std::runtime_error("invalid mode");
         std::cout.write(out.data(),std::streamsize(out.size()));

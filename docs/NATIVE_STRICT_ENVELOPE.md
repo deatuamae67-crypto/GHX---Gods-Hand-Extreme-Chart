@@ -1,25 +1,40 @@
-# Native GHXS v10 envelope: first component
+# Native GHXS v10 transport and envelope
 
-Experimental component only. The C++ inverse reconstructs the exact v10 syntax tokens, expands the v8 key table, enforces both canonical representations, and rebuilds the compact GHE6 frame header with bounded canonical varints. It checks sizes before allocation/appending; metadata expansion has a caller budget. Legacy 54/55 frames pass through unchanged, exactly as in the Python envelope layer. The frame payload remains filtered and unverified. Do not treat successful envelope decoding as transport admission.
+## Transport integrity
 
-The full outer compression reader, SHA-256 binding, projection framing, paired dictionary/decimal transforms, Gray/ID plane inverses, and independent source record verification still need to be wired together in native code. No new GHX wire format or change to the Python verifier.
+`parse_v10_transport_header` parses the exact 38-byte header and returns the binding as opaque bytes. The differential tests cover all 256 flag values, stride, ranking, pairing, layering, outer codec, malformed lengths and magic.
 
-The differential gate compares syntax precedence, UTF-8 escapes, budget violations, all five frame strides, dictionary and page extent flags, dense paired flags, malformed canonical varints, and seeded random inputs to the Python reference. Run:
+`read_v10_transport(source, max_input_bytes, max_body_bytes, consume)` reads one binary stream through EOF, including non-seekable input. It accepts a single checksummed Zstandard frame with known size, no dictionary ID and at most a 128 MiB window, or a length-prefixed raw DEFLATE, raw LZMA2 or Brotli stream. Alternate outer codecs and the optional intermediate Zstandard frame have a 1 MiB decoded-outer limit. The caller's body limit also applies to the intermediate frame. The final projected body has its own check against the caller's body limit.
+
+The reader stages up to `max_body_bytes` of projected data in a temporary file. It checks all extents and compares `SHA256(header[0:6] || SHA256(projected_body))` with the stored digest before invoking the callback. Allow temporary disk space for the projection. Callback views expire on return. A callback or I/O error during replay can interrupt delivery. This unkeyed digest checks integrity only. It cannot certify provenance or validate a chart.
+
+The test compares exact projected bytes across all four codecs in single and layered configurations. It also checks real v10 files whose original notes were independently verified in Python. Truncation, trailing bytes, over-budget data and a valid recompressed stream with a mismatched digest must produce no output.
+
+## Envelope helpers
+
+The C++ inverse reconstructs the exact v10 syntax tokens, expands the v8 key table, enforces both canonical representations, and rebuilds the compact GHE6 frame header with bounded canonical varints. It checks sizes before allocation and applies a caller budget to metadata expansion. Legacy 54/55 frames pass through unchanged, as in Python.
+
+The next step is to parse the projected sections and connect the envelope helpers. Paired dictionary and decimal transforms, Gray and ID plane inverses, and independent verification of reconstructed records still need native integration. Use the [Python verifier](STRICT_STORAGE.md) for a complete chart. The wire format is unchanged.
+
+## Running both tests
+
+The differential gate compares syntax precedence, UTF-8 escapes, budget violations, all five frame strides, dictionary and page extent flags, dense paired flags, malformed canonical varints, and seeded random inputs to the Python reference. Install the standard native build dependencies, Brotli development libraries and the Python codec requirements first.
 
 ```sh
-cmake -S native -B build/native -DGHX_STRICT_ENVELOPE_RESEARCH=ON
-cmake --build build/native --target ghx-strict-envelope-test
+cmake -S native -B build/native -DGHX_STRICT_ENVELOPE_RESEARCH=ON -DGHX_STRICT_TRANSPORT_RESEARCH=ON
+cmake --build build/native --target ghx-strict-envelope-test ghx-strict-transport-test
 PYTHONPATH=. python tests/native_strict_envelope.py build/native/ghx-strict-envelope-test
+PYTHONPATH=. python tests/native_strict_transport.py build/native/ghx-strict-transport-test
 ```
 
-The Apple encoder compatibility change separately preserves the exact token-rendering gate on all platforms. CI results pending.
+The Apple encoder compatibility change separately preserves the exact token-rendering gate on all platforms.
 
 Temporary CI policy (2026-12-16): the prior native envelope conformance run succeeded on both macOS ARM64 and Linux. Automatic runs now target Linux only; macOS remains available through the manual `apple` input. This avoids Apple runner disruption affecting ongoing work, without removing the portable source path. Existing Windows/Linux workflows remain unchanged.
 
 ## Follow-up to PR #7 review
 
-The syntax canonicality check uses a bounded byte trie, preserving the first-matching-alternative precedence of the Python regex. Ordinary bytes no longer scan the syntax table. The differential driver distinguishes caught validation errors (exit 1, diagnostic on stderr, no stdout) from unexpected exceptions and output failures (exit 2); crashes and partial output fail the gate. Added overlapping-token and 8 MiB metadata cases and explicit workflow path filters for reference helpers. No wire-format change. New CI results pending.
+The syntax canonicality check uses a bounded byte trie, preserving the first-matching-alternative precedence of the Python regex. Ordinary bytes no longer scan the syntax table. The differential driver distinguishes caught validation errors (exit 1, diagnostic on stderr, no stdout) from unexpected exceptions and output failures (exit 2); crashes and partial output fail the gate. Added overlapping-token and 8 MiB metadata cases and explicit workflow path filters for reference helpers. No wire-format change.
 
 ## Follow-up to PR #8 review
 
-All root Python modules now trigger the differential workflow, avoiding gaps in transitive imports. The driver parses decimal limits against its 64 MiB bound before multiplication, treats oversized and invalid limits as normal input rejections, and ignores SIGPIPE where available so output failures return status 2. Input I/O failures also return status 2. Added oversized-limit and POSIX closed-pipe regression checks. CI pending.
+All root Python modules now trigger the differential workflow, avoiding gaps in transitive imports. The driver parses decimal limits against its 64 MiB bound before multiplication, treats oversized and invalid limits as normal input rejections, and ignores SIGPIPE where available so output failures return status 2. Input I/O failures also return status 2. Added oversized-limit and POSIX closed-pipe regression checks.

@@ -8,6 +8,10 @@
 #include <string_view>
 
 namespace ghx::research {
+// Decode one bounded generic component. Enforce exact input consumption,
+// the declared output size and the same resource limits as an ID page.
+std::string decode_explicit_bytes(unsigned mode, std::string_view data, std::size_t size);
+
 class ExplicitLookup;
 // Immutable owned or mapped GHE1..6 payload. Record views remain valid
 // until destruction. Verification is linear; queries cache one ID page.

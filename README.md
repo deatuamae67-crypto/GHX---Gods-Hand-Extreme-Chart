@@ -4,11 +4,13 @@ Experimental standalone lossless FNF chart container for [God's Hand of Principa
 
 **Every note exists. Every note counts once. Every note is preserved.**
 
-GHX preserves one explicit serialized note record per original note, including identical duplicates and ordering. Generic compression exploits byte redundancy. The chart schema contains no note multipliers, count-as-N notes, or procedural generators. GHX is not yet a format approved by any record list.
+GHX preserves one explicit serialized note record per original note, including identical duplicates and ordering. Generic compression exploits byte redundancy. The chart schema contains no note multipliers, count-as-N notes, or procedural generators.
 
 The [strict storage and ordinal access experiments](docs/STRICT_STORAGE.md) cover GHXO v6, GHXS v1–v10, joint page and block selection, and bounded direct lookup in Python and C++ after a full audit. For strict JSON import, compare `strict_storage_research.py build song.json song.ghxs --fast --wr-list` with `--maximum` on a fresh output path. The two searches verify every explicit ID and compare the result to the original source.
 
-For FNF Note World Record List v1.0, use the [individual data and submission checks](docs/WR_LIST.md) with the original Psych JSON. The list staff make the final decision.
+The maintainer reports format acceptance by the FNF Note World Record List. For each chart, run the [v1.0 data and submission checks](docs/WR_LIST.md) with the original Psych JSON. List staff decide eligibility for each submission.
+
+The [native GHXS v10 experiments](docs/NATIVE_STRICT_ENVELOPE.md) now check decompression and the SHA-256 binding before releasing projected bytes. Use the Python verifier for complete chart reconstruction and comparison against source notes.
 
 ## Quick start (Python 3.10+; optional Zstandard dependency)
 
