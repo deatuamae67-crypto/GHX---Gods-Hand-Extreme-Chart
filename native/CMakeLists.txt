@@ -173,3 +173,21 @@ if(GHX_STRICT_ENVELOPE_RESEARCH)
         target_compile_options(ghx-strict-envelope-test PRIVATE -Wall -Wextra -Wpedantic)
     endif()
 endif()
+
+# Validate the v10 outer bytes independently of record and gameplay admission.
+option(GHX_STRICT_TRANSPORT_RESEARCH "Build the bounded GHXS v10 transport test" OFF)
+if(GHX_STRICT_TRANSPORT_RESEARCH)
+    find_path(BROTLI_INCLUDE_DIR brotli/decode.h REQUIRED)
+    find_library(BROTLI_DEC_LIBRARY NAMES brotlidec brotlidec-static brotlidec_static libbrotlidec REQUIRED)
+    find_library(BROTLI_COMMON_LIBRARY NAMES brotlicommon brotlicommon-static brotlicommon_static libbrotlicommon REQUIRED)
+    add_executable(ghx-strict-transport-test tests/strict_transport_test.cpp src/strict_transport.cpp
+        src/strict_envelope.cpp src/explicit_id_research.cpp src/mapped_payload_research.cpp)
+    target_include_directories(ghx-strict-transport-test PRIVATE include "${ZSTD_INCLUDE_DIR}" "${BROTLI_INCLUDE_DIR}")
+    target_link_libraries(ghx-strict-transport-test PRIVATE ZLIB::ZLIB BZip2::BZip2 LibLZMA::LibLZMA
+        OpenSSL::Crypto "${ZSTD_LIBRARY}" "${BROTLI_DEC_LIBRARY}" "${BROTLI_COMMON_LIBRARY}")
+    if(MSVC)
+        target_compile_options(ghx-strict-transport-test PRIVATE /W4)
+    else()
+        target_compile_options(ghx-strict-transport-test PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+endif()

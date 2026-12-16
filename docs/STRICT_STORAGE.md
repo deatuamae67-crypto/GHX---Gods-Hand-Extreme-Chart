@@ -4,6 +4,8 @@ This is an experimental encoder and transport for the [explicit ordinal profile]
 
 For a record-list review, follow the [v1.0 data checks](WR_LIST.md). They add source verification and separate the technical report from the submission and staff decision.
 
+The [experimental C++ v10 transport reader](NATIVE_STRICT_ENVELOPE.md) can check the compressed stream and its SHA-256 binding. Its output still contains filtered data. Use the Python path below for full GHXO reconstruction and source comparison.
+
 ## From a chart to a verified archive
 
 Use fresh output names on a filesystem that supports hard links. The build command accepts Psych JSON or an untrained, non-section-paged GHX base of revision 3 or 4.

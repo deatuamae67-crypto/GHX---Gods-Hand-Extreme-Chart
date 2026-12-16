@@ -154,6 +154,10 @@ std::string dictionary_component(unsigned version,unsigned mode,V data,std::size
 }
 }
 
+std::string decode_explicit_bytes(unsigned mode, std::string_view data, std::size_t size) {
+    return single(mode, data, size);
+}
+
 struct ExplicitIdView::Impl {
     std::string owned, dictionary, cached;
     std::unique_ptr<MappedPayload> mapped;
