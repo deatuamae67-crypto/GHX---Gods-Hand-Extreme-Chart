@@ -134,6 +134,44 @@ class Lookup(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'budget'):
             build(fixture, direct.storage_bytes-1)
 
+    def test_compact_dictionary_layouts_and_exact_budgets(self):
+        from explicit_lookup_research import _FRAME, _SHARED_SECTION, _FIXED_KEYS, _SHORT_OFFSETS
+        a, b = b'[1,0,0]', b'[2,0,0]'
+        longer = b'[3,0,0,"abc"]'
+        large = b'[4,0,0,"'+b'x'*66000+b'"]'
+        # Each fixture is one frame. Exercise every choice independently:
+        # fixed stride, shared section, and short/long sentinel offsets.
+        cases = [
+            ([[a,a,b]], _SHARED_SECTION | _FIXED_KEYS, 8+len(a)+len(b)),
+            ([[a],[b,b]], _FIXED_KEYS, 4+8+len(a)+len(b)),
+            ([[a,longer,a]], _SHARED_SECTION | _SHORT_OFFSETS, 4+6+len(a)+len(longer)),
+            ([[a],[longer,a]], _SHORT_OFFSETS, 8+12+2*len(a)+len(longer)),
+            ([[a,large,a]], _SHARED_SECTION, 4+12+len(a)+len(large)),
+            ([[a],[large]], 0, 12+8+len(a)+len(large)),
+        ]
+        for i, (groups, flags, dictionary) in enumerate(cases):
+            with self.subTest(case=i):
+                expected = self.source(groups)
+                if self.path.exists():
+                    self.path.unlink()
+                storage._json_candidate(self.src, self.path, len(expected), 0, 'standard',
+                                        old.signature_path(self.src))
+                with explicit.View(self.path) as reader:
+                    self.assertEqual(reader.blocks, 1)
+                    info = reader.audit()
+                    direct = reader.snapshot(1 << 20)
+                    self.assertEqual(_FRAME.unpack_from(direct._frames)[2] & 112, flags)
+                    size = _FRAME.size+8+dictionary+info['packed_id_bytes']
+                    self.assertEqual(direct.storage_bytes, size)
+                    self.assertLess(direct.storage_bytes,
+                                    _FRAME.size+8+sum(8+4+len(k[1]) for k in set(expected))+
+                                    info['packed_id_bytes'])
+                    self.assertEqual(reader.snapshot(size).storage_bytes, size)
+                    with self.assertRaisesRegex(ValueError, 'byte budget'):
+                        reader.snapshot(size-1)
+                self.assertEqual([direct.at(i) for i in range(len(expected))], expected)
+                self.assertTrue(all(direct.at(i)[1].readonly for i in range(len(expected))))
+
     def test_transport_comparison(self):
         entries = [b'[%d,1,0]' % i for i in range(129)]
         self.source([entries, entries])

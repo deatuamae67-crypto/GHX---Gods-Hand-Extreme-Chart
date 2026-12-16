@@ -14,9 +14,12 @@ import explicit_id_audit_research as audit
 from explicit_id_profile_research import require
 
 BUCKET = 4096
-_FRAME = Struct('<QQB')   # dictionary start, packed ID start, slot width
+_FRAME = Struct('<QQB')   # dictionary start, packed ID start, width and layout
+_U16 = Struct('<H')
 _U32 = Struct('<I')
-_HEAD = Struct('<II')    # key length including section, section
+_SHARED_SECTION = 16
+_FIXED_KEYS = 32
+_SHORT_OFFSETS = 64
 
 
 @dataclass(frozen=True, slots=True, repr=False, eq=False)
@@ -43,7 +46,8 @@ class Snapshot:
             base = self._anchors[ordinal//BUCKET]
             frame = bisect_right(self._starts, ordinal, base+1, min(self.blocks, base+BUCKET))-1
             local = ordinal-self._starts[frame]
-        keys, slots, width = _FRAME.unpack_from(self._frames, frame*_FRAME.size)
+        keys, slots, layout = _FRAME.unpack_from(self._frames, frame*_FRAME.size)
+        width = layout & 15
         byte, shift = divmod(local*width, 8)
         offset = slots+byte
         data = self._data
@@ -53,9 +57,18 @@ class Snapshot:
             if width+shift > 16:
                 word |= data[offset+2] << 16
         symbol = (word >> shift) & ((1 << width)-1)
-        key = keys+_U32.unpack_from(data, keys+4*symbol)[0]
-        size, section = _HEAD.unpack_from(data, key)
-        return section, data[key+8:key+4+size]
+        shared = bool(layout & _SHARED_SECTION)
+        table = keys+4 if shared else keys
+        if layout & _FIXED_KEYS:
+            step = _U32.unpack_from(data, table)[0]
+            key = table+4+symbol*step
+            end = key+step
+        else:
+            offset = _U16 if layout & _SHORT_OFFSETS else _U32
+            key = keys+offset.unpack_from(data, table+offset.size*symbol)[0]
+            end = keys+offset.unpack_from(data, table+offset.size*(symbol+1))[0]
+        section = _U32.unpack_from(data, keys if shared else key)[0]
+        return section, data[key if shared else key+4:end]
 
 
 def build(view, max_bytes):
@@ -64,8 +77,9 @@ def build(view, max_bytes):
     info = view.audit()
     total, blocks = view.total, view.blocks
     fixed = blocks*(_FRAME.size+8)
-    require(fixed+info['packed_id_bytes']+info['dictionary_bytes'] <= max_bytes,
-            'lookup byte budget')
+    # On-disk dictionary accounting is not a lower bound for the
+    # compact in-memory layout. Check every retained allocation separately.
+    require(fixed+info['packed_id_bytes'] <= max_bytes, 'lookup byte budget')
     frames = bytearray()
     data = bytearray()
     starts = array('Q')
@@ -82,17 +96,37 @@ def build(view, max_bytes):
             uniform = 0
         starts.append(rows)
         base = len(data)
-        offset = 4*len(block.keys)
-        slots = base+offset+sum(4+len(key) for key in block.keys)
+        keys = block.keys
+        first = keys[0]
+        shared = all(key[:4] == first[:4] for key in keys)
+        fixed_keys = all(len(key) == len(first) for key in keys)
+        prefix = 4 if shared else 0
+        key_bytes = sum(len(key)-prefix for key in keys)
+        layout = block.width | (_SHARED_SECTION if shared else 0)
+        if fixed_keys:
+            layout |= _FIXED_KEYS
+            offset = prefix+4
+        else:
+            short = prefix+2*(len(keys)+1)+key_bytes <= 65535
+            if short:
+                layout |= _SHORT_OFFSETS
+            index = _U16 if short else _U32
+            offset = prefix+index.size*(len(keys)+1)
+        slots = base+offset+key_bytes
         length = (count*block.width+7)//8
         require(fixed+slots+length <= max_bytes, 'lookup byte budget')
-        frames.extend(_FRAME.pack(base, slots, block.width))
-        for key in block.keys:
-            data.extend(_U32.pack(offset))
-            offset += 4+len(key)
-        for key in block.keys:
-            data.extend(_U32.pack(len(key)))
-            data.extend(key)
+        frames.extend(_FRAME.pack(base, slots, layout))
+        if shared:
+            data.extend(first[:4])
+        if fixed_keys:
+            data.extend(_U32.pack(len(first)-prefix))
+        else:
+            for key in keys:
+                data.extend(index.pack(offset))
+                offset += len(key)-prefix
+            data.extend(index.pack(offset))  # final extent, not an occurrence
+        for key in keys:
+            data.extend(key[prefix:])
         require(len(data) == slots, 'lookup dictionary extent')
         for page in range(block.pages):
             # All full pages end on a byte boundary. Only the last page
