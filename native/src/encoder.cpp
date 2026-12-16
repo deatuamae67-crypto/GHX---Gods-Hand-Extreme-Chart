@@ -7,6 +7,8 @@
 #include "ghx/binary_entropy_research.hpp"
 #include "ieee.hpp"
 #include <charconv>
+#include <locale>
+#include <sstream>
 #include <cmath>
 #include <cstring>
 #include <algorithm>
@@ -464,6 +466,19 @@ std::vector<S> binary_candidates(const std::vector<V>& tokens,bool patched=false
     }
     return result;
 }
+// Some Apple libc++ SDKs provide only integer charconv. This parser is
+// used solely for candidates which must pass exact token-rendering checks.
+bool parse_ieee_token(V token,double& d) {
+#ifdef __APPLE__
+    std::istringstream input{S(token)};
+    input.imbue(std::locale::classic());
+    input >> std::noskipws >> d;
+    return bool(input) && input.eof() && std::isfinite(d);
+#else
+    auto parsed=std::from_chars(token.data(),token.data()+token.size(),d,std::chars_format::general);
+    return parsed.ec==std::errc{} && parsed.ptr==token.data()+token.size() && std::isfinite(d);
+#endif
+}
 std::vector<S> ieee_candidates(const std::vector<V>& tokens,bool patched=false) {
     static_assert(sizeof(double)==8 && std::numeric_limits<double>::is_iec559,
                   "IEEE candidate encoder requires binary64 double");
@@ -471,8 +486,7 @@ std::vector<S> ieee_candidates(const std::vector<V>& tokens,bool patched=false) 
     for(auto token:tokens) {
         if(token.empty() || token.size()>1100)return {};
         double d=0;
-        auto parsed=std::from_chars(token.data(),token.data()+token.size(),d,std::chars_format::general);
-        if(parsed.ec!=std::errc{} || parsed.ptr!=token.data()+token.size() || !std::isfinite(d))return {};
+        if(!parse_ieee_token(token,d))return {};
         U word=0;std::memcpy(&word,&d,sizeof word);
         for(unsigned style=0;style<2;++style)
             if((styles&(1u<<style)) && ieee::render(word,style)!=token)styles&=~(1u<<style);
@@ -540,8 +554,7 @@ std::vector<S> entropy_candidates(const std::vector<V>& tokens,bool high=false,b
     for(auto token:tokens) {
         if(token.empty() || token.size()>1100)return {};
         double d=0;
-        auto parsed=std::from_chars(token.data(),token.data()+token.size(),d,std::chars_format::general);
-        if(parsed.ec!=std::errc{} || parsed.ptr!=token.data()+token.size() || !std::isfinite(d))return {};
+        if(!parse_ieee_token(token,d))return {};
         U word=0;std::memcpy(&word,&d,sizeof word);
         for(unsigned style=0;style<2;++style)
             if((styles&(1u<<style)) && ieee::render(word,style)!=token)styles&=~(1u<<style);
