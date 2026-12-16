@@ -1,0 +1,49 @@
+name: GHXS v10 native envelope conformance
+on:
+  push:
+    paths:
+      - 'native/**'
+      - 'strict_*research.py'
+      - 'tests/native_strict_envelope.py'
+      - '.github/workflows/native-strict-envelope.yml'
+  pull_request:
+    paths:
+      - 'native/**'
+      - 'strict_*research.py'
+      - 'tests/native_strict_envelope.py'
+      - '.github/workflows/native-strict-envelope.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  envelope:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Linux dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zlib1g-dev libbz2-dev liblzma-dev libzstd-dev libssl-dev rapidjson-dev
+      - name: macOS dependencies
+        if: runner.os == 'macOS'
+        timeout-minutes: 15
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1'
+        run: |
+          for f in zlib bzip2 xz zstd openssl@3 rapidjson ninja; do
+            brew list --versions "$f" >/dev/null 2>&1 || brew install "$f"
+          done
+          echo "CMAKE_PREFIX_PATH=$(brew --prefix zlib):$(brew --prefix bzip2):$(brew --prefix xz):$(brew --prefix zstd):$(brew --prefix openssl@3):$(brew --prefix rapidjson)" >> "$GITHUB_ENV"
+      - run: python -m pip install -r requirements-codecs.txt
+      - run: cmake -S native -B build/native -G Ninja -DCMAKE_BUILD_TYPE=Release -DGHX_STRICT_ENVELOPE_RESEARCH=ON
+      - run: cmake --build build/native --target ghx-strict-envelope-test ghx-native --parallel 2
+      - run: PYTHONPATH=. python tests/native_strict_envelope.py build/native/ghx-strict-envelope-test
