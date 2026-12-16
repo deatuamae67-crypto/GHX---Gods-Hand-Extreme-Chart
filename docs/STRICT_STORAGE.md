@@ -232,7 +232,7 @@ if lookup.total:
     section, note = lookup.at(lookup.total - 1)  # read-only memoryview
 ```
 
-The Python snapshot uses four-byte dictionary offsets. Both native and Python snapshots use direct division on uniform layouts and an anchor every 4,096 positions on irregular ones. The fixed lookup bound applies to the zero-copy ordinal query after admission. Building, hashing, saving, validating and traversing N occurrences all require at least N individual visits. To measure each phase and compare every result to an independent bit reader, run the following command.
+The Python snapshot uses fixed-stride keys when all lengths agree, otherwise two-byte or four-byte offsets with a final extent. A dictionary sharing one section stores that section only once. The compact layout is in memory only; every packed ID slot and exact JSON note remains unchanged. The retained-byte budget is checked against the actual layout, not the physical dictionary size in the archive. Both native and Python snapshots use direct division on uniform layouts and an anchor every 4,096 positions on irregular ones. The fixed lookup bound applies to the zero-copy ordinal query after admission. Building, hashing, saving, validating and traversing N occurrences all require at least N individual visits. To measure each phase and compare every result to an independent bit reader, run the following command.
 
 ```sh
 python tools/benchmark_strict_access.py song.ghxs --check-all --queries 1000000 \
