@@ -13,3 +13,5 @@ PYTHONPATH=. python tests/native_strict_envelope.py build/native/ghx-strict-enve
 ```
 
 The Apple encoder compatibility change separately preserves the exact token-rendering gate on all platforms. CI results pending.
+
+Temporary CI policy (2026-12-16): the prior native envelope conformance run succeeded on both macOS ARM64 and Linux. Automatic runs now target Linux only; macOS remains available through the manual `apple` input. This avoids Apple runner disruption affecting ongoing work, without removing the portable source path. Existing Windows/Linux workflows remain unchanged.
