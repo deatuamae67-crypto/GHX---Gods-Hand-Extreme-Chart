@@ -136,6 +136,15 @@ U var(V s,std::size_t& p){
 }
 void put(S& s,U n){while(n>=128){s.push_back(char((n&127)|128));n>>=7;}s.push_back(char(n));}
 }
+V10TransportHeader parse_v10_transport_header(V header){
+    need(header.size()==38&&header.substr(0,5)==V("GHXS\x0a",5),"GHXS v10 header extent or magic");
+    const unsigned flags=byte(header[5]);
+    const unsigned stride=flags&3, mode=(flags>>5)&6;
+    const bool paired=(flags&32)!=0, layered=(flags&8)!=0, decimal=(flags&16)!=0;
+    need(stride<3&&(!paired||decimal),"GHXS v10 header flags");
+    const unsigned projection=paired?(layered?10:9):(decimal?(layered?8:7):(layered?5:4));
+    return {unsigned(strides[stride]),mode,projection,(flags&4)!=0,paired,layered,S(header.substr(6,32))};
+}
 S expand_v10_syntax(V wire,std::size_t limit){
     need(!wire.empty()&&wire.size()/2+wire.size()%2<=limit,"compact metadata extent");
     S plain;plain.reserve(std::min(limit,wire.size()));

@@ -23,3 +23,7 @@ The syntax canonicality check uses a bounded byte trie, preserving the first-mat
 ## Follow-up to PR #8 review
 
 All root Python modules now trigger the differential workflow, avoiding gaps in transitive imports. The driver parses decimal limits against its 64 MiB bound before multiplication, treats oversized and invalid limits as normal input rejections, and ignores SIGPIPE where available so output failures return status 2. Input I/O failures also return status 2. Added oversized-limit and POSIX closed-pipe regression checks. CI pending.
+
+## Native v10 transport header
+
+The next native component parses the exact 38-byte v10 header, including stride, ranking, paired/layered projection and outer codec mode. All 256 flag combinations and malformed header lengths/magic are covered by a reference-derived test. The 32-byte body binding is returned verbatim, not authenticated. Outer decompression and SHA-256 verification remain separate unfinished steps.

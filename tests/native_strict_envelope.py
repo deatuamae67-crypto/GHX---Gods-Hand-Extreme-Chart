@@ -113,4 +113,31 @@ for _ in range(150):
     bad=rng.randbytes(rng.randrange(0,40))
     syntax(bad,64)
     frame(bad,bool(rng.randrange(2)))
+# Header-only admission: mirror the v10 branch of strict_storage._restored.
+# Exhaust all flag combinations; binding bytes are opaque at this stage.
+def header_reference(wire):
+    if len(wire) != 38 or wire[:5] != b'GHXS\x0a':
+        raise ValueError("header extent or magic")
+    flags = wire[5]
+    paired = bool(flags & 32)
+    mode = (flags >> 5) & 6
+    if mode not in metadata.OUTER_MODES or (paired and not flags & 16) or (flags & ~252) >= 3:
+        raise ValueError("header flags")
+    projection = 7 if flags & 16 else 6
+    if paired:
+        projection = 10 if flags & 8 else 9
+    elif projection == 6:
+        projection = 5 if flags & 8 else 4
+    elif flags & 8:
+        projection = 8
+    fields = ((256,1024,4096)[flags & 3], mode, projection,
+              int(bool(flags & 4)), int(paired), int(bool(flags & 8)))
+    return (','.join(map(str, fields)) + '\n').encode() + wire[6:]
+
+for flags in range(256):
+    wire = b'GHXS\x0a' + bytes([flags]) + bytes(range(32))
+    compare("header", 0, wire, lambda: header_reference(wire))
+for wire in (b'', b'GHXS\x09'+bytes(33), b'GHXS\x0a'+bytes(32),
+             b'GHXS\x0a'+bytes(34), b'GHXO\x0a'+bytes(33)):
+    compare("header", 0, wire, lambda: header_reference(wire))
 print(f"{checks} native/Python envelope comparisons passed")
