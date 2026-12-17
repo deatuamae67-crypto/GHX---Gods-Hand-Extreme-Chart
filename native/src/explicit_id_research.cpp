@@ -158,6 +158,13 @@ std::string decode_explicit_bytes(unsigned mode, std::string_view data, std::siz
     return single(mode, data, size);
 }
 
+std::string decode_ghe6_id_page(std::string_view page, std::size_t bits) {
+    need(page.size() >= 2 && bits > 0 && bits <= 65536u * 12u, "GHE6 page extent");
+    auto raw = component(6, static_cast<unsigned char>(page.front()), page.substr(1), (bits + 7) / 8);
+    padding(raw, bits);
+    return raw;
+}
+
 struct ExplicitIdView::Impl {
     std::string owned, dictionary, cached;
     std::unique_ptr<MappedPayload> mapped;

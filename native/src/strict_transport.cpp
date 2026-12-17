@@ -1,4 +1,5 @@
 #include "ghx/strict_transport.hpp"
+#include "ghx/reader.hpp"
 #include "ghx/explicit_id_research.hpp"
 #include <algorithm>
 #include <array>
@@ -7,6 +8,7 @@
 #include <memory>
 #include <sstream>
 #include <stdexcept>
+#include <utility>
 #include <openssl/evp.h>
 #define ZSTD_STATIC_LINKING_ONLY
 #include <zstd.h>
@@ -134,11 +136,10 @@ struct Hash {
 View as_bytes(const Digest& digest) {
     return {reinterpret_cast<const char*>(digest.data()), digest.size()};
 }
-}
 
-V10TransportHeader read_v10_transport(std::istream& source, U max_input_bytes, U max_body_bytes,
-                                      const Sink& consume) {
-    require(bool(consume), "missing transport sink");
+template<class Consumer>
+V10TransportHeader with_verified_body(std::istream& source, U max_input_bytes, U max_body_bytes,
+                                      Consumer&& consume) {
     Input in{source, max_input_bytes};
     std::string header(38, '\0');
     require(in.read(header.data(), header.size()) == header.size(), "truncated transport header");
@@ -175,14 +176,240 @@ V10TransportHeader read_v10_transport(std::istream& source, U max_input_bytes, U
     // Never expose tentative output to a downstream frame reader.
     if (std::fflush(pending.get()) != 0 || std::fseek(pending.get(), 0, SEEK_SET) != 0)
         throw std::ios_base::failure("transport scratch rewind");
-    std::string buf(chunk, '\0');
-    while (staged) {
-        const auto n = static_cast<std::size_t>(std::min<U>(staged, buf.size()));
-        if (std::fread(buf.data(), 1, n, pending.get()) != n)
-            throw std::ios_base::failure("transport scratch read");
-        consume(View(buf.data(), n));
-        staged -= n;
-    }
+    consume(fields, pending.get(), staged);
     return fields;
+}
+
+struct ProjectionInput {
+    std::FILE* file;
+    U left;
+    void read(char* data, std::size_t n) {
+        require(n <= left, "truncated projection");
+        if (std::fread(data, 1, n, file) != n)
+            throw std::ios_base::failure("transport scratch read");
+        left -= n;
+    }
+    std::string take(U n) {
+        require(n <= left && n <= std::string().max_size(), "projected byte extent");
+        std::string data(static_cast<std::size_t>(n), '\0');
+        read(data.data(), data.size());
+        return data;
+    }
+    unsigned byte() {
+        char c;
+        read(&c, 1);
+        return static_cast<unsigned char>(c);
+    }
+};
+
+template<class Next>
+U number(Next next) {
+    U n = 0;
+    for (unsigned i = 0; i < 10; ++i) {
+        const auto b = next();
+        require(i < 9 || b <= 1, "projected integer overflow");
+        n |= U(b & 127) << (7 * i);
+        if (!(b & 128)) {
+            require(!i || b, "nonminimal projected integer");
+            return n;
+        }
+    }
+    throw std::runtime_error("projected integer overflow");
+}
+
+unsigned bit_width(U value) {
+    unsigned width = 0;
+    do { ++width; value >>= 1; } while (value);
+    return width;
+}
+
+// Extract one little-endian slot. The widest directory offset is 23 bits.
+unsigned slot(View data, std::size_t index, unsigned width) {
+    const auto bit = index * width;
+    const auto start = bit / 8, shift = bit % 8;
+    const auto bytes = (shift + width + 7) / 8;
+    require(start <= data.size() && bytes <= data.size() - start, "projected slot extent");
+    unsigned value = 0;
+    for (std::size_t i = 0; i < bytes; ++i)
+        value |= unsigned(static_cast<unsigned char>(data[start + i])) << (8 * i);
+    return (value >> shift) & ((1u << width) - 1);
+}
+
+// A group of eight rows contributes one byte to each plane. Read the
+// columns backwards to carry Gray parity across bytes within a plane.
+// At most seven tail rows are already packed and must remain untouched.
+void unpack_planes(std::string& page, std::size_t rows, unsigned width, bool dense) {
+    if (width == 1 || rows < 8) return;
+    const auto groups = rows / 8;
+    const std::string planes = page.substr(0, groups * width);
+    std::array<unsigned, 12> carry{};
+    for (auto group = groups; group-- > 0;) {
+        std::array<unsigned, 8> ids{};
+        for (unsigned bit = 0; bit < width; ++bit) {
+            unsigned column = static_cast<unsigned char>(planes[bit * groups + group]);
+            if (dense) {
+                column ^= column >> 1;
+                column ^= column >> 2;
+                column ^= column >> 4;
+                if (carry[bit]) column ^= 255;
+                carry[bit] = column & 1;
+            }
+            for (unsigned r = 0; r < 8; ++r)
+                ids[r] |= ((column >> r) & 1) << bit;
+        }
+        unsigned window = 0, pending = 0;
+        auto out = group * width;
+        for (auto id : ids) {
+            window |= id << pending;
+            pending += width;
+            while (pending >= 8) {
+                page[out++] = static_cast<char>(window & 255);
+                window >>= 8;
+                pending -= 8;
+            }
+        }
+    }
+}
+
+V10ProjectedIds read_ids(View frame, std::size_t pos, U rows, U raw, bool dense, bool ranked) {
+    // The compact envelope has already bounded rows and raw to one block.
+    const auto next = [&] {
+        require(pos < frame.size(), "truncated GHE6 fields");
+        return static_cast<unsigned char>(frame[pos++]);
+    };
+    const auto mode = next(), step = next();
+    const U keys = number(next), count = number(next), dr = number(next);
+    const U dn = number(next), sn = number(next);
+    require(step < 5 && keys && keys <= 4096 && keys <= rows && count == rows &&
+            dr >= 9 * keys && dr <= raw && dn && dn <= dr && (mode || dn == dr) &&
+            sn >= 2 && sn <= (8u << 20), "GHE6 column geometry");
+    const unsigned stride = 256u << (2 * step), width = bit_width(keys - 1);
+    const U pages = (rows + stride - 1) / stride;
+    const unsigned offset_bits = bit_width(sn - 1);
+    const U bits = (pages - 1) * offset_bits, dir_size = (bits + 7) / 8;
+    const U literal_size = pages + (rows * width + 7) / 8;
+    require(sn <= literal_size && pos + dn + dir_size + sn <= (8u << 20) + 9 &&
+            pos + dir_size + sn < frame.size(), "GHE6 component extent");
+    const auto dictionary_size = frame.size() - pos - dir_size - sn;
+    require(!mode || dictionary_size == dn, "stored GHE6 dictionary length");
+    const View directory = frame.substr(frame.size() - sn - dir_size, dir_size);
+    const View stream = frame.substr(frame.size() - sn);
+    if (bits % 8)
+        require(!(static_cast<unsigned char>(directory.back()) >> (bits % 8)), "GHE6 directory padding");
+
+    const bool literal = sn == literal_size;
+    V10ProjectedIds result{static_cast<unsigned>(keys), width, stride, ranked && !mode && literal, {}};
+    result.packed.reserve((rows * width + 7) / 8);
+    std::array<bool, 4096> used{};
+    std::size_t distinct = 0, start = 0;
+    for (std::size_t p = 0; p < pages; ++p) {
+        const auto n = std::min<U>(stride, rows - p * stride);
+        const auto end = p + 1 == pages ? stream.size() : slot(directory, p, offset_bits);
+        require(start < end && end <= stream.size() && end - start >= 2 &&
+                end - start <= 1 + (n * width + 7) / 8, "GHE6 page boundary");
+        const auto page = stream.substr(start, end - start);
+        if (literal && (width > 1 || result.ranked))
+            require(page.front() == 0, "GHE6 literal mode");
+        auto data = decode_ghe6_id_page(page, n * width);
+        if (literal) unpack_planes(data, n, width, dense && !mode);
+        for (std::size_t row = 0; row < n; ++row) {
+            const unsigned id = slot(data, row, width);
+            require(id < keys, "GHE6 ID range");
+            if (!used[id]) {
+                require(result.ranked || id == distinct, "GHE6 first use");
+                used[id] = true;
+                ++distinct;
+            }
+        }
+        // Every allowed stride is byte aligned at all ID widths.
+        result.packed.append(data);
+        start = end;
+    }
+    require(distinct == keys && result.packed.size() == (rows * width + 7) / 8, "GHE6 ID coverage");
+    return result;
+}
+
+void walk_frames(ProjectionInput in, const V10Projection& header, const V10FrameVisitor& visit) {
+    constexpr U max_block_bytes = U(8) << 20;
+    constexpr U legacy_limit = max_block_bytes + 41 - 32;
+    constexpr U filtered_limit = legacy_limit + (64u << 10);
+    U seen = 0;
+    for (U index = 0; index < header.frames; ++index) {
+        // Only the last frame extends implicitly to the end of the projection.
+        const U size = index + 1 == header.frames ? in.left : number([&]{ return in.byte(); });
+        require(size >= 4 && size <= filtered_limit, "projected frame extent");
+        const auto compact = in.take(size);
+        const bool dense = (static_cast<unsigned char>(compact.front()) & 64) != 0;
+        const auto expanded = expand_v10_frame(compact, header.transport.paired);
+        const auto tag = static_cast<unsigned char>(expanded.front());
+        require(tag == 54 || tag == 55 || tag == 56, "projected frame tag");
+        require(tag == 56 || expanded.size() <= legacy_limit, "legacy frame extent");
+        std::size_t pos = 1;
+        const auto next = [&]{
+            require(pos < expanded.size(), "truncated frame header");
+            return static_cast<unsigned char>(expanded[pos++]);
+        };
+        const U rows = number(next), raw = number(next);
+        require(rows && rows <= raw / 9 && raw <= max_block_bytes && rows <= header.notes - seen,
+                "projected row count or raw extent");
+        const View magic = tag == 54 ? "GHE4" : tag == 55 ? "GHE5" : "GHE6";
+        require(expanded.size() - pos > magic.size() && View(expanded).substr(pos, 4) == magic,
+                "projected payload tag");
+        V10ProjectedIds ids;
+        if (tag == 56)
+            ids = read_ids(expanded, pos + magic.size(), rows, raw, dense, header.transport.ranked);
+        if (visit) visit(header, V10ProjectedFrame{index, seen, rows, raw, dense, expanded, std::move(ids)});
+        seen += rows;
+    }
+    require(!in.left && seen == header.notes, "projected total or trailing bytes");
+}
+}
+
+V10TransportHeader read_v10_transport(std::istream& source, U max_input_bytes, U max_body_bytes,
+                                      const Sink& consume) {
+    require(bool(consume), "missing transport sink");
+    return with_verified_body(source, max_input_bytes, max_body_bytes,
+        [&](const V10TransportHeader&, std::FILE* file, U bytes) {
+            ProjectionInput in{file, bytes};
+            std::string buf(chunk, '\0');
+            while (in.left) {
+                const auto n = static_cast<std::size_t>(std::min<U>(in.left, buf.size()));
+                in.read(buf.data(), n);
+                consume(View(buf.data(), n));
+            }
+        });
+}
+
+V10Projection read_v10_projection(std::istream& source, const V10ProjectionLimits& limits,
+                                  const V10FrameVisitor& visitor) {
+    V10Projection result{};
+    with_verified_body(source, limits.wire_bytes, limits.body_bytes,
+        [&](const V10TransportHeader& fields, std::FILE* file, U bytes) {
+            ProjectionInput in{file, bytes};
+            const auto next = [&]{ return in.byte(); };
+            const U length = number(next);
+            const auto bound = static_cast<std::size_t>(std::min<U>(limits.metadata_bytes, limits.body_bytes));
+            require(length && length / 2 + length % 2 <= bound, "projected metadata extent");
+            result.transport = fields;
+            result.chart_json = expand_v10_metadata(in.take(length), bound);
+            ghx::validate_json_object(result.chart_json, limits.metadata_nodes);
+            result.notes = number(next);
+            result.frames = number(next);
+            require(result.notes <= limits.max_notes && result.frames <= limits.max_frames &&
+                    result.frames <= result.notes && bool(result.notes) == bool(result.frames) &&
+                    result.frames <= in.left / 5, "projected counters or limit");
+            // A bad final frame must not leak callbacks for a valid prefix.
+            // Save the position without converting it to a possibly 32-bit long.
+            std::fpos_t start{};
+            if (visitor && std::fgetpos(file, &start) != 0)
+                throw std::ios_base::failure("projection position");
+            walk_frames(in, result, {});
+            if (visitor && result.frames) {
+                if (std::fsetpos(file, &start) != 0)
+                    throw std::ios_base::failure("projection rewind");
+                walk_frames(in, result, visitor);
+            }
+        });
+    return result;
 }
 }

@@ -18,7 +18,7 @@ static std::uint64_t budget(std::string_view input) {
 
 int main(int argc, char** argv) {
     try {
-        if (argc != 3) throw std::runtime_error("expected wire and projection byte budgets");
+        if (argc != 3 && argc != 7) throw std::runtime_error("expected two or six budgets");
 #ifdef _WIN32
         if (_setmode(_fileno(stdin), _O_BINARY) == -1 || _setmode(_fileno(stdout), _O_BINARY) == -1)
             throw std::ios_base::failure("binary standard IO");
@@ -27,10 +27,29 @@ int main(int argc, char** argv) {
         if (std::signal(SIGPIPE, SIG_IGN) == SIG_ERR) throw std::ios_base::failure("SIGPIPE");
 #endif
         std::cout.exceptions(std::ios::badbit | std::ios::failbit);
-        ghx::research::read_v10_transport(std::cin, budget(argv[1]), budget(argv[2]),
-            [](std::string_view chunk) {
-                std::cout.write(chunk.data(), static_cast<std::streamsize>(chunk.size()));
-            });
+        const auto write = [](std::string_view chunk) {
+            std::cout.write(chunk.data(), static_cast<std::streamsize>(chunk.size()));
+        };
+        if (argc == 3) {
+            ghx::research::read_v10_transport(std::cin, budget(argv[1]), budget(argv[2]), write);
+        } else {
+            using namespace ghx::research;
+            const V10ProjectionLimits limits{budget(argv[1]), budget(argv[2]), budget(argv[3]),
+                budget(argv[4]), static_cast<std::size_t>(budget(argv[5])),
+                static_cast<std::size_t>(budget(argv[6]))};
+            const auto result = read_v10_projection(std::cin, limits,
+                [&](const V10Projection&, const V10ProjectedFrame& frame) {
+                    std::cout << frame.index << ' ' << frame.first << ' ' << frame.rows << ' '
+                              << frame.raw_bytes << ' ' << frame.dense << ' ' << frame.filtered.size() << '\n';
+                    write(frame.filtered);
+                    const auto& ids = frame.ids;
+                    std::cout << ids.keys << ' ' << ids.width << ' ' << ids.stride << ' '
+                              << ids.ranked << ' ' << ids.packed.size() << '\n';
+                    write(ids.packed);
+                });
+            std::cout << result.notes << ' ' << result.frames << ' ' << result.chart_json.size() << '\n';
+            write(result.chart_json);
+        }
         std::cout.flush();
         return 0;
     } catch (const std::ios_base::failure& e) {

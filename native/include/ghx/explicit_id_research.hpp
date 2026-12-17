@@ -12,6 +12,10 @@ namespace ghx::research {
 // the declared output size and the same resource limits as an ID page.
 std::string decode_explicit_bytes(unsigned mode, std::string_view data, std::size_t size);
 
+// Decode one GHE6 ID page, including its mode byte. Includes layered
+// component validation and checks unused bits in the last byte.
+std::string decode_ghe6_id_page(std::string_view page, std::size_t bits);
+
 class ExplicitLookup;
 // Immutable owned or mapped GHE1..6 payload. Record views remain valid
 // until destruction. Verification is linear; queries cache one ID page.

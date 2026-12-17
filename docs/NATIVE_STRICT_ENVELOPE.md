@@ -14,7 +14,43 @@ The test compares exact projected bytes across all four codecs in single and lay
 
 The C++ inverse reconstructs the exact v10 syntax tokens, expands the v8 key table, enforces both canonical representations, and rebuilds the compact GHE6 frame header with bounded canonical varints. It checks sizes before allocation and applies a caller budget to metadata expansion. Legacy 54/55 frames pass through unchanged, as in Python.
 
-The next step is to parse the projected sections and connect the envelope helpers. Paired dictionary and decimal transforms, Gray and ID plane inverses, and independent verification of reconstructed records still need native integration. Use the [Python verifier](STRICT_STORAGE.md) for a complete chart. The wire format is unchanged.
+## Projected metadata and blocks
+
+`read_v10_projection` reuses the integrity-checked temporary file. It expands metadata tokens, validates a JSON object with unique keys, reads canonical unsigned integers and checks the declared row and frame counts. The caller caps compressed input, projected body, metadata bytes, JSON nodes, notes and frames. Frame sizes have a separate format bound. Every frame except the last carries a length. The final frame consumes the remaining bytes.
+
+The first pass checks every frame header, tag, row total and GHE6 ID
+stream. It keeps only one frame at a time. A faulty final page prevents
+all callbacks. A second pass supplies the first ordinal, raw byte count,
+dense flag and expanded frame to the visitor. The filtered view expires
+when the callback returns. I/O errors or visitor exceptions can interrupt
+replay.
+
+### GHE6 occurrence identifiers
+
+`frame.ids.packed` contains one positive-width ID per row in little-endian
+bit order. The reader checks interior page offsets, widths, padding and
+coverage of every key. Literal pages use inverse Gray coding when marked
+dense and an inverse bit-plane permutation for groups of eight rows. The
+final zero to seven rows retain their original bit layout. Internally
+compressed streams use the existing bounded GHE6 page decoders. No ID is
+inferred from a run length. An ID can occur many times, each time in its
+own slot.
+
+If `frame.ids.ranked` is set, values identify dictionary ranks. Recovering
+the original key order requires the dictionary. Otherwise the reader also
+checks first-use order. Legacy GHE4 and GHE5 payloads retain the existing
+header checks and have an empty ID result. A successful projection alone
+does not authenticate the original notes.
+
+The differential gate compares packed IDs to the original slots for
+widths 1 through 12, all five strides, repeated values, partial pages,
+dense filters and compressed pages. Malformed final pages have valid
+transport hashes. Tests require rejection before any output.
+
+The remaining native steps include restoration of the paired and decimal
+dictionary columns, rank reversal and independent verification of every
+reconstructed record. Use the [Python verifier](STRICT_STORAGE.md) for a
+complete chart. The wire format is unchanged.
 
 ## Running both tests
 
