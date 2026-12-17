@@ -30,6 +30,10 @@ public:
     ExplicitIdView& operator=(const ExplicitIdView&) = delete;
     using Visitor = std::function<void(const Record&)>;
     void verify(std::string_view digest, const Visitor& visitor = {});
+    // A v10 transport has a body binding in place of individual frame hashes.
+    // Reconstruct the ordered records privately and validate every distinct key.
+    // This operation does not confer authenticated random access.
+    std::string restore_records(const std::function<void(std::string_view)>& validate);
     Record record_at(std::size_t ordinal);
     std::size_t rows() const noexcept;
     std::size_t stride() const noexcept;

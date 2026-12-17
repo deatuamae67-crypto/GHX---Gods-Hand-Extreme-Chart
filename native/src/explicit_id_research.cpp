@@ -243,9 +243,9 @@ struct ExplicitIdView::Impl {
         auto id=extract(bytes,i,width);need(id<keys.size(),"ID range");return keys[std::size_t(id)];
     }
     void verify(V digest,const ExplicitIdView::Visitor& visitor,
-                const BytesVisitor& stream={},const BytesVisitor& validate={}){
+                const BytesVisitor& stream={},const BytesVisitor& validate={},bool derive=false){
         verified=false;cached_page=std::numeric_limits<std::size_t>::max();
-        need(digest.size()==32,"digest extent");
+        need(derive || digest.size()==32,"digest extent");
         std::unique_ptr<EVP_MD_CTX,decltype(&EVP_MD_CTX_free)> md(EVP_MD_CTX_new(),EVP_MD_CTX_free);
         need(bool(md) && EVP_DigestInit_ex(md.get(),EVP_sha256(),nullptr)==1,"SHA init");
         // Every slot is consumed independently. Batch only the bytes
@@ -295,13 +295,23 @@ struct ExplicitIdView::Impl {
         need(size==expected && distinct==keys.size(),"record extent");
         std::array<unsigned char,EVP_MAX_MD_SIZE> result{};unsigned len=0;
         need(EVP_DigestFinal_ex(md.get(),result.data(),&len)==1 && len==32,"SHA final");
-        need(V(reinterpret_cast<const char*>(result.data()),len)==digest,"record digest");verified=true;
+        if (!derive) {
+            need(V(reinterpret_cast<const char*>(result.data()),len)==digest,"record digest");
+            verified=true;
+        }
     }
 };
 ExplicitIdView::ExplicitIdView(std::string payload,std::size_t expected):impl_(std::make_unique<Impl>(std::move(payload),expected)){}
 ExplicitIdView::ExplicitIdView(const std::filesystem::path& path,U offset,std::size_t length,std::size_t expected):impl_(std::make_unique<Impl>(path,offset,length,expected)){}
 ExplicitIdView::~ExplicitIdView()=default;
 void ExplicitIdView::verify(V digest,const Visitor& visitor){impl_->verify(digest,visitor);}
+std::string ExplicitIdView::restore_records(const std::function<void(std::string_view)>& validate) {
+    need(bool(validate), "missing note validator");
+    std::string result;
+    result.reserve(impl_->expected);
+    impl_->verify({}, {}, [&](V bytes){ result.append(bytes); }, validate, true);
+    return result;
+}
 void ExplicitIdView::verify_ordered(V digest,const Visitor& visitor,const BytesVisitor& stream,
                                     const BytesVisitor& validate){
     need(bool(visitor)&&bool(stream)&&bool(validate),"strict verification callbacks");

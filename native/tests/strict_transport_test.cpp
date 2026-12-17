@@ -18,7 +18,7 @@ static std::uint64_t budget(std::string_view input) {
 
 int main(int argc, char** argv) {
     try {
-        if (argc != 3 && argc != 7) throw std::runtime_error("expected two or six budgets");
+        if (argc != 3 && argc != 7 && argc != 8) throw std::runtime_error("expected two or six budgets and optional mode");
 #ifdef _WIN32
         if (_setmode(_fileno(stdin), _O_BINARY) == -1 || _setmode(_fileno(stdout), _O_BINARY) == -1)
             throw std::ios_base::failure("binary standard IO");
@@ -37,6 +37,20 @@ int main(int argc, char** argv) {
             const V10ProjectionLimits limits{budget(argv[1]), budget(argv[2]), budget(argv[3]),
                 budget(argv[4]), static_cast<std::size_t>(budget(argv[5])),
                 static_cast<std::size_t>(budget(argv[6]))};
+            if (argc == 8) {
+                const std::string_view mode = argv[7];
+                if (mode == "cache") {
+                    restore_v10_ghx(std::cin, limits, std::cout, 128ull << 20);
+                } else if (mode == "notes" || mode == "small") {
+                    auto bounded = limits;
+                    if (mode == "small") bounded.record_bytes = 8;
+                    auto chart = read_v10_chart(std::cin, bounded,
+                        [&](const V10Projection&, const V10ProjectedFrame& frame) { write(frame.records); });
+                    write(chart.ordered_sha256);
+                } else throw std::runtime_error("invalid mode");
+                std::cout.flush();
+                return 0;
+            }
             const auto result = read_v10_projection(std::cin, limits,
                 [&](const V10Projection&, const V10ProjectedFrame& frame) {
                     std::cout << frame.index << ' ' << frame.first << ' ' << frame.rows << ' '
