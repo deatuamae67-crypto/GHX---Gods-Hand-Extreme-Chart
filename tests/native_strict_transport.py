@@ -150,6 +150,14 @@ def main(binary):
     root = prefix(b"{}")
     empty = root + b"\x00\x00"
     check_projection(packet_for(empty), transcript(empty, False)[0], notes=0, blocks=0)
+    # Compressed metadata and its expansion have independent limits.
+    chart = b'{"song":{"notes":[]}}'
+    body = prefix(chart) + b"\x00\x00"
+    assert len(body) == 8 and len(chart) == 21
+    packet = packet_for(body)
+    compare(packet, transcript(body, False)[0], budget=len(body), limits=(0, 0, len(chart), 10))
+    compare(packet, budget=len(body)-1, limits=(0, 0, len(chart), 10))
+    compare(packet, budget=len(body), limits=(0, 0, len(chart)-1, 10))
     for chart in (b"[]", b"{", b'{"a":1,"a":2}', b'{"x":"\xff"}'):
         check_projection(packet_for(prefix(chart) + b"\x00\x00"))
     for tail in (b"\x00\x00x", b"\x01\x00", b"\x00\x01", b"\x80\x00\x00",

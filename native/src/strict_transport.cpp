@@ -388,7 +388,7 @@ V10Projection read_v10_projection(std::istream& source, const V10ProjectionLimit
             ProjectionInput in{file, bytes};
             const auto next = [&]{ return in.byte(); };
             const U length = number(next);
-            const auto bound = static_cast<std::size_t>(std::min<U>(limits.metadata_bytes, limits.body_bytes));
+            const auto bound = limits.metadata_bytes;
             require(length && length / 2 + length % 2 <= bound, "projected metadata extent");
             result.transport = fields;
             result.chart_json = expand_v10_metadata(in.take(length), bound);
