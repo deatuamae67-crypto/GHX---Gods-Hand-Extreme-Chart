@@ -39,8 +39,8 @@ int main(int argc, char** argv) {
                 static_cast<std::size_t>(budget(argv[6]))};
             if (argc == 8) {
                 const std::string_view mode = argv[7];
-                if (mode == "cache") {
-                    restore_v10_ghx(std::cin, limits, std::cout, 128ull << 20);
+                if (mode == "cache" || mode == "short-cache") {
+                    restore_v10_ghx(std::cin, limits, std::cout, mode == "cache" ? 128ull << 20 : 100);
                 } else if (mode == "notes" || mode == "small") {
                     auto bounded = limits;
                     if (mode == "small") bounded.record_bytes = 8;

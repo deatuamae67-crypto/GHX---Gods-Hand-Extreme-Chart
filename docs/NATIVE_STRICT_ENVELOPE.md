@@ -57,8 +57,14 @@ independent source digest to establish identity. A successful decode
 does not establish authorship or record-list eligibility.
 
 Set `record_bytes` independently of wire, projection, metadata and note
-limits to cap total decoded record work. The projected body is staged on
-disk. Frame working buffers include decoded IDs, dictionary data and up
+limits to cap the total size of the restored records. The default is
+128 MiB. A public visitor decodes at most twice this byte budget across
+validation and replay. Cache generation decodes once into a private
+temporary file bounded by the output budget. It copies that file to the
+caller only after the final manifest passes. A destination I/O error can
+still interrupt that copy. Allow disk space for the projected body and
+cache during validation and two copies of the cache during delivery.
+Frame working buffers include decoded IDs, dictionary data and up
 to 8 MiB of records per block. No full chart array is required.
 `restore_v10_ghx` writes a private, bounded revision-1 gameplay cache
 using stored or Zstandard blocks. It retains one offset per block. The

@@ -271,6 +271,11 @@ def main(binary):
     reference = transcript(body, False)[0]
     assert reference.endswith(pack_ids(ids, 2) + b"8195 1 2\n{}")
     check_projection(packet_for(body), reference, notes=len(ids))
+    # A transport-wide rank flag leaves already compressed slots in their
+    # original order. Test both their ID transcript and the actual records.
+    check_projection(bound(4, body, zframe(body)), reference, notes=len(ids))
+    mixed = prefix(b'{"song":{"notes":[{"sectionNotes":[]}]}}') + compact.varint(len(ids)) + b"\x01" + frame
+    records(bound(4, mixed, zframe(mixed)), b"".join(struct.pack("<II", 0, 7) + b"[%d,0,0]" % i for i in ids))
     id_cases += 1
 
     # Valid SHA-256, valid first frame, then a late ID or directory error.
@@ -300,6 +305,7 @@ def main(binary):
     good = packet_for(head + item)
     records(good, (struct.pack("<II", 0,7) + b"[0,0,0]") * 2)
     records(good, mode="small")
+    records(good, mode="short-cache")
     for bad in (b"{}", b'{"song":{"notes":[]}}', b'{"song":{"notes":[{}]}}',
                 b'{"song":{"notes":[{"sectionNotes":[[1,2,3]]}]}}'):
         records(packet_for(prefix(bad) + b"\x01\x01" + item))
