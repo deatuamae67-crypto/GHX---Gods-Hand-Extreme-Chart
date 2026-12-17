@@ -183,7 +183,7 @@ if(GHX_STRICT_TRANSPORT_RESEARCH)
     add_executable(ghx-strict-transport-test tests/strict_transport_test.cpp src/strict_transport.cpp
         src/strict_envelope.cpp src/explicit_id_research.cpp src/mapped_payload_research.cpp)
     target_include_directories(ghx-strict-transport-test PRIVATE include "${ZSTD_INCLUDE_DIR}" "${BROTLI_INCLUDE_DIR}")
-    target_link_libraries(ghx-strict-transport-test PRIVATE ZLIB::ZLIB BZip2::BZip2 LibLZMA::LibLZMA
+    target_link_libraries(ghx-strict-transport-test PRIVATE ghx_native ZLIB::ZLIB BZip2::BZip2 LibLZMA::LibLZMA
         OpenSSL::Crypto "${ZSTD_LIBRARY}" "${BROTLI_DEC_LIBRARY}" "${BROTLI_COMMON_LIBRARY}")
     if(MSVC)
         target_compile_options(ghx-strict-transport-test PRIVATE /W4)

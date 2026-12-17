@@ -14,7 +14,15 @@ The test compares exact projected bytes across all four codecs in single and lay
 
 The C++ inverse reconstructs the exact v10 syntax tokens, expands the v8 key table, enforces both canonical representations, and rebuilds the compact GHE6 frame header with bounded canonical varints. It checks sizes before allocation and applies a caller budget to metadata expansion. Legacy 54/55 frames pass through unchanged, as in Python.
 
-The next step is to parse the projected sections and connect the envelope helpers. Paired dictionary and decimal transforms, Gray and ID plane inverses, and independent verification of reconstructed records still need native integration. Use the [Python verifier](STRICT_STORAGE.md) for a complete chart. The wire format is unchanged.
+## Projected metadata and blocks
+
+`read_v10_projection` reuses the integrity-checked temporary file. It expands metadata tokens, validates a JSON object with unique keys, reads canonical unsigned integers and checks the declared row and frame counts. The caller caps compressed input, projected body, metadata bytes, JSON nodes, notes and frames. Frame sizes have a separate format bound. Every frame except the last carries a length. The final frame consumes the remaining bytes.
+
+The first pass validates the complete sequence of headers, tags and row totals without retaining a table of blocks. A bad final header triggers no frame callbacks. If a visitor is provided, a second pass over the same file supplies the ordinal of each frame's first note, its raw byte count, its dense flag and the expanded, still-filtered frame bytes. The view expires when the callback returns. Keep output private until all remaining checks have passed. I/O errors or visitor exceptions can interrupt replay.
+
+Tests compare complete frame bytes and chart metadata to the Python reference. Negative fixtures include valid SHA-256 bindings over malformed projections. The parser can reject mismatched counts and truncated headers. It cannot yet establish that every ID resolves to an original note.
+
+The remaining native steps are the paired dictionary and decimal transforms, Gray and ID plane inverses, and independent verification of reconstructed records. Use the [Python verifier](STRICT_STORAGE.md) for a complete chart. The wire format is unchanged.
 
 ## Running both tests
 

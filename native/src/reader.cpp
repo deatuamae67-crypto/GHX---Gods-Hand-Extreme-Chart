@@ -253,6 +253,9 @@ void note_shape(V data) {
 }
 }
 void validate_note_json(V data) { note_shape(data); }
+void validate_json_object(V data,std::size_t max_nodes) {
+    check(max_nodes && parse(data,max_nodes).type==Node::Object,"expected bounded JSON object");
+}
 std::vector<EditOperation> parse_edit_plan(V data){
     check(!data.empty() && data.size()<=max_block && data.find('\0')==V::npos,"invalid edit plan extent");
     auto result=LexicalParser(data,4000000).edits();

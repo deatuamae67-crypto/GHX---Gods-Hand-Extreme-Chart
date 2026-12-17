@@ -12,6 +12,7 @@ import zstandard as zstd
 import audit_explicit_ordinal as audit
 import compact_global_ordinal_research as compact
 import extended_explicit_id_research as codecs
+import strict_envelope_research as envelope
 import strict_metadata_research as metadata
 import strict_storage_research as storage
 
@@ -25,12 +26,37 @@ def bound(flags, body, payload):
     return prefix + hashlib.sha256(prefix + hashlib.sha256(body).digest()).digest() + payload
 
 
+def transcript(body, paired):
+    """Expand a known-good reference projection for bytewise native comparison."""
+    stream, output = io.BytesIO(body), io.BytesIO()
+    size = compact.read_var(stream.read)
+    chart = metadata.decode(envelope.decode(stream.read(size), 8 << 20), 8 << 20)
+    total, blocks = compact.read_var(stream.read), compact.read_var(stream.read)
+    first, frames = 0, []
+    for index in range(blocks):
+        frame = stream.read() if index + 1 == blocks else stream.read(compact.read_var(stream.read))
+        dense = int(bool(frame[0] & 64))
+        expanded = envelope.expand(frame, paired=paired)
+        rows, raw, _ = storage._frame_fields(expanded)
+        output.write(f"{index} {first} {rows} {raw} {dense} {len(expanded)}\n".encode())
+        output.write(expanded)
+        frames.append(frame)
+        first += rows
+    assert first == total and not stream.read(1)
+    output.write(f"{total} {blocks} {len(chart)}\n".encode())
+    output.write(chart)
+    return output.getvalue(), chart, frames
+
+
 def main(binary):
     count = accepted = 0
+    projections = projection_ok = 0
 
-    def compare(wire, expected=None, *, budget=8 << 20, input_limit=None, error=b""):
+    def compare(wire, expected=None, *, budget=8 << 20, input_limit=None, error=b"", limits=None):
         nonlocal count, accepted
         args = [binary, str(len(wire) if input_limit is None else input_limit), str(budget)]
+        if limits is not None:
+            args.extend(map(str, limits))
         result = subprocess.run(args, input=wire, capture_output=True, timeout=30)
         if expected is None:
             ok = (result.returncode == 1 and not result.stdout and result.stderr
@@ -42,6 +68,36 @@ def main(binary):
             raise AssertionError((count, args, wire[:6], len(wire), result.returncode,
                                   result.stderr[:160], len(result.stdout)))
         count += 1
+
+    def check_projection(wire, expected=None, *, notes=1027, blocks=1027,
+                         chart_bytes=8 << 20, nodes=100000):
+        nonlocal projections, projection_ok
+        compare(wire, expected, limits=(notes, blocks, chart_bytes, nodes))
+        projections += 1
+        projection_ok += int(expected is not None)
+
+    def packet_for(body):
+        return bound(0, body, zframe(body))
+
+    def prefix(chart):
+        data = envelope.encode(metadata.encode(chart))
+        return compact.varint(len(data)) + data
+
+    # Valid SHA-256 bindings for malformed projections must still be rejected.
+    root = prefix(b"{}")
+    empty = root + b"\x00\x00"
+    check_projection(packet_for(empty), transcript(empty, False)[0], notes=0, blocks=0)
+    for chart in (b"[]", b"{", b'{"a":1,"a":2}', b'{"x":"\xff"}'):
+        check_projection(packet_for(prefix(chart) + b"\x00\x00"))
+    for tail in (b"\x00\x00x", b"\x01\x00", b"\x00\x01", b"\x80\x00\x00",
+                 b"\xff"*9 + b"\x02\x00", b"\x01\x02" + b"\x01"*12,
+                 b"\x01\x01" + b"\x36\x01\x09GHE5x",
+                 b"\x01\x01" + b"\x37\x81\x00\x09GHE5x",
+                 b"\x01\x01" + b"\x36\x01\x08GHE4x"):
+        check_projection(packet_for(root + tail))
+    check_projection(packet_for(prefix(b'{"a":1}') + b"\x00\x00"), nodes=1)
+    check_projection(packet_for(b"\x00\x00\x00\x00"))
+    check_projection(packet_for(b"\x82\x00{}\x00\x00"))
 
     # Compare every outer mode in both arrangements. The inner Zstandard
     # frame is deliberately stored with level -131072, leaving compressible
@@ -129,7 +185,34 @@ def main(binary):
                         proof = audit.check_occurrences(view, src, len(notes), raw_notes=True)
                         assert proof["source_match"] and proof["explicit_occurrences"] == len(notes)
                     compare(wire, projection)
+                    reference, chart, frames = transcript(projection, fmt >= 9)
+                    check_projection(wire, reference, blocks=len(frames), chart_bytes=len(chart))
+                    check_projection(wire, notes=len(notes)-1)
+                    check_projection(wire, blocks=len(frames)-1)
+                    check_projection(wire, chart_bytes=len(chart)-1)
+                    if fmt == 4 and not ranked:
+                        # Two independently framed copies exercise the implicit
+                        # final extent even if the builder emits just one block.
+                        first = frames[0]
+                        rows, _, _ = storage._frame_fields(envelope.expand(first))
+                        head = prefix(chart) + compact.varint(rows*2) + b"\x02"
+                        pair = head + compact.varint(len(first)) + first + first
+                        check_projection(packet_for(pair), transcript(pair, False)[0], notes=rows*2)
+                        for second in (b"\xff"*8, b"\x36\x01\x09GHE5x", b"\x00"*16):
+                            body = head + compact.varint(len(first)) + first + second
+                            check_projection(packet_for(body), notes=rows*2)
+                        for declared in (0, 3, 1 << 26):
+                            body = head + compact.varint(declared) + first + first
+                            check_projection(packet_for(body), notes=rows*2)
+                        for diff in (-1, 1):
+                            body = (prefix(chart) + compact.varint(rows*2 + diff) + b"\x02" +
+                                    compact.varint(len(first)) + first + first)
+                            check_projection(packet_for(body), notes=rows*2 + 1)
                     archives += 1
+    print(f"{projections} projection cases, {projection_ok} exact transcripts, "
+          f"{projections-projection_ok} clean refusals")
+    count -= projections
+    accepted -= projection_ok
     print(f"{count} transport cases, {accepted} exact bodies, {count-accepted} clean refusals, "
           f"{archives} source-verified GHXS v10 archives")
 

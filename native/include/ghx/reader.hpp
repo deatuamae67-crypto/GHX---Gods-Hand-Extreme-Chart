@@ -19,6 +19,8 @@ struct NoteRecord {
 };
 // Validate a single JSON note array without numeric rounding.
 void validate_note_json(std::string_view);
+// Validate object syntax and unique keys with a caller-provided node cap.
+void validate_json_object(std::string_view, std::size_t max_nodes);
 struct EditOperation {
     enum class Kind { insert, erase, replace };
     Kind kind;
