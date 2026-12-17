@@ -1,5 +1,7 @@
 """GHXS v10 transport binding, ordinary codec parity and output isolation."""
 import hashlib
+import struct
+import ghx
 import io
 from pathlib import Path
 import random
@@ -112,6 +114,19 @@ def transcript(body, paired, ranked=False):
 
 
 def main(binary):
+    def records(packet, expected=None, mode="notes"):
+        args = [binary, str(len(packet)), str(8 << 20), "1000000", "4096",
+                str(8 << 20), "100000", mode]
+        reply = subprocess.run(args, input=packet, capture_output=True, timeout=30)
+        if expected is None:
+            assert reply.returncode == 1 and not reply.stdout and reply.stderr, (args, reply.stderr[:200])
+        else:
+            assert reply.returncode == 0 and not reply.stderr, (args, reply.stderr[:200])
+            if mode == "notes":
+                assert reply.stdout == expected + hashlib.sha256(expected).digest()
+            else:
+                return reply.stdout
+
     count = accepted = 0
     projections = projection_ok = 0
 
@@ -150,6 +165,14 @@ def main(binary):
     root = prefix(b"{}")
     empty = root + b"\x00\x00"
     check_projection(packet_for(empty), transcript(empty, False)[0], notes=0, blocks=0)
+    # Compressed metadata and its expansion have independent limits.
+    chart = b'{"song":{"notes":[]}}'
+    body = prefix(chart) + b"\x00\x00"
+    assert len(body) == 8 and len(chart) == 21
+    packet = packet_for(body)
+    compare(packet, transcript(body, False)[0], budget=len(body), limits=(0, 0, len(chart), 10))
+    compare(packet, budget=len(body)-1, limits=(0, 0, len(chart), 10))
+    compare(packet, budget=len(body), limits=(0, 0, len(chart)-1, 10))
     for chart in (b"[]", b"{", b'{"a":1,"a":2}', b'{"x":"\xff"}'):
         check_projection(packet_for(prefix(chart) + b"\x00\x00"))
     for tail in (b"\x00\x00x", b"\x01\x00", b"\x00\x01", b"\x80\x00\x00",
@@ -248,6 +271,11 @@ def main(binary):
     reference = transcript(body, False)[0]
     assert reference.endswith(pack_ids(ids, 2) + b"8195 1 2\n{}")
     check_projection(packet_for(body), reference, notes=len(ids))
+    # A transport-wide rank flag leaves already compressed slots in their
+    # original order. Test both their ID transcript and the actual records.
+    check_projection(bound(4, body, zframe(body)), reference, notes=len(ids))
+    mixed = prefix(b'{"song":{"notes":[{"sectionNotes":[]}]}}') + compact.varint(len(ids)) + b"\x01" + frame
+    records(bound(4, mixed, zframe(mixed)), b"".join(struct.pack("<II", 0, 7) + b"[%d,0,0]" % i for i in ids))
     id_cases += 1
 
     # Valid SHA-256, valid first frame, then a late ID or directory error.
@@ -264,6 +292,25 @@ def main(binary):
         check_projection(packet_for(root + b"\x08\x01" + broken))
     print(f"{id_cases} GHE6 ID streams matched original packed slots, widths 1..12")
 
+    # Re-bind structurally damaged literal dictionaries, including a bad
+    # last frame. Neither metadata nor any records may escape the first pass.
+    chart_root = prefix(b'{"song":{"notes":[{"sectionNotes":[]}]}}')
+    item = fixture_ids(1,[0])
+    tail = item[-2:]
+    head = chart_root + b"\x02\x02" + compact.varint(len(item)) + item
+    for damaged in (item[:-3]+tail, item[:-2]+b"\0"+tail):
+        check_projection(packet_for(head + damaged))
+        records(packet_for(head + damaged))
+        records(packet_for(head + damaged), mode="cache")
+    good = packet_for(head + item)
+    records(good, (struct.pack("<II", 0,7) + b"[0,0,0]") * 2)
+    records(good, mode="small")
+    records(good, mode="short-cache")
+    for bad in (b"{}", b'{"song":{"notes":[]}}', b'{"song":{"notes":[{}]}}',
+                b'{"song":{"notes":[{"sectionNotes":[[1,2,3]]}]}}'):
+        records(packet_for(prefix(bad) + b"\x01\x01" + item))
+    records(packet_for(prefix(b'{"song":{"notes":[]}}') + b"\x00\x00"), b"")
+
     # Real explicit frames. The reference independently reopens each file,
     # restores GHXO and matches every original JSON array before the native
     # transport test compares the exact still-filtered projection bytes.
@@ -271,7 +318,11 @@ def main(binary):
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         src, packed, replay = folder/"song.json", folder/"base.ghxs", folder/"v10.ghxs"
-        notes = [b"[%d.00,%d,0]" % (i//2, (i//2)%4) for i in range(1027)]
+        notes = [b"[%d.00,%d,0]" % ((i//2*97) % 521, (i//2)%4) for i in range(1027)]
+        notes[20:28] = [b"[ 101.200 , 9 ,0]", b"[3.14159265358979,3,0]",
+                        b'[-7,1,1,"hold"]', b'[2e1,2,0]', b'[0,3,0.0005]',
+                        b'[77,0,-0.0]', b'[1,4,0,"a,b"]', b'[999999,1,5e-2]']
+        exact = b"".join(struct.pack("<II",0,len(raw))+raw for raw in notes)
         src.write_bytes(b'{"song":{"song":"S\xc3\xa3o","bpm":120,"notes":[{"sectionNotes":[' +
                         b",".join(notes) + b']}]}}')
         storage.build(src, packed, len(notes), align_rows=256, packing="columns-literal")
@@ -291,6 +342,10 @@ def main(binary):
                     with storage.open_view(replay, len(notes)) as view:
                         proof = audit.check_occurrences(view, src, len(notes), raw_notes=True)
                         assert proof["source_match"] and proof["explicit_occurrences"] == len(notes)
+                    records(wire, exact)
+                    cache = folder/"restored.ghx"
+                    cache.write_bytes(records(wire, exact, mode="cache"))
+                    assert ghx.verify(cache,src) == len(notes)
                     compare(wire, projection)
                     reference, chart, frames = transcript(projection, fmt >= 9, ranked)
                     check_projection(wire, reference, blocks=len(frames), chart_bytes=len(chart))

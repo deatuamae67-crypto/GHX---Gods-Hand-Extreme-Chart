@@ -1,7 +1,10 @@
 #include "ghx/strict_transport.hpp"
 #include "ghx/reader.hpp"
 #include "ghx/explicit_id_research.hpp"
+#include "strict_columns.hpp"
 #include <algorithm>
+#include <vector>
+#include <ostream>
 #include <array>
 #include <cstdio>
 #include <istream>
@@ -271,7 +274,11 @@ void unpack_planes(std::string& page, std::size_t rows, unsigned width, bool den
     }
 }
 
-V10ProjectedIds read_ids(View frame, std::size_t pos, U rows, U raw, bool dense, bool ranked) {
+V10ProjectedIds read_ids(View frame, std::size_t pos, U rows, U raw, bool dense,
+                         const V10TransportHeader& transport, std::uint32_t& carry,
+                         std::string& payload) {
+    const bool ranked = transport.ranked;
+    const auto payload_start = pos - 4;
     // The compact envelope has already bounded rows and raw to one block.
     const auto next = [&] {
         require(pos < frame.size(), "truncated GHE6 fields");
@@ -298,9 +305,14 @@ V10ProjectedIds read_ids(View frame, std::size_t pos, U rows, U raw, bool dense,
         require(!(static_cast<unsigned char>(directory.back()) >> (bits % 8)), "GHE6 directory padding");
 
     const bool literal = sn == literal_size;
+    // strict_columns_research.transform applies _rank only to uncompressed
+    // dictionaries with literal slots. One transport can mix both kinds.
     V10ProjectedIds result{static_cast<unsigned>(keys), width, stride, ranked && !mode && literal, {}};
     result.packed.reserve((rows * width + 7) / 8);
     std::array<bool, 4096> used{};
+    std::vector<std::uint32_t> order, original(result.ranked ? keys : 0);
+    std::string pages_out;
+    if (literal) pages_out.reserve(sn);
     std::size_t distinct = 0, start = 0;
     for (std::size_t p = 0; p < pages; ++p) {
         const auto n = std::min<U>(stride, rows - p * stride);
@@ -312,24 +324,55 @@ V10ProjectedIds read_ids(View frame, std::size_t pos, U rows, U raw, bool dense,
             require(page.front() == 0, "GHE6 literal mode");
         auto data = decode_ghe6_id_page(page, n * width);
         if (literal) unpack_planes(data, n, width, dense && !mode);
+        if (literal) pages_out.push_back(0);
+        unsigned pending = 0, bits_pending = 0;
         for (std::size_t row = 0; row < n; ++row) {
             const unsigned id = slot(data, row, width);
             require(id < keys, "GHE6 ID range");
             if (!used[id]) {
                 require(result.ranked || id == distinct, "GHE6 first use");
+                if (result.ranked) {
+                    original[id] = static_cast<std::uint32_t>(distinct);
+                    order.push_back(id);
+                }
                 used[id] = true;
                 ++distinct;
             }
+            if (literal) {
+                pending |= (result.ranked ? original[id] : id) << bits_pending;
+                bits_pending += width;
+                while (bits_pending >= 8) {
+                    pages_out.push_back(char(pending & 255));
+                    pending >>= 8;
+                    bits_pending -= 8;
+                }
+            }
         }
+        if (bits_pending) pages_out.push_back(char(pending & 255));
         // Every allowed stride is byte aligned at all ID widths.
         result.packed.append(data);
         start = end;
     }
     require(distinct == keys && result.packed.size() == (rows * width + 7) / 8, "GHE6 ID coverage");
+    // The projected literal dictionary is filtered. Its length on wire
+    // can differ from dn. Check dn on the canonical inverse, before replay.
+    const auto filtered = frame.substr(pos,dictionary_size);
+    payload.assign(frame.substr(payload_start,pos-payload_start));
+    if (mode) payload.append(filtered);
+    else payload += columns::restore(filtered,keys,dn,carry,transport.layered,
+                                     transport.projection>=7,transport.paired,dense,order);
+    payload.append(directory);
+    if (literal) {
+        require(pages_out.size() == sn, "restored ID page size");
+        payload += pages_out;
+    } else payload.append(stream);
     return result;
 }
 
-void walk_frames(ProjectionInput in, const V10Projection& header, const V10FrameVisitor& visit) {
+void walk_frames(ProjectionInput in, V10Projection& header, const V10FrameVisitor& visit,
+                 const std::vector<bool>* sections, U remaining) {
+    std::uint32_t carry = 0, previous = 0;
+    Hash ordered;
     constexpr U max_block_bytes = U(8) << 20;
     constexpr U legacy_limit = max_block_bytes + 41 - 32;
     constexpr U filtered_limit = legacy_limit + (64u << 10);
@@ -355,13 +398,41 @@ void walk_frames(ProjectionInput in, const V10Projection& header, const V10Frame
         const View magic = tag == 54 ? "GHE4" : tag == 55 ? "GHE5" : "GHE6";
         require(expanded.size() - pos > magic.size() && View(expanded).substr(pos, 4) == magic,
                 "projected payload tag");
+        require(raw <= remaining, "restored record byte budget");
+        remaining -= raw;
         V10ProjectedIds ids;
+        std::string payload;
         if (tag == 56)
-            ids = read_ids(expanded, pos + magic.size(), rows, raw, dense, header.transport.ranked);
-        if (visit) visit(header, V10ProjectedFrame{index, seen, rows, raw, dense, expanded, std::move(ids)});
+            ids = read_ids(expanded, pos + magic.size(), rows, raw, dense, header.transport, carry, payload);
+        else payload = expanded.substr(pos);
+        ExplicitIdView records(std::move(payload), raw);
+        require(records.rows() == rows, "explicit row count");
+        const auto decoded = records.restore_records(ghx::validate_note_json);
+        ordered.update(decoded);
+        if (sections) {
+            // ExplicitIdView has checked every length and the exact sum.
+            columns::Input cursor{decoded};
+            auto word = [&]() {
+                std::uint32_t value = 0;
+                for (unsigned i=0; i<4; ++i) value |= cursor.byte() << (8*i);
+                return value;
+            };
+            for (U j=0; j<rows; ++j) {
+                const auto section = word();
+                require(section >= previous && section < sections->size() && (*sections)[section],
+                        "record section or order");
+                previous = section;
+                cursor.take(word());
+            }
+            require(cursor.bytes.empty(), "trailing record bytes");
+        }
+        if (visit) visit(header, V10ProjectedFrame{index, seen, rows, raw, dense, expanded, std::move(ids), decoded});
         seen += rows;
     }
     require(!in.left && seen == header.notes, "projected total or trailing bytes");
+    const auto digest = ordered.finish();
+    if (!header.ordered_sha256.empty()) require(header.ordered_sha256 == as_bytes(digest), "replay digest mismatch");
+    else header.ordered_sha256.assign(as_bytes(digest));
 }
 }
 
@@ -380,36 +451,124 @@ V10TransportHeader read_v10_transport(std::istream& source, U max_input_bytes, U
         });
 }
 
-V10Projection read_v10_projection(std::istream& source, const V10ProjectionLimits& limits,
-                                  const V10FrameVisitor& visitor) {
+enum class Delivery { verified, private_cache };
+static V10Projection project(std::istream& source, const V10ProjectionLimits& limits,
+                             const V10FrameVisitor& visitor, bool chart,
+                             Delivery delivery = Delivery::verified) {
     V10Projection result{};
     with_verified_body(source, limits.wire_bytes, limits.body_bytes,
         [&](const V10TransportHeader& fields, std::FILE* file, U bytes) {
             ProjectionInput in{file, bytes};
             const auto next = [&]{ return in.byte(); };
             const U length = number(next);
-            const auto bound = static_cast<std::size_t>(std::min<U>(limits.metadata_bytes, limits.body_bytes));
+            const auto bound = limits.metadata_bytes;
             require(length && length / 2 + length % 2 <= bound, "projected metadata extent");
             result.transport = fields;
             result.chart_json = expand_v10_metadata(in.take(length), bound);
-            ghx::validate_json_object(result.chart_json, limits.metadata_nodes);
+            std::vector<bool> sections;
+            if (chart) sections = ghx::chart_section_layout(result.chart_json, limits.metadata_nodes);
+            else ghx::validate_json_object(result.chart_json, limits.metadata_nodes);
             result.notes = number(next);
             result.frames = number(next);
             require(result.notes <= limits.max_notes && result.frames <= limits.max_frames &&
                     result.frames <= result.notes && bool(result.notes) == bool(result.frames) &&
                     result.frames <= in.left / 5, "projected counters or limit");
+            if (delivery == Delivery::private_cache) {
+                // This sink is internal and remains inaccessible until the
+                // entire chart, directory and manifest have passed.
+                walk_frames(in, result, visitor, &sections, limits.record_bytes);
+                return;
+            }
             // A bad final frame must not leak callbacks for a valid prefix.
             // Save the position without converting it to a possibly 32-bit long.
             std::fpos_t start{};
             if (visitor && std::fgetpos(file, &start) != 0)
                 throw std::ios_base::failure("projection position");
-            walk_frames(in, result, {});
+            walk_frames(in, result, {}, chart ? &sections : nullptr, limits.record_bytes);
             if (visitor && result.frames) {
                 if (std::fsetpos(file, &start) != 0)
                     throw std::ios_base::failure("projection rewind");
-                walk_frames(in, result, visitor);
+                walk_frames(in, result, visitor, chart ? &sections : nullptr, limits.record_bytes);
             }
         });
+    return result;
+}
+
+V10Projection read_v10_projection(std::istream& src, const V10ProjectionLimits& limits,
+                                  const V10FrameVisitor& visitor) {
+    return project(src, limits, visitor, false);
+}
+V10Projection read_v10_chart(std::istream& src, const V10ProjectionLimits& limits,
+                             const V10FrameVisitor& visitor) {
+    return project(src, limits, visitor, true);
+}
+
+V10Projection restore_v10_ghx(std::istream& source, const V10ProjectionLimits& limits,
+                              std::ostream& out, U max_output_bytes) {
+    const auto close = [](std::FILE* file) { std::fclose(file); };
+    std::unique_ptr<std::FILE, decltype(close)> cache(std::tmpfile(), close);
+    if (!cache) throw std::ios_base::failure("cannot open GHX cache scratch file");
+    // Limit both the directory in memory and the private output on disk.
+    U offset = 0;
+    std::string directory;
+    auto write = [&](View bytes) {
+        require(bytes.size() <= max_output_bytes - offset, "GHX output budget");
+        if (std::fwrite(bytes.data(), 1, bytes.size(), cache.get()) != bytes.size())
+            throw std::ios_base::failure("GHX cache scratch write");
+        offset += bytes.size();
+    };
+    auto u64 = [&](U v) {
+        char b[8];
+        for (unsigned i=0; i<8; ++i) b[i]=char((v>>(8*i))&255);
+        write(View(b,8));
+    };
+    auto digest = [](View data) {
+        Hash h;
+        h.update(data);
+        return h.finish();
+    };
+    auto begin = [&] { write(View("GHX1\1\0\0\0",8)); };
+    auto result = project(source, limits, [&](const V10Projection&, const V10ProjectedFrame& f) {
+        if (!offset) begin();
+        if (f.index) directory += ',';
+        directory += std::to_string(offset);
+        require(directory.size() <= limits.metadata_bytes, "GHX directory budget");
+        std::string packed(ZSTD_compressBound(f.records.size()), '\0');
+        const auto n = ZSTD_compress(packed.data(),packed.size(),f.records.data(),f.records.size(),1);
+        require(!ZSTD_isError(n), "GHX cache compression");
+        const bool compressed = n < f.records.size();
+        const View data = compressed ? View(packed.data(),n) : f.records;
+        std::string block("BLK1");
+        columns::put32(block,compressed ? 7 : 0);
+        columns::put32(block,static_cast<std::uint32_t>(f.rows));
+        columns::put32(block,static_cast<std::uint32_t>(f.raw_bytes));
+        columns::put32(block,static_cast<std::uint32_t>(data.size()));
+        write(block);
+        write(as_bytes(digest(f.records)));
+        write(data);
+    }, true, Delivery::private_cache);
+    if (!offset) begin();
+    const auto manifest_offset = offset;
+    const auto manifest = "{\"chart\":" + result.chart_json + ",\"notes\":" +
+        std::to_string(result.notes) + ",\"blocks\":[" + directory + "]}";
+    require(manifest.size() <= limits.metadata_bytes, "GHX manifest budget");
+    write(manifest);
+    write("GHXE");
+    u64(manifest_offset);
+    u64(manifest.size());
+    write(as_bytes(digest(manifest)));
+    if (std::fflush(cache.get()) != 0 || std::fseek(cache.get(), 0, SEEK_SET) != 0)
+        throw std::ios_base::failure("GHX cache scratch rewind");
+    ProjectionInput verified{cache.get(), offset};
+    std::string buf(chunk, '\0');
+    while (verified.left) {
+        const auto n = static_cast<std::size_t>(std::min<U>(verified.left, buf.size()));
+        verified.read(buf.data(), n);
+        out.write(buf.data(), static_cast<std::streamsize>(n));
+        if (!out) throw std::ios_base::failure("GHX cache write");
+    }
+    out.flush();
+    if (!out) throw std::ios_base::failure("GHX cache flush");
     return result;
 }
 }

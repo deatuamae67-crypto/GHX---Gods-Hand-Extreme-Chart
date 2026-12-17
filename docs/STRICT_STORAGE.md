@@ -4,7 +4,7 @@ This is an experimental encoder and transport for the [explicit ordinal profile]
 
 For a record-list review, follow the [v1.0 data checks](WR_LIST.md). They add source verification and separate the technical report from the submission and staff decision.
 
-The [experimental C++ v10 reader](NATIVE_STRICT_ENVELOPE.md) checks the compressed stream, SHA-256 binding, JSON metadata and frame counts. Its frame payloads still contain filtered data. Use the Python path below for full GHXO reconstruction and source comparison.
+The [native C++ v10 reader](NATIVE_STRICT_ENVELOPE.md) restores every record, reports the ordered digest and can write a bounded, ordinary GHX gameplay cache. Use the Python tools for the GHXO archive and independent source comparison.
 
 ## From a chart to a verified archive
 

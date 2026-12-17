@@ -18,7 +18,7 @@ The C++ inverse reconstructs the exact v10 syntax tokens, expands the v8 key tab
 
 `read_v10_projection` reuses the integrity-checked temporary file. It expands metadata tokens, validates a JSON object with unique keys, reads canonical unsigned integers and checks the declared row and frame counts. The caller caps compressed input, projected body, metadata bytes, JSON nodes, notes and frames. Frame sizes have a separate format bound. Every frame except the last carries a length. The final frame consumes the remaining bytes.
 
-The first pass checks every frame header, tag, row total and GHE6 ID
+The first pass checks every frame header, tag, row total, dictionary and ID
 stream. It keeps only one frame at a time. A faulty final page prevents
 all callbacks. A second pass supplies the first ordinal, raw byte count,
 dense flag and expanded frame to the visitor. The filtered view expires
@@ -36,21 +36,48 @@ compressed streams use the existing bounded GHE6 page decoders. No ID is
 inferred from a run length. An ID can occur many times, each time in its
 own slot.
 
-If `frame.ids.ranked` is set, values identify dictionary ranks. Recovering
-the original key order requires the dictionary. Otherwise the reader also
-checks first-use order. Legacy GHE4 and GHE5 payloads retain the existing
-header checks and have an empty ID result. A successful projection alone
-does not authenticate the original notes.
+The packed slot transcript retains dictionary ranks when `frame.ids.ranked`
+is set. The separate `frame.records` view contains the restored records in
+original order, including for GHE4 and GHE5. Each record starts with two
+little-endian 32-bit integers (section and byte length), then the original
+JSON note bytes. The view expires at the end of the callback.
 
-The differential gate compares packed IDs to the original slots for
-widths 1 through 12, all five strides, repeated values, partial pages,
-dense filters and compressed pages. Malformed final pages have valid
-transport hashes. Tests require rejection before any output.
+### Native chart admission
 
-The remaining native steps include restoration of the paired and decimal
-dictionary columns, rank reversal and independent verification of every
-reconstructed record. Use the [Python verifier](STRICT_STORAGE.md) for a
-complete chart. The wire format is unchanged.
+Use `read_v10_chart` for chart input. It validates the section skeleton,
+section ordering across frames and the presence of the target note arrays.
+`read_v10_projection` also accepts synthetic metadata objects for tests.
+Both APIs check every dictionary, ID and note before the first callback.
+They reverse ordinary and decimal columns, layered prediction, dense suffixes
+and stable ranking. In mode zero the dictionary length describes the
+unfiltered bytes. Enforce it after restoring the columns. For other modes
+the stored length applies directly. The first pass hashes the actual
+ordered records. Compare the returned 32-byte `ordered_sha256` with an
+independent source digest to establish identity. A successful decode
+does not establish authorship or record-list eligibility.
+
+Set `record_bytes` independently of wire, projection, metadata and note
+limits to cap the total size of the restored records. The default is
+128 MiB. A public visitor decodes at most twice this byte budget across
+validation and replay. Cache generation decodes once into a private
+temporary file bounded by the output budget. It copies that file to the
+caller only after the final manifest passes. A destination I/O error can
+still interrupt that copy. Allow disk space for the projected body and
+cache during validation and two copies of the cache during delivery.
+Frame working buffers include decoded IDs, dictionary data and up
+to 8 MiB of records per block. No full chart array is required.
+`restore_v10_ghx` writes a private, bounded revision-1 gameplay cache
+using stored or Zstandard blocks. It retains one offset per block. The
+manifest including offsets must fit the metadata budget. Always discard
+partial output on write failure or resource exhaustion. This cache is a
+derived ordinary archive and cannot replace the original strict evidence.
+
+The differential gate compares the native records, digest and reopened
+cache with the original Python source across twelve v10 combinations.
+It includes duplicate notes, reordered keys, negative times, whitespace,
+decimal spellings, long fractions and paired fields. Tests also cover all
+ID widths and strides, wrong limits and SHA-bound corruption in the last
+frame. The wire format is unchanged.
 
 ## Running both tests
 

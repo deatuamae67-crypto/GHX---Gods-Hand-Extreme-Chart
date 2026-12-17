@@ -10,7 +10,7 @@ The [strict storage and ordinal access experiments](docs/STRICT_STORAGE.md) cove
 
 The maintainer reports format acceptance by the FNF Note World Record List. For each chart, run the [v1.0 data and submission checks](docs/WR_LIST.md) with the original Psych JSON. List staff decide eligibility for each submission.
 
-The [native GHXS v10 experiments](docs/NATIVE_STRICT_ENVELOPE.md) now check decompression and the SHA-256 binding before releasing projected bytes. Use the Python verifier for complete chart reconstruction and comparison against source notes.
+The [native GHXS v10 reader](docs/NATIVE_STRICT_ENVELOPE.md) restores ordered records and a bounded gameplay cache. Compare its digest with an independent source. The Python verifier also checks original note bytes and submission data.
 
 ## Quick start (Python 3.10+; optional Zstandard dependency)
 
