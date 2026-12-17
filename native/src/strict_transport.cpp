@@ -8,6 +8,7 @@
 #include <memory>
 #include <sstream>
 #include <stdexcept>
+#include <utility>
 #include <openssl/evp.h>
 #define ZSTD_STATIC_LINKING_ONLY
 #include <zstd.h>
@@ -216,6 +217,118 @@ U number(Next next) {
     throw std::runtime_error("projected integer overflow");
 }
 
+unsigned bit_width(U value) {
+    unsigned width = 0;
+    do { ++width; value >>= 1; } while (value);
+    return width;
+}
+
+// Extract one little-endian slot. The widest directory offset is 23 bits.
+unsigned slot(View data, std::size_t index, unsigned width) {
+    const auto bit = index * width;
+    const auto start = bit / 8, shift = bit % 8;
+    const auto bytes = (shift + width + 7) / 8;
+    require(start <= data.size() && bytes <= data.size() - start, "projected slot extent");
+    unsigned value = 0;
+    for (std::size_t i = 0; i < bytes; ++i)
+        value |= unsigned(static_cast<unsigned char>(data[start + i])) << (8 * i);
+    return (value >> shift) & ((1u << width) - 1);
+}
+
+// A group of eight rows contributes one byte to each plane. Read the
+// columns backwards to carry Gray parity across bytes within a plane.
+// At most seven tail rows are already packed and must remain untouched.
+void unpack_planes(std::string& page, std::size_t rows, unsigned width, bool dense) {
+    if (width == 1 || rows < 8) return;
+    const auto groups = rows / 8;
+    const std::string planes = page.substr(0, groups * width);
+    std::array<unsigned, 12> carry{};
+    for (auto group = groups; group-- > 0;) {
+        std::array<unsigned, 8> ids{};
+        for (unsigned bit = 0; bit < width; ++bit) {
+            unsigned column = static_cast<unsigned char>(planes[bit * groups + group]);
+            if (dense) {
+                column ^= column >> 1;
+                column ^= column >> 2;
+                column ^= column >> 4;
+                if (carry[bit]) column ^= 255;
+                carry[bit] = column & 1;
+            }
+            for (unsigned r = 0; r < 8; ++r)
+                ids[r] |= ((column >> r) & 1) << bit;
+        }
+        unsigned window = 0, pending = 0;
+        auto out = group * width;
+        for (auto id : ids) {
+            window |= id << pending;
+            pending += width;
+            while (pending >= 8) {
+                page[out++] = static_cast<char>(window & 255);
+                window >>= 8;
+                pending -= 8;
+            }
+        }
+    }
+}
+
+V10ProjectedIds read_ids(View frame, std::size_t pos, U rows, U raw, bool dense, bool ranked) {
+    // The compact envelope has already bounded rows and raw to one block.
+    const auto next = [&] {
+        require(pos < frame.size(), "truncated GHE6 fields");
+        return static_cast<unsigned char>(frame[pos++]);
+    };
+    const auto mode = next(), step = next();
+    const U keys = number(next), count = number(next), dr = number(next);
+    const U dn = number(next), sn = number(next);
+    require(step < 5 && keys && keys <= 4096 && keys <= rows && count == rows &&
+            dr >= 9 * keys && dr <= raw && dn && dn <= dr && (mode || dn == dr) &&
+            sn >= 2 && sn <= (8u << 20), "GHE6 column geometry");
+    const unsigned stride = 256u << (2 * step), width = bit_width(keys - 1);
+    const U pages = (rows + stride - 1) / stride;
+    const unsigned offset_bits = bit_width(sn - 1);
+    const U bits = (pages - 1) * offset_bits, dir_size = (bits + 7) / 8;
+    const U literal_size = pages + (rows * width + 7) / 8;
+    require(sn <= literal_size && pos + dn + dir_size + sn <= (8u << 20) + 9 &&
+            pos + dir_size + sn < frame.size(), "GHE6 component extent");
+    const auto dictionary_size = frame.size() - pos - dir_size - sn;
+    require(!mode || dictionary_size == dn, "stored GHE6 dictionary length");
+    const View directory = frame.substr(frame.size() - sn - dir_size, dir_size);
+    const View stream = frame.substr(frame.size() - sn);
+    if (bits % 8)
+        require(!(static_cast<unsigned char>(directory.back()) >> (bits % 8)), "GHE6 directory padding");
+
+    const bool literal = sn == literal_size;
+    V10ProjectedIds result{static_cast<unsigned>(keys), width, stride, ranked && !mode && literal, {}};
+    result.packed.reserve((rows * width + 7) / 8);
+    std::array<bool, 4096> used{};
+    std::size_t distinct = 0, start = 0;
+    for (std::size_t p = 0; p < pages; ++p) {
+        const auto n = std::min<U>(stride, rows - p * stride);
+        const auto end = p + 1 == pages ? stream.size() : slot(directory, p, offset_bits);
+        require(start < end && end <= stream.size() && end - start >= 2 &&
+                end - start <= 1 + (n * width + 7) / 8, "GHE6 page boundary");
+        const auto page = stream.substr(start, end - start);
+        if (literal && (width > 1 || result.ranked))
+            require(page.front() == 0, "GHE6 literal mode");
+        auto data = decode_ghe6_id_page(page, n * width);
+        if (literal) unpack_planes(data, n, width, dense && !mode);
+        for (std::size_t row = 0; row < n; ++row) {
+            const unsigned id = slot(data, row, width);
+            require(id < keys, "GHE6 ID range");
+            if (!used[id]) {
+                require(result.ranked || id == distinct, "GHE6 first use");
+                used[id] = true;
+                ++distinct;
+            }
+        }
+        // Every allowed stride is byte aligned at all ID widths.
+        result.packed.append(data);
+        start = end;
+    }
+    require(distinct == keys && result.packed.size() == (rows * width + 7) / 8, "GHE6 ID coverage");
+    return result;
+}
+
 void walk_frames(ProjectionInput in, const V10Projection& header, const V10FrameVisitor& visit) {
     constexpr U max_block_bytes = U(8) << 20;
     constexpr U legacy_limit = max_block_bytes + 41 - 32;
@@ -242,7 +355,10 @@ void walk_frames(ProjectionInput in, const V10Projection& header, const V10Frame
         const View magic = tag == 54 ? "GHE4" : tag == 55 ? "GHE5" : "GHE6";
         require(expanded.size() - pos > magic.size() && View(expanded).substr(pos, 4) == magic,
                 "projected payload tag");
-        if (visit) visit(header, V10ProjectedFrame{index, seen, rows, raw, dense, expanded});
+        V10ProjectedIds ids;
+        if (tag == 56)
+            ids = read_ids(expanded, pos + magic.size(), rows, raw, dense, header.transport.ranked);
+        if (visit) visit(header, V10ProjectedFrame{index, seen, rows, raw, dense, expanded, std::move(ids)});
         seen += rows;
     }
     require(!in.left && seen == header.notes, "projected total or trailing bytes");

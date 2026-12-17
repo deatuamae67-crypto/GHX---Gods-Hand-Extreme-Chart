@@ -10,6 +10,9 @@ import tempfile
 import zstandard as zstd
 
 import audit_explicit_ordinal as audit
+from compact_explicit_directory_research import pack_offsets
+from explicit_id_profile_research import pack_ids
+import strict_columns_research as columns
 import compact_global_ordinal_research as compact
 import extended_explicit_id_research as codecs
 import strict_envelope_research as envelope
@@ -26,7 +29,64 @@ def bound(flags, body, payload):
     return prefix + hashlib.sha256(prefix + hashlib.sha256(body).digest()).digest() + payload
 
 
-def transcript(body, paired):
+def reference_ids(frame, dense, ranked):
+    """Reference inversion of the ID stream, independent of dictionary restoration."""
+    if frame[0] != 56:
+        return b"0 0 0 0 0\n", b""
+    rows, _, pos = storage._frame_fields(frame)
+    mode, step = frame[pos+4:pos+6]
+    pos += 6
+    fields = []
+    for _ in range(5):
+        number, pos = columns.read_var(frame, pos)
+        fields.append(number)
+    keys, _, _, _, sn = fields
+    stride, width = columns.STRIDES[step], max(1, (keys-1).bit_length())
+    pages = (rows+stride-1)//stride
+    offset_width = (sn-1).bit_length()
+    table = frame[-sn-((pages-1)*offset_width+7)//8:-sn]
+    offsets = int.from_bytes(table, "little")
+    stream = frame[-sn:]
+    if dense and not mode:
+        stream = columns._gray(stream, rows, width, stride, True)
+    stream = columns._planes(stream, rows, width, stride, True)
+    packed = bytearray()
+    start = 0
+    for p in range(pages):
+        end = sn if p+1 == pages else offsets & ((1 << offset_width)-1)
+        offsets >>= offset_width
+        n = min(stride, rows-p*stride)
+        packed += codecs.unpack(stream[start], stream[start+1:end], (n*width+7)//8)
+        start = end
+    ranks = int(ranked and not mode and sn == pages+(rows*width+7)//8)
+    return f"{keys} {width} {stride} {ranks} {len(packed)}\n".encode(), bytes(packed)
+
+
+def fixture_ids(keys, ids, step=0, dense=False, compress=False):
+    """Construct a GHE6 projection from actual note bytes and independent slots."""
+    rows, stride = len(ids), columns.STRIDES[step]
+    width = max(1, (keys-1).bit_length())
+    notes = [b"[%d,0,0]" % i for i in range(keys)]
+    records = [columns.U32.pack(len(v)+4) + bytes(4) + v for v in notes]
+    dictionary = b"".join(records)
+    raw = sum(len(records[i]) for i in ids)
+    stream, offsets = bytearray(), []
+    for first in range(0, rows, stride):
+        if first:
+            offsets.append(len(stream))
+        packed = pack_ids(ids[first:first+stride], width)
+        coded = codecs.encode_single(5, packed) if compress else packed
+        stream += b"\x05" + coded if len(coded) < len(packed) else b"\x00" + packed
+    prefix = b"\x38" + compact.varint(rows) + compact.varint(raw)
+    fields = keys, rows, len(dictionary), len(dictionary), len(stream)
+    payload = (b"GHE6" + bytes((0, step)) + b"".join(map(compact.varint, fields))
+               + dictionary + pack_offsets(offsets, len(stream)) + stream)
+    filtered = columns.transform(prefix + bytes(32) + payload, decimal_columns=dense,
+                                 paired=dense, dense=dense)
+    return envelope.shrink(prefix + filtered[len(prefix)+32:], dense=dense)
+
+
+def transcript(body, paired, ranked=False):
     """Expand a known-good reference projection for bytewise native comparison."""
     stream, output = io.BytesIO(body), io.BytesIO()
     size = compact.read_var(stream.read)
@@ -40,6 +100,9 @@ def transcript(body, paired):
         rows, raw, _ = storage._frame_fields(expanded)
         output.write(f"{index} {first} {rows} {raw} {dense} {len(expanded)}\n".encode())
         output.write(expanded)
+        header, slots = reference_ids(expanded, dense, ranked)
+        output.write(header)
+        output.write(slots)
         frames.append(frame)
         first += rows
     assert first == total and not stream.read(1)
@@ -157,6 +220,50 @@ def main(binary):
                 b"GHXS\x0a\x40" + bytes(32) + b"\x80"*12):
         compare(bad)
 
+    for chart in (br'{"key":"\udc00"}', br'{"\udfff":0}', br'{"x":"\ud800\u0000"}'):
+        check_projection(packet_for(prefix(chart) + b"\x00\x00"))
+    for chart in (br'{"x":"\\uDC00"}', br'{"x":"\ud83c\udfb5"}'):
+        body = prefix(chart) + b"\x00\x00"
+        check_projection(packet_for(body), transcript(body, False)[0])
+
+    # The native stream must reconstruct exactly the original fixed-width
+    # slots, even across Gray carries, page boundaries and unaligned tails.
+    id_cases = 0
+    for keys in [1, 2] + [2**n+1 for n in range(1, 12)] + [4096]:
+        width = max(1, (keys-1).bit_length())
+        for dense in (False, True):
+            step = (width-1) % len(columns.STRIDES)
+            rows = max(columns.STRIDES[step]+1, keys+8) + (width % 7)
+            ids = list(range(keys)) + [(i*47+i//5) % keys for i in range(rows-keys)]
+            frame = fixture_ids(keys, ids, step, dense)
+            body = root + compact.varint(rows) + b"\x01" + frame
+            flags = 48 if dense else 0
+            reference = transcript(body, dense)[0]
+            assert reference.endswith(pack_ids(ids, width) + f"{rows} 1 2\n".encode() + b"{}")
+            check_projection(bound(flags, body, zframe(body)), reference, notes=rows)
+            id_cases += 1
+    ids = [i % 3 for i in range(8195)]
+    frame = fixture_ids(3, ids, 2, compress=True)
+    body = root + compact.varint(len(ids)) + b"\x01" + frame
+    reference = transcript(body, False)[0]
+    assert reference.endswith(pack_ids(ids, 2) + b"8195 1 2\n{}")
+    check_projection(packet_for(body), reference, notes=len(ids))
+    id_cases += 1
+
+    # Valid SHA-256, valid first frame, then a late ID or directory error.
+    # No bytes from the first frame may reach the caller in any of these cases.
+    valid = fixture_ids(3, [i % 3 for i in range(259)])
+    head = root + compact.varint(518) + b"\x02" + compact.varint(len(valid)) + valid
+    for offset, value in ((-1, valid[-1] | 0x30), (-1, valid[-1] | 0x80),
+                          (-67, 1), (-68, 0), (-68, 66), (-68, valid[-68] | 0x80)):
+        broken = bytearray(valid)
+        broken[offset] = value
+        check_projection(packet_for(head + broken))
+    for ids in ([1, 0]*4, [0]*8):
+        broken = fixture_ids(2, ids)
+        check_projection(packet_for(root + b"\x08\x01" + broken))
+    print(f"{id_cases} GHE6 ID streams matched original packed slots, widths 1..12")
+
     # Real explicit frames. The reference independently reopens each file,
     # restores GHXO and matches every original JSON array before the native
     # transport test compares the exact still-filtered projection bytes.
@@ -185,7 +292,7 @@ def main(binary):
                         proof = audit.check_occurrences(view, src, len(notes), raw_notes=True)
                         assert proof["source_match"] and proof["explicit_occurrences"] == len(notes)
                     compare(wire, projection)
-                    reference, chart, frames = transcript(projection, fmt >= 9)
+                    reference, chart, frames = transcript(projection, fmt >= 9, ranked)
                     check_projection(wire, reference, blocks=len(frames), chart_bytes=len(chart))
                     check_projection(wire, notes=len(notes)-1)
                     check_projection(wire, blocks=len(frames)-1)

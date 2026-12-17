@@ -42,6 +42,10 @@ int main(int argc, char** argv) {
                     std::cout << frame.index << ' ' << frame.first << ' ' << frame.rows << ' '
                               << frame.raw_bytes << ' ' << frame.dense << ' ' << frame.filtered.size() << '\n';
                     write(frame.filtered);
+                    const auto& ids = frame.ids;
+                    std::cout << ids.keys << ' ' << ids.width << ' ' << ids.stride << ' '
+                              << ids.ranked << ' ' << ids.packed.size() << '\n';
+                    write(ids.packed);
                 });
             std::cout << result.notes << ' ' << result.frames << ' ' << result.chart_json.size() << '\n';
             write(result.chart_json);

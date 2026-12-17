@@ -56,6 +56,26 @@ struct Node {
         auto it=object.find(key); check(it!=object.end(),"missing JSON key"); return it->second;
     }
 };
+// Some RapidJSON builds accept a low UTF-16 surrogate on its own.
+// Check pairs before decoding. A quoted backslash consumes its partner,
+// so the literal text "\\uDC00" remains valid JSON. The parser checks
+// the four hex digits and all other JSON syntax.
+void check_json_text(V data) {
+    check(data.find('\0')==V::npos,"embedded NUL in JSON");
+    auto surrogate=[&](std::size_t p) {
+        if(data.size()-p<6 || data[p]!='\\' || data[p+1]!='u' ||
+           (data[p+2]!='D' && data[p+2]!='d'))return 0;
+        const char c=data[p+3];
+        if(c=='8'||c=='9'||c=='A'||c=='a'||c=='B'||c=='b')return 1;
+        return ((c>='C' && c<='F') || (c>='c' && c<='f'))?2:0;
+    };
+    for(std::size_t p=0;(p=data.find('\\',p))!=V::npos;){
+        const int kind=surrogate(p);
+        if(!kind){p+=2;continue;}
+        check(kind==1 && surrogate(p+6)==2,"invalid JSON surrogate pair");
+        p+=12;
+    }
+}
 struct Handler : rapidjson::BaseReaderHandler<rapidjson::UTF8<>,Handler> {
     struct Frame { Node node; std::string key; bool has_key=false; };
     std::vector<Frame> stack;
@@ -124,6 +144,7 @@ class LexicalParser {
             if(ch=='\\'){check(pos<data.size(),"truncated JSON escape");++pos;}
         }
         auto token=data.substr(start,pos-start);
+        check_json_text(token);
         rapidjson::MemoryStream stream(token.data(),token.size());
         rapidjson::Reader reader;Handler h;h.max_nodes=1;
         check(bool(reader.Parse<rapidjson::kParseValidateEncodingFlag>(stream,h)) &&
@@ -181,7 +202,7 @@ public:
     }
 };
 Node parse(V data,std::size_t node_budget=4000000) {
-    check(data.find('\0')==V::npos,"embedded NUL in JSON");
+    check_json_text(data);
     {
         rapidjson::MemoryStream stream(data.data(),data.size());
         rapidjson::Reader reader; Handler h;h.max_nodes=node_budget;
