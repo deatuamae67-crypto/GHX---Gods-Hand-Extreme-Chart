@@ -23,6 +23,9 @@ class EngineTransport(unittest.TestCase):
                              + b",".join(self.notes) + b']}]}}')
 
     def test_triplets_and_independent_occurrences(self):
+        with patch.object(ghx, "decode_json", side_effect=AssertionError("unexpected generic parser")):
+            self.assertEqual(ghx._record_note(b"[0,0,0]"), [0, 0, 0])
+            self.assertEqual(ghx._record_note(b"[123,2,40]"), [123, 2, 40])
         for raw in (b"[0,0,0]", b"[1000,1,25]", b"[-1.2,-2,1.3e1]", b"[ 1,2,0 ]",
                     b"[0,2,0,true]", b"[1,0,0,[1]]", b"["+b"9"*90+b",0,0]"):
             self.assertEqual(ghx._record_note(raw), ghx.decode_json(raw))

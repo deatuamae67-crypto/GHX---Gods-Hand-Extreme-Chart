@@ -1,5 +1,6 @@
 #include "ghx/strict_transport.hpp"
 #include "ghx/reader.hpp"
+#include "../src/note_shape.hpp"
 #include <charconv>
 #include <csignal>
 #include <iostream>
@@ -20,6 +21,9 @@ static std::uint64_t budget(std::string_view input) {
 int main(int argc, char** argv) {
     try {
         if (argc == 2 && std::string_view(argv[1]) == "triplets") {
+            if (!ghx::detail::validate_shape("[0,0,0]") || !ghx::detail::validate_shape("[-1.2,-3,0.05]") ||
+                ghx::detail::validate_shape("[1e3,1,1e-2]") || ghx::detail::validate_shape("[0,0,0,true]"))
+                throw std::runtime_error("unexpected note validation path");
             for (auto v : {"[0,0,0]", "[-1.2,-3,0.05]", "[1e3,1,1e-2]", "[ 1, 0, 0 ]",
                            "[1,2,3,true]", "[1,0,3,{\"key\":[]}]"})
                 ghx::validate_note_json(v);
