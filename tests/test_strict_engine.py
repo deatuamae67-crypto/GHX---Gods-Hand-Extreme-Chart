@@ -35,12 +35,21 @@ class EngineTransport(unittest.TestCase):
         self.assertNotIn("inner_level", data)
         self.assertEqual(data["occurrence_conformance"]["source_occurrences_compared"], len(self.notes))
         self.assertEqual(data["stored_bytes"], min(t["stored_bytes"] for t in data["trials"]))
+        self.assertNotIn("saved_vs_baseline", data)
+        self.assertEqual(data["saved_vs_first_v10_trial"], data["trials"][0]["stored_bytes"] - data["stored_bytes"])
         for t in data["trials"]:
             self.assertEqual(t["ghxs_version"], 10)
             self.assertIn(t["outer_mode"], (0, 2, 4))
         with storage.open_view(self.dest, len(self.notes)) as view:
             direct = view.snapshot(4 << 20)
         self.assertEqual([direct.at(i) for i in range(len(self.notes))], [(0, n) for n in self.notes])
+
+    def test_raw_zstd_rejected_before_opening_any_archive(self):
+        with patch.object(storage.explicit, "View", side_effect=AssertionError):
+            for optimize in (False, True):
+                with self.assertRaisesRegex(ValueError, "require GHXS"):
+                    storage.pack(self.src, self.dest, engine_v10=True, ghxs=False, optimize=optimize)
+                self.assertFalse(self.dest.exists())
 
     def test_cli_and_refusals(self):
         args = [sys.executable, storage.__file__, "build", str(self.src), str(self.dest), "--engine-v10"]

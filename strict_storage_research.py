@@ -459,15 +459,16 @@ def pack(source, destination, max_notes=ghx.DEFAULT_LIMIT, *, ghxs=True, level=1
          maximum=False, fast=False, engine_v10=False, _inspect=None):
     """Compare actual bytes, then independently admit the complete winner before publication."""
     dest = _destination(source, destination)
-    require(type(ghxs) is bool and type(optimize) is bool and (ghxs or not optimize), 'storage mode')
+    require(type(ghxs) is bool and type(optimize) is bool and type(engine_v10) is bool, 'storage mode')
+    require(ghxs or not (optimize or engine_v10), 'optimization and engine v10 require GHXS')
     require(type(try_columns) is bool and (not try_columns or optimize), 'column storage mode')
     require(type(derive_digests) is bool and (not derive_digests or optimize), 'compact storage mode')
     require(type(single_hash) is bool and (not single_hash or optimize), 'single hash storage mode')
     require(type(decimal_columns) is bool and (not decimal_columns or optimize), 'decimal column mode')
     require(type(maximum) is bool and (not maximum or optimize), 'maximum storage mode')
     require(type(fast) is bool and (not fast or (optimize and not maximum)), 'fast storage mode')
-    require(type(engine_v10) is bool and (not engine_v10 or
-            (optimize and not (maximum or fast or derive_digests or single_hash or decimal_columns))),
+    require(not engine_v10 or
+            (optimize and not (maximum or fast or derive_digests or single_hash or decimal_columns)),
             'engine v10 selects its own GHXS projection set')
     decimal_columns = decimal_columns or maximum or fast
     single_hash = single_hash or decimal_columns
@@ -750,10 +751,12 @@ def pack(source, destination, max_notes=ghx.DEFAULT_LIMIT, *, ghxs=True, level=1
         view._stable()
         require(view.source_signature == old.signature_path(source), 'archive changed during storage')
         os.link(stored, dest)
-    return dict(report, **best, original_bytes=original['total_bytes'], rebuilt_index=ghxs,
-                trials=trials, stopped_trials=stopped, repeated_inner_frames=repeated_inner,
-                reused_projections=reused_projections, fast=fast,
-                saved_vs_baseline=trials[0]['stored_bytes']-best['stored_bytes'])
+    result = dict(report, **best, original_bytes=original['total_bytes'], rebuilt_index=ghxs,
+                  trials=trials, stopped_trials=stopped, repeated_inner_frames=repeated_inner,
+                  reused_projections=reused_projections, fast=fast)
+    metric = 'saved_vs_first_v10_trial' if engine_v10 else 'saved_vs_baseline'
+    result[metric] = trials[0]['stored_bytes'] - best['stored_bytes']
+    return result
 
 
 def exact_frames(count, raw):

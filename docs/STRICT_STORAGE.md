@@ -16,7 +16,9 @@ tries a second compression layer within the existing inner frame budget.
 The outer candidates are Zstandard, DEFLATE and LZMA2. Earlier GHXS
 versions and optional Brotli compression are excluded. The profile keeps
 the smallest complete candidate tested, restores it, and checks its
-source records before publishing a JSON import.
+source records before publishing a JSON import. The report's
+`saved_vs_first_v10_trial` measures bytes saved against the first v10
+trial. No older transport is measured by this profile.
 
 Use a fresh destination. The switches `--max-notes`, `--expected-sha256`,
 `--align-rows` and `--wr-list` remain available. This is a separate
