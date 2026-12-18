@@ -46,7 +46,7 @@ Profiles:
 |---|---|
 | `fast` | Original stored/DEFLATE |
 | `legacy-max` | Original v0.1 max: stored, DEFLATE, bzip2, XZ/LZMA2 |
-| `balanced` | Stored, DEFLATE, bzip2, including predictive columns |
+| `balanced` | Stored, standard and filtered DEFLATE, bzip2, including predictive columns |
 | `max` | All original and predictive-column codecs |
 | `v02-absolute` | Previous Absolute: max plus extra DEFLATE, bzip2 and XZ settings |
 | `v03-absolute` | v0.2 Absolute plus static byte rANS and optional Zstandard |

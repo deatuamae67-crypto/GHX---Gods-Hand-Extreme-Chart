@@ -265,7 +265,33 @@ std::vector<EditOperation> LexicalParser::edits(){
     }
     expect(']');expect('}');space();check(pos==data.size(),"trailing edit data");return result;
 }
+// Fast path for the compact ASCII triplets emitted by the ordinary writer.
+// Typed fields, whitespace, exponents and long numbers keep the full parser.
+bool plain_triplet(V data) {
+    if(data.size()<7 || data.size()>64 || data.front()!='[' || data.back()!=']')return false;
+    std::size_t p=1;
+    // The final bracket is a non-digit sentinel. Never advance past it while
+    // scanning a number, including a minus or a fraction with missing digits.
+    auto digits=[&](){
+        const auto start=p;
+        while(data[p]>='0' && data[p]<='9')++p;
+        return p!=start;
+    };
+    for(unsigned i=0;i<3;++i){
+        if(data[p]=='-')++p;
+        if(data[p]=='0')++p;
+        else if(!digits())return false;
+        if(i!=1 && data[p]=='.'){
+            ++p;
+            if(!digits())return false;
+        }
+        if(data[p]!=(i==2?']':','))return false;
+        ++p;
+    }
+    return p==data.size();
+}
 void note_shape(V data) {
+    if(plain_triplet(data))return;
     auto n=parse(data);
     check(n.type==Node::Array && n.array.size()>=3 &&
           n.array[0].type==Node::Number && n.array[1].type==Node::Number &&

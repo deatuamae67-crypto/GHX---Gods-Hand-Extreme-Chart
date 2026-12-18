@@ -114,6 +114,8 @@ def transcript(body, paired, ranked=False):
 
 
 def main(binary):
+    subprocess.run([binary, "triplets"], check=True, timeout=30)
+
     def records(packet, expected=None, mode="notes"):
         args = [binary, str(len(packet)), str(8 << 20), "1000000", "4096",
                 str(8 << 20), "100000", mode]

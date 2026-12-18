@@ -13,7 +13,11 @@ for a GHXS file that the full desktop reader in 2.8.0 (GHX) can decode.
 This profile compares v10 projections with literal dictionary and ID
 columns. It always tries independent frames. On a multi-block input it also
 tries a second compression layer within the existing inner frame budget.
-The outer candidates are Zstandard, DEFLATE and LZMA2. Earlier GHXS
+Paired columns compete with and without compact properties. For frames
+up to 128 KiB the encoder also tests extra LZMA2 position and literal
+settings within the same 64 KiB dictionary. This costs additional encoding
+time and requires no new reader. The outer candidates are Zstandard,
+DEFLATE and LZMA2. Earlier GHXS
 versions and optional Brotli compression are excluded. The profile keeps
 the smallest complete candidate tested, restores it, and checks its
 source records before publishing a JSON import. The report's

@@ -654,6 +654,9 @@ def pack(source, destination, max_notes=ghx.DEFAULT_LIMIT, *, ghxs=True, level=1
                 opts = dict(tokens=True, slim=True, dense=fmt >= _PAIRED)
                 unranked = evaluate(fmt, False, **opts)
                 evaluate(fmt, True, prior_digest=unranked, **opts)
+                if fmt >= _PAIRED:
+                    unranked = evaluate(fmt, False, tokens=True, slim=True)
+                    evaluate(fmt, True, tokens=True, slim=True, prior_digest=unranked)
         else:
             offer(view.reader.file, length, int(ghxs), view.archive_hash, min(level, 3) if fast else level)
         if optimize and not fast and not engine_v10:

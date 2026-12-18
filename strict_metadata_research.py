@@ -78,9 +78,15 @@ def alternatives(data, *, extreme=False, fast=False, allow_brotli=True):
             wire = lzma.compress(data, format=lzma.FORMAT_RAW, filters=filters)
             if len(wire) <= len(data):
                 yield 4, head+wire
-        if extreme:
-            filters = [dict(id=lzma.FILTER_LZMA2, dict_size=65536, lc=0, lp=0, pb=0,
-                            preset=9 | lzma.PRESET_EXTREME)]
+        # Small paired columns can favor a different byte phase. LZMA2
+        # carries these settings in-band and keeps the same 64 KiB window.
+        high = 9 | lzma.PRESET_EXTREME
+        extra = [(0, 0, 0, high)] if extreme else []
+        if not allow_brotli and not fast:
+            extra += [(1, 1, 1, 6), (0, 2, 0, high), (0, 0, 1, high), (2, 0, 0, high)]
+        for lc, lp, pb, preset in extra:
+            filters = [dict(id=lzma.FILTER_LZMA2, dict_size=65536, lc=lc, lp=lp, pb=pb,
+                            preset=preset)]
             wire = lzma.compress(data, format=lzma.FORMAT_RAW, filters=filters)
             if len(wire) <= len(data):
                 yield 4, head+wire

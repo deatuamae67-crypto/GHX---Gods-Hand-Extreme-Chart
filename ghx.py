@@ -96,6 +96,22 @@ def validate_note(note):
         fail("invalid Psych note: expected [time, lane, sustain, ...]")
 
 
+def _record_note(data):
+    """Recognize the common unsigned integer triplet without a JSON decoder."""
+    if 7 <= len(data) <= 64 and data[0] == 91 and data[-1] == 93:
+        fields = data[1:-1].split(b",", 3)
+        if len(fields) == 3:
+            a, b, c = fields
+            if (a.isdigit() and b.isdigit() and c.isdigit()
+                    and (a[0] != 48 or len(a) == 1)
+                    and (b[0] != 48 or len(b) == 1)
+                    and (c[0] != 48 or len(c) == 1)):
+                return [int(a), int(b), int(c)]
+    note = decode_json(data)
+    validate_note(note)
+    return note
+
+
 class JSONStream:
     """Bounded incremental JSON reader. Only individual values are materialized."""
     def __init__(self, source):
@@ -276,6 +292,11 @@ def compress(raw, profile):
 
     def try_codecs(data, shift=0, prefix=b""):
         offer(1+shift, prefix + zlib.compress(data, 1 if profile == "fast" else 9))
+        if profile in ("balanced", "max"):
+            # Predictive columns often contain many short near-matches.
+            # Keep the original payload in contention, including framing.
+            obj = zlib.compressobj(9, zlib.DEFLATED, 15, 9, zlib.Z_FILTERED)
+            offer(1+shift, prefix + obj.compress(data) + obj.flush())
         if profile != "fast":
             offer(2+shift, prefix + bz2.compress(data, compresslevel=9))
         if profile in ("legacy-max", "max", "v02-absolute", "v03-absolute", "v04-absolute", "v11-absolute", "v12-absolute", "v13-absolute", "v14-absolute", "v20-absolute", "v21-absolute", "v22-absolute", "v23-absolute", "v25-absolute", "v26-absolute", "absolute"):
@@ -823,6 +844,9 @@ class Reader:
         self._decoded_window=(key,raw)
         pos = 0
         bounds = ghx_index.Bounds() if self.temporal is not None else None
+        # A block-local cache for short, identical tokens only. Keep immutable
+        # scalar fields and give every physical occurrence its own list.
+        recent = {}
         for _ in range(count):
             if pos + RECORD.size > len(raw):
                 fail("truncated record")
@@ -831,8 +855,15 @@ class Reader:
             if (not 0 < length <= MAX_NOTE or pos + length > len(raw) or
                     section >= len(self.sections) or "sectionNotes" not in self.sections[section]):
                 fail("invalid record length or section")
-            note = decode_json(raw[pos:pos + length])
-            validate_note(note)
+            data = raw[pos:pos + length]
+            prior = recent.get(data) if length <= 128 else None
+            if prior is not None:
+                note = list(prior)
+            else:
+                note = _record_note(data)
+                if (length <= 128 and len(recent) < 1024 and
+                        (len(note) == 3 or (len(note) == 4 and type(note[3]) not in (dict, list)))):
+                    recent[data] = tuple(note)
             if bounds is not None:
                 bounds.add(note)
             pos += length
