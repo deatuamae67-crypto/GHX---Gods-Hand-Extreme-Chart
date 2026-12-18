@@ -162,6 +162,16 @@ and writes a new GHX archive, with optional revision 2 temporal bounds.
 ghx-native pack chart.json chart.ghx --profile absolute --workers 4 --indexed
 ~~~
 
+The native reader validates compact numeric notes with short exponents
+and an optional plain ASCII type directly. Escaped text, Unicode, extra
+fields and other JSON use the general parser. Each occurrence still passes
+the record length, section, order and count checks.
+
+Balanced and max compare filtered DEFLATE with the original candidates.
+For predictive columns up to 256 KiB, max and absolute also try raw LZMA2
+with smaller literal contexts. These streams use codec 21 with its existing
+dictionary rules. The size comparison includes all five framing bytes.
+
 Profiles fast, balanced, max and absolute select among stored, DEFLATE, bzip2,
 XZ, Zstandard, rANS, contextual byte coding and adaptive binary arithmetic
 coding. Predictive columns, compact mixed columns and suffix dictionaries are

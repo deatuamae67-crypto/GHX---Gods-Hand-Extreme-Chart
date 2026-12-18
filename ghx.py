@@ -366,6 +366,10 @@ def compress(raw, profile):
         if len(filtered) <= MAX_BLOCK:
             try_codecs(filtered, shift=3, prefix=struct.pack("<I", len(filtered)))
             try_new(filtered, filtered=True)
+            if profile == "max" or new_predictor:
+                # Codec 21 mode 1 carries a four-byte filtered extent.
+                for stream in ghx_lzma.short_columns(filtered):
+                    offer(21, b"\1" + struct.pack("<I", len(filtered)) + stream)
             if profile in ("v04-absolute", "v11-absolute", "v12-absolute", "v13-absolute", "v14-absolute", "v20-absolute", "v21-absolute", "v22-absolute", "v23-absolute", "v25-absolute", "v26-absolute", "absolute"):
                 mixed = ghx_mixed.encode(filtered, choose_column)
                 offer(11, mixed)

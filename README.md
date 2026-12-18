@@ -47,7 +47,7 @@ Profiles:
 | `fast` | Original stored/DEFLATE |
 | `legacy-max` | Original v0.1 max: stored, DEFLATE, bzip2, XZ/LZMA2 |
 | `balanced` | Stored, standard and filtered DEFLATE, bzip2, including predictive columns |
-| `max` | All original and predictive-column codecs |
+| `max` | Original and predictive-column codecs, plus raw LZMA2 (ID 21) for predictive data up to 256 KiB |
 | `v02-absolute` | Previous Absolute: max plus extra DEFLATE, bzip2 and XZ settings |
 | `v03-absolute` | v0.2 Absolute plus static byte rANS and optional Zstandard |
 | `v04-absolute` | v0.3 Absolute plus independent column codecs, suffix dictionaries and contextual byte coding |
@@ -538,6 +538,10 @@ See [NATIVE_EDIT.md](docs/NATIVE_EDIT.md).
 
 Codec 30 adds exact higher-order and adaptive numerical prediction to
 Absolute. Use `v38-absolute` to retain the previous candidate set.
+Both Python and C++ preserve that historical search. Only current
+`max` and `absolute` try the extra short-column LZMA2 settings.
+The codec 21 mode byte and four-byte column length both count toward
+the candidate size.
 See [PREDICTOR_CODEC.md](docs/PREDICTOR_CODEC.md).
 
 ### Grouped directories (v0.40)
