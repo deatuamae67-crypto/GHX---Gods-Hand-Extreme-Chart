@@ -325,7 +325,13 @@ def main(binary):
         exact = b"".join(struct.pack("<II",0,len(raw))+raw for raw in notes)
         src.write_bytes(b'{"song":{"song":"S\xc3\xa3o","bpm":120,"notes":[{"sectionNotes":[' +
                         b",".join(notes) + b']}]}}')
-        storage.build(src, packed, len(notes), align_rows=256, packing="columns-literal")
+        # Also exercise the actual desktop build path, independent of the
+        # hand-built packets below. The C++ inverse must recover every byte.
+        report = storage.build(src, packed, len(notes), align_rows=256, engine_v10=True)
+        assert report["ghxs_version"] == 10 and report["outer_mode"] != 6
+        records(packed.read_bytes(), exact)
+        (folder/"engine.ghx").write_bytes(records(packed.read_bytes(), exact, mode="cache"))
+        assert ghx.verify(folder/"engine.ghx", src) == len(notes)
         with storage.open_view(packed, len(notes)) as base:
             for fmt in (4, 5, 7, 8, 9, 10):
                 for ranked in (False, True):

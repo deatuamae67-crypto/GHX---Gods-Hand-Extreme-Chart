@@ -6,6 +6,26 @@ For a record-list review, follow the [v1.0 data checks](WR_LIST.md). They add so
 
 The [native C++ v10 reader](NATIVE_STRICT_ENVELOPE.md) restores every record, reports the ordered digest and can write a bounded, ordinary GHX gameplay cache. Use the Python tools for the GHXO archive and independent source comparison.
 
+## Desktop transport
+
+Use `python strict_storage_research.py build song.json song.ghxs --engine-v10`
+for a GHXS file that the full desktop reader in 2.8.0 (GHX) can decode.
+This profile compares v10 projections with literal dictionary and ID
+columns. It always tries independent frames. On a multi-block input it also
+tries a second compression layer within the existing inner frame budget.
+The outer candidates are Zstandard, DEFLATE and LZMA2. Earlier GHXS
+versions and optional Brotli compression are excluded. The profile keeps
+the smallest complete candidate tested, restores it, and checks its
+source records before publishing a JSON import.
+
+Use a fresh destination. The switches `--max-notes`, `--expected-sha256`,
+`--align-rows` and `--wr-list` remain available. This is a separate
+profile from `--maximum` and `--fast`, both of which may choose older
+transports. Source and gameplay limits still apply. The desktop tool
+`ghx-paged-play song.ghxs --stream-events --event-digest` checks the
+actual chart against the engine's lane, timing and note-type rules.
+Keep the original Psych JSON for independent verification.
+
 ## From a chart to a verified archive
 
 Use fresh output names on a filesystem that supports hard links. The build command accepts Psych JSON or an untrained, non-section-paged GHX base of revision 3 or 4.

@@ -12,6 +12,19 @@ The maintainer reports format acceptance by the FNF Note World Record List. For 
 
 The [native GHXS v10 reader](docs/NATIVE_STRICT_ENVELOPE.md) restores ordered records and a bounded gameplay cache. Compare its digest with an independent source. The Python verifier also checks original note bytes and submission data.
 
+## Pulseforge Rewrite 2.8.0 (GHX)
+
+For the [full desktop build](https://github.com/deatuamae67-crypto/Gods-Hand-of-Principality-And-Demise/blob/main/docs/wiki/GHX.md), use a fresh destination and select the v10 transport explicitly. The standard optimizer can choose an earlier version of GHXS.
+
+```sh
+python -m pip install -r requirements-codecs.txt
+python strict_storage_research.py build song.json song.ghxs --engine-v10
+python audit_explicit_ordinal.py song.ghxs --source-chart song.json --source-note-bytes
+ghx-paged-play song.ghxs --stream-events --event-digest
+```
+
+The last command uses the installed desktop tool. The [desktop profile](docs/STRICT_STORAGE.md#desktop-transport) preserves each source array and avoids an optional Brotli dependency. For portable builds use an ordinary, supported resident `.ghx` chart.
+
 ## Quick start (Python 3.10+; optional Zstandard dependency)
 
 ```sh
@@ -83,8 +96,8 @@ See [GHX1 format specification](docs/GHX1.md). JSON whitespace and number spelli
 
 1. Expand real-chart testing and compare with THR/GHB/GHC/GHN.
 2. Add further reversible transforms and specialized entropy codecs (license review first).
-3. Native C++ runtime integration with Gods Hand, sustain-aware gameplay integration and performance tuning.
-4. THR/FLP/FSC/MIDI direct import, incremental editor, and stronger resource budgeting.
+3. Tune the desktop runtime's admission time and peak memory for large charts and sustains.
+4. Extend source coverage beyond the engine's physical THR and FNC1 imports and paged editor.
 5. Formal interoperability and independent record-list review.
 
 This reference implementation is experimental. The native temporal reader supports verified range seeking after an initial full scan or explicit trusted-index opening for revision 2. Physical offsets and section fields are finite. The manifest is held in memory; no claim of petabyte-scale validation or arbitrary-precision indexing is made. Do not treat file integrity checks as proof of authenticity or record eligibility.
