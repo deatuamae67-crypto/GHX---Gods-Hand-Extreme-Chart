@@ -266,9 +266,9 @@ std::vector<EditOperation> LexicalParser::edits(){
     }
     expect(']');expect('}');space();check(pos==data.size(),"trailing edit data");return result;
 }
-// Fast path for the compact ASCII triplets emitted by the ordinary writer.
-// Typed fields, whitespace, exponents and long numbers keep the full parser.
-bool plain_triplet(V data) {
+// Compact triples with an optional plain ASCII type. Escapes, Unicode,
+// extended metadata and unusual numbers keep the full JSON parser.
+bool compact_note(V data) {
     if(data.size()<7 || data.size()>64 || data.front()!='[' || data.back()!=']')return false;
     std::size_t p=1;
     // The final bracket is a non-digit sentinel. Never advance past it while
@@ -286,14 +286,30 @@ bool plain_triplet(V data) {
             ++p;
             if(!digits())return false;
         }
-        if(data[p]!=(i==2?']':','))return false;
-        ++p;
+        if(i<2 && data[p]==','){++p;continue;}
+        if(i==2 && p==data.size()-1)return true;
+        if(i!=1 && (data[p]=='e' || data[p]=='E')){
+            ++p;
+            if(data[p]=='+' || data[p]=='-')++p;
+            const auto start=p;
+            if(!digits() || p-start>2)return false;
+        }
+        if(i<2){
+            if(data[p]!=',')return false;
+            ++p;
+        }
     }
-    return p==data.size();
+    if(p==data.size()-1)return true;
+    if(data.size()-p<4 || data[p]!=',' || data[p+1]!='"' || data[data.size()-2]!='"')return false;
+    for(p+=2;p<data.size()-2;++p){
+        const auto c=static_cast<unsigned char>(data[p]);
+        if(c<0x20 || c>0x7e || c=='"' || c=='\\')return false;
+    }
+    return true;
 }
 }
 bool detail::validate_shape(std::string_view data) {
-    if(plain_triplet(data))return true;
+    if(compact_note(data))return true;
     auto n=parse(data);
     check(n.type==Node::Array && n.array.size()>=3 &&
           n.array[0].type==Node::Number && n.array[1].type==Node::Number &&

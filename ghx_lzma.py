@@ -19,6 +19,17 @@ def candidates(data):
     return min((encode(data,p) for p in (3,6,6|lzma.PRESET_EXTREME)),key=len)
 
 
+def short_columns(data):
+    """Try small literal contexts on predictive columns using the standard dictionary."""
+    if not 0 < len(data) <= 256 << 10:
+        return
+    for lc in (1, 0):
+        yield lzma.compress(data, format=lzma.FORMAT_RAW, filters=[{
+            "id": lzma.FILTER_LZMA2, "dict_size": dictionary(len(data)),
+            "preset": 6 | lzma.PRESET_EXTREME, "lc": lc, "lp": 0, "pb": 0,
+        }])
+
+
 def decode(data,n):
     if not 0<len(data)<=MAX:raise ValueError("invalid raw LZMA2 payload size")
     try:

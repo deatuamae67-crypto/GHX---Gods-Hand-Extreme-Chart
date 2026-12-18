@@ -47,7 +47,7 @@ Profiles:
 | `fast` | Original stored/DEFLATE |
 | `legacy-max` | Original v0.1 max: stored, DEFLATE, bzip2, XZ/LZMA2 |
 | `balanced` | Stored, standard and filtered DEFLATE, bzip2, including predictive columns |
-| `max` | All original and predictive-column codecs |
+| `max` | Original and predictive-column codecs, plus raw LZMA2 (ID 21) for predictive data up to 256 KiB |
 | `v02-absolute` | Previous Absolute: max plus extra DEFLATE, bzip2 and XZ settings |
 | `v03-absolute` | v0.2 Absolute plus static byte rANS and optional Zstandard |
 | `v04-absolute` | v0.3 Absolute plus independent column codecs, suffix dictionaries and contextual byte coding |

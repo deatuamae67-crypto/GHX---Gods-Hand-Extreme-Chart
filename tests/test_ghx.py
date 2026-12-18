@@ -36,6 +36,22 @@ class GHXTests(unittest.TestCase):
                 self.assertEqual(ghx.DECODER.decode(text),
                                  ghx.DECODER.decode(self.out.read_text(encoding="utf-8")))
 
+    def test_small_predictive_columns(self):
+        tokens = [b"[%d,%d,0]" % (i * 43, i % 4) for i in range(512)]
+        raw = b"".join(ghx.RECORD.pack(0, len(t)) + t for t in tokens)
+        columns = ghx.ghx_columns.transform(raw)
+        streams = list(ghx.ghx_lzma.short_columns(columns))
+        self.assertEqual(len(streams), 2)
+        self.assertFalse(list(ghx.ghx_lzma.short_columns(bytes((256 << 10) + 1))))
+        for stream in streams:
+            packet = b"\1" + len(columns).to_bytes(4, "little") + stream
+            self.assertEqual(ghx.decompress(21, packet, len(raw)), raw)
+            with self.assertRaises(ValueError):
+                ghx.decompress(21, packet[:-1], len(raw))
+        codec, payload = ghx.compress(raw, "max")
+        self.assertLessEqual(len(payload), 5 + min(map(len, streams)))
+        self.assertEqual(ghx.decompress(codec, payload, len(raw)), raw)
+
     def test_empty_chart(self):
         self.source('{"song":{"notes":[{"sectionNotes":[]}]}}')
         self.assertEqual(ghx.pack(self.src, self.dst), 0)

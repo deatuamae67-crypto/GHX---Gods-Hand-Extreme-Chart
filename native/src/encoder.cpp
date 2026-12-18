@@ -958,6 +958,7 @@ static EncodedBlock encode_block_impl(V raw,CompressionProfile profile,bool tune
     const bool higher=profile==CompressionProfile::absolute;
     if(profile==CompressionProfile::v38_absolute)profile=CompressionProfile::absolute;
     auto best=choose(raw,profile,true);
+    const bool filtered_deflate=tuned && (profile==CompressionProfile::balanced || profile==CompressionProfile::maximum);
     auto offer=[&](unsigned id,S payload) {
         if(!payload.empty() && (payload.size()<best.payload.size() ||
            (payload.size()==best.payload.size() && id<best.codec))) best={id,std::move(payload)};
@@ -975,10 +976,29 @@ static EncodedBlock encode_block_impl(V raw,CompressionProfile profile,bool tune
             }catch(const std::runtime_error&){}
         }
     };
+    if(filtered_deflate)offer(1,deflate_bytes(raw,9,Z_FILTERED));
     if(profile!=CompressionProfile::fast) {
         auto filtered=filter(raw);
         if(!filtered.empty() && filtered.size()<=max_block) {
             auto f=choose(filtered,profile,false,false);
+            if(filtered_deflate){
+                S payload;
+                le(payload,filtered.size());
+                payload+=deflate_bytes(filtered,9,Z_FILTERED);
+                offer(4,std::move(payload));
+            }
+            // Short predictive columns often have few distinct literals.
+            // Compare complete codec 21 payloads, including the mode and size.
+            if(tuned && (profile==CompressionProfile::maximum || higher) && filtered.size()<=(256u<<10)){
+                for(int lc:{1,0}){
+                    auto packed=raw_lzma(filtered,6u|LZMA_PRESET_EXTREME,lc,0,0);
+                    if(packed.empty())continue;
+                    S payload(1,'\1');
+                    le(payload,filtered.size());
+                    payload+=packed;
+                    offer(21,std::move(payload));
+                }
+            }
             if(f.codec==1 || f.codec==2 || f.codec==3 || f.codec==7 || f.codec==9 || f.codec==13) {
                 S prefix;le(prefix,filtered.size());prefix+=f.payload;
                 offer(f.codec<=3?f.codec+3:f.codec+1,std::move(prefix));
