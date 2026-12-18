@@ -13,7 +13,11 @@ for a GHXS file that the full desktop reader in 2.8.0 (GHX) can decode.
 This profile compares v10 projections with literal dictionary and ID
 columns. It always tries independent frames. On a multi-block input it also
 tries a second compression layer within the existing inner frame budget.
-The outer candidates are Zstandard, DEFLATE and LZMA2. Earlier GHXS
+Paired columns compete with and without compact properties. For frames
+up to 128 KiB the encoder also tests extra LZMA2 position and literal
+settings within the same 64 KiB dictionary. This costs additional encoding
+time and requires no new reader. The outer candidates are Zstandard,
+DEFLATE and LZMA2. Earlier GHXS
 versions and optional Brotli compression are excluded. The profile keeps
 the smallest complete candidate tested, restores it, and checks its
 source records before publishing a JSON import. The report's
@@ -30,7 +34,14 @@ Keep the original Psych JSON for independent verification.
 
 ## From a chart to a verified archive
 
-Use fresh output names on a filesystem that supports hard links. The build command accepts Psych JSON or an untrained, non-section-paged GHX base of revision 3 or 4.
+Use fresh output names on a filesystem that supports hard links. The build command accepts Psych JSON or an untrained GHX with base
+revision 1 through 4. For charts saved by the game, use
+`python strict_storage_research.py build song.ghx song.ghxs --engine-v10`.
+The builder independently validates the original archive, then copies each
+decoded note token in section order without a JSON export or intermediate
+paged copy. The ordered source record digest must still match. If requesting
+a record-list review of a GHX input, also supply the original JSON with
+`--source-chart`.
 
 ```sh
 python -m pip install -r requirements-codecs.txt

@@ -114,6 +114,8 @@ def transcript(body, paired, ranked=False):
 
 
 def main(binary):
+    subprocess.run([binary, "triplets"], check=True, timeout=30)
+
     def records(packet, expected=None, mode="notes"):
         args = [binary, str(len(packet)), str(8 << 20), "1000000", "4096",
                 str(8 << 20), "100000", mode]
@@ -192,6 +194,20 @@ def main(binary):
     body = (b'{"metadata":[214,345]}' * 4096) + bytes(range(256))
     for layered in (False, True):
         raw = zframe(body, level=-131072) if layered else body
+        # Exercise all additional LZMA2 settings, including non-winners,
+        # through both existing decoders with only mode and size available.
+        size_prefix = compact.varint(len(raw))
+        lzma2 = 0
+        for mode, payload in metadata.alternatives(raw, extreme=True, allow_brotli=False):
+            if mode != 4:
+                continue
+            assert payload.startswith(size_prefix)
+            stream = io.BytesIO(payload[len(size_prefix):])
+            assert metadata.read_outer(stream, mode, len(raw), len(raw), 4) == raw
+            flags = (mode << 5) | 0x36 | (8 if layered else 0)
+            compare(bound(flags, body, payload), body, budget=max(len(body), len(raw)))
+            lzma2 += 1
+        assert lzma2 >= 9
         for mode in metadata.OUTER_MODES:
             flags = (mode << 5) | 0x36 | (8 if layered else 0)
             if mode:

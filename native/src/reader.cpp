@@ -7,6 +7,7 @@
 #include <deque>
 #include <future>
 #include "limits.hpp"
+#include "note_shape.hpp"
 #include <rapidjson/reader.h>
 #include <rapidjson/memorystream.h>
 #include <openssl/sha.h>
@@ -265,15 +266,42 @@ std::vector<EditOperation> LexicalParser::edits(){
     }
     expect(']');expect('}');space();check(pos==data.size(),"trailing edit data");return result;
 }
-void note_shape(V data) {
+// Fast path for the compact ASCII triplets emitted by the ordinary writer.
+// Typed fields, whitespace, exponents and long numbers keep the full parser.
+bool plain_triplet(V data) {
+    if(data.size()<7 || data.size()>64 || data.front()!='[' || data.back()!=']')return false;
+    std::size_t p=1;
+    // The final bracket is a non-digit sentinel. Never advance past it while
+    // scanning a number, including a minus or a fraction with missing digits.
+    auto digits=[&](){
+        const auto start=p;
+        while(data[p]>='0' && data[p]<='9')++p;
+        return p!=start;
+    };
+    for(unsigned i=0;i<3;++i){
+        if(data[p]=='-')++p;
+        if(data[p]=='0')++p;
+        else if(!digits())return false;
+        if(i!=1 && data[p]=='.'){
+            ++p;
+            if(!digits())return false;
+        }
+        if(data[p]!=(i==2?']':','))return false;
+        ++p;
+    }
+    return p==data.size();
+}
+}
+bool detail::validate_shape(std::string_view data) {
+    if(plain_triplet(data))return true;
     auto n=parse(data);
     check(n.type==Node::Array && n.array.size()>=3 &&
           n.array[0].type==Node::Number && n.array[1].type==Node::Number &&
           n.array[1].text.find_first_of(".eE")==std::string::npos &&
           n.array[2].type==Node::Number,"invalid note fields");
+    return false;
 }
-}
-void validate_note_json(V data) { note_shape(data); }
+void validate_note_json(V data) { detail::validate_shape(data); }
 std::vector<bool> chart_section_layout(V data, std::size_t max_nodes) {
     auto root = parse(data, max_nodes);
     const auto& sections = root.at("song").at("notes");
@@ -296,7 +324,7 @@ void validate_json_object(V data,std::size_t max_nodes) {
 std::vector<EditOperation> parse_edit_plan(V data){
     check(!data.empty() && data.size()<=max_block && data.find('\0')==V::npos,"invalid edit plan extent");
     auto result=LexicalParser(data,4000000).edits();
-    for(const auto& item:result)if(item.kind!=EditOperation::Kind::erase)note_shape(item.note);
+    for(const auto& item:result)if(item.kind!=EditOperation::Kind::erase)validate_note_json(item.note);
     return result;
 }
 Reader::Reader(const std::filesystem::path& path,bool trust_directory,U logical_size):file_(path,std::ios::binary),trusted_directory_(trust_directory) {
@@ -725,7 +753,7 @@ U Reader::visit_block(std::size_t index,const NoteVisitor& visitor,U budget) {
               "invalid note record");
         check(++found<=count && found<=budget,"actual note count exceeds declaration");
         auto note=data.substr(pos,static_cast<std::size_t>(n)); pos+=static_cast<std::size_t>(n);
-        note_shape(note);
+        validate_note_json(note);
         if(visitor) visitor(NoteRecord{static_cast<std::uint32_t>(section),note});
         previous=section;
     }
@@ -801,7 +829,7 @@ U Reader::visit_all_parallel(const NoteVisitor& visitor,U budget,unsigned worker
                 auto section=le(raw,pos,4),n=le(raw,pos+4,4);pos+=8;
                 check(n>0 && n<=max_note && n<=raw.size()-pos &&
                       (!count || section>=previous) && count<frame.count,"invalid parallel record");
-                note_shape(raw.substr(pos,static_cast<std::size_t>(n)));
+                validate_note_json(raw.substr(pos,static_cast<std::size_t>(n)));
                 pos+=static_cast<std::size_t>(n);++count;previous=section;
             }
             check(count==frame.count,"parallel block count mismatch");

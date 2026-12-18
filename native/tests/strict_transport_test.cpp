@@ -1,4 +1,6 @@
 #include "ghx/strict_transport.hpp"
+#include "ghx/reader.hpp"
+#include "../src/note_shape.hpp"
 #include <charconv>
 #include <csignal>
 #include <iostream>
@@ -18,6 +20,22 @@ static std::uint64_t budget(std::string_view input) {
 
 int main(int argc, char** argv) {
     try {
+        if (argc == 2 && std::string_view(argv[1]) == "triplets") {
+            if (!ghx::detail::validate_shape("[0,0,0]") || !ghx::detail::validate_shape("[-1.2,-3,0.05]") ||
+                ghx::detail::validate_shape("[1e3,1,1e-2]") || ghx::detail::validate_shape("[0,0,0,true]"))
+                throw std::runtime_error("unexpected note validation path");
+            for (auto v : {"[0,0,0]", "[-1.2,-3,0.05]", "[1e3,1,1e-2]", "[ 1, 0, 0 ]",
+                           "[1,2,3,true]", "[1,0,3,{\"key\":[]}]"})
+                ghx::validate_note_json(v);
+            for (auto v : {"[]", "[1,2,3,]", "[0,2,-]", "[1,1,0.]", "[1,2,]", "[1,2,3]x]",
+                           "[01,0,0]", "[-00,0,0]", "[.2,0,1]", "[0,1.0,0]", "[1,1e2,0]",
+                           "[0,0,1e]", "[1,2,3,{\"k\":1,\"k\":1}]"}) {
+                try { ghx::validate_note_json(v); }
+                catch (const std::runtime_error&) { continue; }
+                throw std::runtime_error("invalid note admitted");
+            }
+            return 0;
+        }
         if (argc != 3 && argc != 7 && argc != 8) throw std::runtime_error("expected two or six budgets and optional mode");
 #ifdef _WIN32
         if (_setmode(_fileno(stdin), _O_BINARY) == -1 || _setmode(_fileno(stdout), _O_BINARY) == -1)

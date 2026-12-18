@@ -34,6 +34,7 @@ import ordinal_index_research as old
 import strict_columns_research as columns
 import strict_metadata_research as metadata
 import strict_envelope_research as envelope
+import validate_ghx
 import validate_paged
 
 MAGIC = b'GHXS\x01'
@@ -654,6 +655,9 @@ def pack(source, destination, max_notes=ghx.DEFAULT_LIMIT, *, ghxs=True, level=1
                 opts = dict(tokens=True, slim=True, dense=fmt >= _PAIRED)
                 unranked = evaluate(fmt, False, **opts)
                 evaluate(fmt, True, prior_digest=unranked, **opts)
+                if fmt >= _PAIRED:
+                    unranked = evaluate(fmt, False, tokens=True, slim=True)
+                    evaluate(fmt, True, tokens=True, slim=True, prior_digest=unranked)
         else:
             offer(view.reader.file, length, int(ghxs), view.archive_hash, min(level, 3) if fast else level)
         if optimize and not fast and not engine_v10:
@@ -799,10 +803,22 @@ def _candidate(source, path, max_notes, align_rows, packing, initial, *, json_in
         if json_input:
             src = stack.enter_context(open(source, encoding='utf-8', newline=''))
         else:
-            reader = stack.enter_context(paged.PagedReader(source))
-            require(reader.base_revision in (3, 4), 'explicit source requires an untrained paged GHX')
+            # Portable authoring uses revision 1. Small indexed desktop
+            # charts use revision 2. Neither needs a paged or JSON copy.
+            with open(source, 'rb') as probe:
+                require(initial == old.signature_fd(probe.fileno()), 'source identity changed')
+                magic, revision = ghx.HEADER.unpack(ghx.exact_read(probe, ghx.HEADER.size))
+            require(magic == b'GHX1', 'expected an ordinary GHX source')
+            flat = revision in (1, 2)
+            if flat:
+                reader = stack.enter_context(ghx.Reader(source))
+                blocks = len(reader.offsets)
+            else:
+                reader = stack.enter_context(paged.PagedReader(source))
+                require(reader.base_revision in (3, 4), 'explicit source requires an untrained GHX')
+                page_rows = reader.page_rows
+                blocks = reader.block_count
             src = reader.file
-            page_rows = reader.page_rows
         require(initial == old.signature_fd(src.fileno()), 'source identity changed')
         out = stack.enter_context(path.open('xb'))
         pages = stack.enter_context(tempfile.TemporaryFile(dir=path.parent))
@@ -852,11 +868,14 @@ def _candidate(source, path, max_notes, align_rows, packing, initial, *, json_in
         else:
             # First validate the complete source using the independent
             # decoder. Read each block anew for actual encoding.
-            checked = validate_paged.validate(source, max_notes, reuse_decoded_blocks=False,
-                                              cache_note_checks=True)
+            if flat:
+                checked = validate_ghx.validate(source, max_notes, reuse_decoded_blocks=False)
+            else:
+                checked = validate_paged.validate(source, max_notes, reuse_decoded_blocks=False,
+                                                  cache_note_checks=True)
             require(initial == old.signature_fd(src.fileno()) == old.signature_path(source),
                     'source identity changed')
-            for i in range(reader.block_count):
+            for i in range(blocks):
                 tag, rows, size, digest, payload = reader.block_payload(i)
                 block = reader.decode_payload(tag, payload, size)
                 require(len(block) == size and ghx.digest(block) == digest, 'source block digest')
@@ -872,7 +891,7 @@ def _candidate(source, path, max_notes, align_rows, packing, initial, *, json_in
                 if not align_rows:
                     flush()
                     window_bytes = 0
-            chart = reader.root_chart
+            chart = reader.chart if flat else reader.root_chart
         flush()
         if not json_input:
             require(checked['actual_notes'] == total == reader.total
@@ -894,7 +913,7 @@ def _candidate(source, path, max_notes, align_rows, packing, initial, *, json_in
 def build(source, destination, max_notes=ghx.DEFAULT_LIMIT, *, ghxs=True, level=19,
           align_rows=0, packing=None, expected=None, derive_digests=False, single_hash=False,
           decimal_columns=False, maximum=False, fast=False, engine_v10=False, wr_list=False, source_chart=None):
-    """Build verified v6 storage from Psych JSON or an untrained paged GHX.
+    """Build verified v6 storage from Psych JSON or an ordinary untrained GHX.
 
     An optional digest is over ordered (<II>, note bytes) records. Check it
     before installing the result, including when input and output share a disk.
