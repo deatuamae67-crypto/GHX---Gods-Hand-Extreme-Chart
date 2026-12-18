@@ -456,16 +456,20 @@ def _equal_prefix(left, right, length):
 
 def pack(source, destination, max_notes=ghx.DEFAULT_LIMIT, *, ghxs=True, level=19,
          optimize=False, try_columns=False, derive_digests=False, single_hash=False, decimal_columns=False,
-         maximum=False, fast=False, _inspect=None):
+         maximum=False, fast=False, engine_v10=False, _inspect=None):
     """Compare actual bytes, then independently admit the complete winner before publication."""
     dest = _destination(source, destination)
-    require(type(ghxs) is bool and type(optimize) is bool and (ghxs or not optimize), 'storage mode')
+    require(type(ghxs) is bool and type(optimize) is bool and type(engine_v10) is bool, 'storage mode')
+    require(ghxs or not (optimize or engine_v10), 'optimization and engine v10 require GHXS')
     require(type(try_columns) is bool and (not try_columns or optimize), 'column storage mode')
     require(type(derive_digests) is bool and (not derive_digests or optimize), 'compact storage mode')
     require(type(single_hash) is bool and (not single_hash or optimize), 'single hash storage mode')
     require(type(decimal_columns) is bool and (not decimal_columns or optimize), 'decimal column mode')
     require(type(maximum) is bool and (not maximum or optimize), 'maximum storage mode')
     require(type(fast) is bool and (not fast or (optimize and not maximum)), 'fast storage mode')
+    require(not engine_v10 or
+            (optimize and not (maximum or fast or derive_digests or single_hash or decimal_columns)),
+            'engine v10 selects its own GHXS projection set')
     decimal_columns = decimal_columns or maximum or fast
     single_hash = single_hash or decimal_columns
     derive_digests = derive_digests or single_hash
@@ -479,6 +483,7 @@ def pack(source, destination, max_notes=ghx.DEFAULT_LIMIT, *, ghxs=True, level=1
         trial = Path(tmp) / 'trial'
         restored = Path(tmp) / 'restored.ghxo'
         length = view.archive_size if ghxs else original['total_bytes']
+        projection_limit = length
         results = []
         winner = None
         stopped = repeated_inner = reused_projections = 0
@@ -512,7 +517,7 @@ def pack(source, destination, max_notes=ghx.DEFAULT_LIMIT, *, ghxs=True, level=1
                         header = MAGICS[fmt-1] + bytes((flags,)) + view.record_hash
                     out.write(header + hashlib.sha256(header + digest).digest())
                 if encoded is None:
-                    if (maximum or fast) and winner and size > 128 << 10:
+                    if (maximum or fast or engine_v10) and winner and size > 128 << 10:
                         limit = winner[0] - (preference >= winner[1])
                         if not _bounded_frame(src, out, size, candidate_level, limit):
                             stopped += 1
@@ -549,7 +554,7 @@ def pack(source, destination, max_notes=ghx.DEFAULT_LIMIT, *, ghxs=True, level=1
 
         def evaluate(fmt, ranked, tokens=False, prior_digest=None, *, reuse=None, slim=False, dense=False,
                      quick=False):
-            nonlocal repeated_inner, reused_projections, quick_layer_fits
+            nonlocal repeated_inner, reused_projections, quick_layer_fits, projection_limit
             if slim:
                 tested.add((fmt, ranked, dense))
             target = Path(tmp)/'slim' if slim else scratch
@@ -579,8 +584,12 @@ def pack(source, destination, max_notes=ghx.DEFAULT_LIMIT, *, ghxs=True, level=1
                         _project(view.reader, body, fmt, ranked, tokens, plain=plain, hashed=hashed,
                                  slim=slim, dense=dense)
                 extent = body.tell()
-                if fmt >= 3 and extent > length:
+                if fmt >= 3 and extent > length and not engine_v10:
                     return None
+                if engine_v10:
+                    # The engine needs v10 even when a projection is larger
+                    # than the original. Budget the actual bytes for replay.
+                    projection_limit = max(projection_limit, extent)
                 digest = old.fingerprint(body)
                 if digest == prior_digest:
                     return digest
@@ -595,7 +604,7 @@ def pack(source, destination, max_notes=ghx.DEFAULT_LIMIT, *, ghxs=True, level=1
                         src.seek(0)
                         for mode, encoded in metadata.alternatives(ghx.exact_read(src, size),
                                                                    extreme=fmt >= _PAIRED and not quick,
-                                                                   fast=quick):
+                                                                   fast=quick, allow_brotli=not engine_v10):
                             offer(src, size, fmt, digest, None, ranked, inner_level, True, mode, encoded,
                                   slim=slim, dense=dense, align_bytes=align_bytes)
 
@@ -635,8 +644,19 @@ def pack(source, destination, max_notes=ghx.DEFAULT_LIMIT, *, ghxs=True, level=1
                 target.replace(retained)
             return digest
 
-        offer(view.reader.file, length, int(ghxs), view.archive_hash, min(level, 3) if fast else level)
-        if optimize and not fast:
+        if engine_v10:
+            # Compare only streams accepted by the desktop reader. Always
+            # try independent frames, even if a layered trial hits the 1 MiB cap.
+            formats = [4, 7, _PAIRED]
+            if view.blocks > 1:
+                formats.extend((5, _LAYERED_DECIMAL, _LAYERED_PAIRED))
+            for fmt in formats:
+                opts = dict(tokens=True, slim=True, dense=fmt >= _PAIRED)
+                unranked = evaluate(fmt, False, **opts)
+                evaluate(fmt, True, prior_digest=unranked, **opts)
+        else:
+            offer(view.reader.file, length, int(ghxs), view.archive_hash, min(level, 3) if fast else level)
+        if optimize and not fast and not engine_v10:
             formats = list(range(2, 6 if derive_digests else 4 if try_columns else 3))
             if decimal_columns:
                 formats.extend((7, _LAYERED_DECIMAL))
@@ -707,10 +727,12 @@ def pack(source, destination, max_notes=ghx.DEFAULT_LIMIT, *, ghxs=True, level=1
         trials = [item for _, item in sorted(results, key=lambda pair: pair[0])]
         best = min(trials, key=lambda row: row['stored_bytes'])
         require(winner[0] == best['stored_bytes'] == stored.stat().st_size, 'storage trial accounting')
+        if engine_v10:
+            require(best['ghxs_version'] == 10 and best['outer_mode'] in (0, 2, 4), 'engine v10 output')
         projected = best['ghxs_version'] >= 2
         # Both the projected bytes and the regenerated file are bounded.
         # A rebuilt index or chart envelope may grow relative to the source.
-        limit = length
+        limit = projection_limit
         if ghxs:
             limit += 256 + 25 * view.entries
             if projected:
@@ -729,10 +751,12 @@ def pack(source, destination, max_notes=ghx.DEFAULT_LIMIT, *, ghxs=True, level=1
         view._stable()
         require(view.source_signature == old.signature_path(source), 'archive changed during storage')
         os.link(stored, dest)
-    return dict(report, **best, original_bytes=original['total_bytes'], rebuilt_index=ghxs,
-                trials=trials, stopped_trials=stopped, repeated_inner_frames=repeated_inner,
-                reused_projections=reused_projections, fast=fast,
-                saved_vs_baseline=trials[0]['stored_bytes']-best['stored_bytes'])
+    result = dict(report, **best, original_bytes=original['total_bytes'], rebuilt_index=ghxs,
+                  trials=trials, stopped_trials=stopped, repeated_inner_frames=repeated_inner,
+                  reused_projections=reused_projections, fast=fast)
+    metric = 'saved_vs_first_v10_trial' if engine_v10 else 'saved_vs_baseline'
+    result[metric] = trials[0]['stored_bytes'] - best['stored_bytes']
+    return result
 
 
 def exact_frames(count, raw):
@@ -869,7 +893,7 @@ def _candidate(source, path, max_notes, align_rows, packing, initial, *, json_in
 
 def build(source, destination, max_notes=ghx.DEFAULT_LIMIT, *, ghxs=True, level=19,
           align_rows=0, packing=None, expected=None, derive_digests=False, single_hash=False,
-          decimal_columns=False, maximum=False, fast=False, wr_list=False, source_chart=None):
+          decimal_columns=False, maximum=False, fast=False, engine_v10=False, wr_list=False, source_chart=None):
     """Build verified v6 storage from Psych JSON or an untrained paged GHX.
 
     An optional digest is over ordered (<II>, note bytes) records. Check it
@@ -882,9 +906,12 @@ def build(source, destination, max_notes=ghx.DEFAULT_LIMIT, *, ghxs=True, level=
         require(isinstance(expected, str) and len(expected) == 64
                 and all(c in '0123456789abcdef' for c in expected.lower()), 'trusted digest')
     require(type(fast) is bool and (not fast or (ghxs and not maximum)), 'fast storage mode')
+    require(type(engine_v10) is bool and (not engine_v10 or
+            (ghxs and not (maximum or fast or derive_digests or single_hash or decimal_columns)
+             and packing in (None, 'columns-literal'))), 'engine v10 requires GHXS with literal columns')
     auto_frames = maximum and not align_rows and packing is None
     if packing is None:
-        packing = 'columns-literal' if decimal_columns or maximum or fast else 'standard'
+        packing = 'columns-literal' if decimal_columns or maximum or fast or engine_v10 else 'standard'
     initial = old.signature_path(source)
     with tempfile.TemporaryDirectory(prefix='.ghxs-build-', dir=dest.parent) as tmp:
         path, stored = Path(tmp) / 'archive.ghxo', Path(tmp) / 'stored'
@@ -923,7 +950,7 @@ def build(source, destination, max_notes=ghx.DEFAULT_LIMIT, *, ghxs=True, level=
             data = pack(path, target, max_notes, ghxs=ghxs, level=level, optimize=ghxs,
                         try_columns=ghxs and mode.startswith('columns'), derive_digests=derive_digests,
                         single_hash=single_hash, decimal_columns=decimal_columns, maximum=maximum,
-                        fast=fast, _inspect=inspect)
+                        fast=fast, engine_v10=engine_v10, _inspect=inspect)
             path.unlink()
             require(data['record_sha256'] == original['record_sha256']
                     and data['explicit_ids'] == original['notes']
@@ -1036,10 +1063,15 @@ def main():
                         help='compare a low-level v1 baseline with a reduced set of v10 trials')
     search.add_argument('--maximum', action='store_true',
                         help='try GHXS v8-v10 and, for automatic build layouts, exact frame sizes for small alphabets')
+    search.add_argument('--engine-v10', action='store_true',
+                        help='build a GHXS v10 transport for the full desktop reader, without optional Brotli')
     parser.add_argument('--wr-list', action='store_true',
                         help='build only, verify WR list v1.0 individual data before publication')
     parser.add_argument('--source-chart', type=Path, help='original Psych JSON for a WR build from GHX')
     args = parser.parse_args()
+    if args.engine_v10 and (args.action != 'build' or args.format != 'ghxs' or args.columns or args.compact
+                            or args.single_hash or args.decimal_columns or args.packing not in (None, 'columns-literal')):
+        parser.error('--engine-v10 selects literal columns and its own projection set for GHXS build')
     if (args.wr_list or args.source_chart) and args.action != 'build':
         parser.error('--wr-list and --source-chart apply to build')
     if (args.compact or args.single_hash or args.decimal_columns or args.maximum) and (args.action not in ('build', 'optimize') or args.format != 'ghxs'):
@@ -1060,7 +1092,8 @@ def main():
         result = build(args.source, args.destination, level=args.level, align_rows=args.align_rows,
                        packing=args.packing, expected=args.expected_sha256, derive_digests=args.compact,
                        single_hash=args.single_hash, decimal_columns=args.decimal_columns,
-                       maximum=args.maximum, fast=args.fast, wr_list=args.wr_list, source_chart=args.source_chart, **settings)
+                       maximum=args.maximum, fast=args.fast, engine_v10=args.engine_v10,
+                       wr_list=args.wr_list, source_chart=args.source_chart, **settings)
     elif args.action == 'unpack':
         result = unpack(args.source, args.destination, max_archive_bytes=args.max_archive_bytes, **settings)
     else:

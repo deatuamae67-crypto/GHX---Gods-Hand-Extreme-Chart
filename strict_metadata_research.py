@@ -62,7 +62,7 @@ def decode(data, limit):
     return bytes(chart)
 
 
-def alternatives(data, *, extreme=False, fast=False):
+def alternatives(data, *, extreme=False, fast=False, allow_brotli=True):
     """Offer bounded, ordinary compressed bytes including their length code."""
     require(0 < len(data) <= MAX_OUTER, 'outer byte budget')
     head = varint(len(data))
@@ -84,6 +84,8 @@ def alternatives(data, *, extreme=False, fast=False):
             wire = lzma.compress(data, format=lzma.FORMAT_RAW, filters=filters)
             if len(wire) <= len(data):
                 yield 4, head+wire
+    if not allow_brotli:
+        return
     try:
         bound, compress, *_ = codecs.brotli()
     except RuntimeError:
