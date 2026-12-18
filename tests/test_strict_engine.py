@@ -45,6 +45,32 @@ class EngineTransport(unittest.TestCase):
             self.assertEqual(next(records)[1][3], {"v": []})
             self.assertEqual(list(records), [])
 
+    def test_ordinary_editor_archives_without_json_or_paged_copy(self):
+        for indexed in (False, True):
+            source = self.root / f"authored-{indexed}.ghx"
+            ghx.pack(self.src, source, "fast", block_size=110, indexed=indexed, compressed_manifest=True)
+            digest = storage.validate_ghx.validate(source)["record_sha256"]
+            with patch.object(storage.paged, "convert", side_effect=AssertionError), \
+                 patch.object(ghx, "parse_chart", side_effect=AssertionError):
+                data = storage.build(source, self.dest, len(self.notes), expected=digest, engine_v10=True)
+            self.assertEqual(data["record_sha256"], digest)
+            self.assertEqual(data["explicit_ids"], len(self.notes))
+            self.assertGreater(data["blocks"], 1)
+            with storage.open_view(self.dest, len(self.notes)) as view, ghx.Reader(source) as reader:
+                records = view.snapshot(4 << 20)
+                self.assertEqual(view.reader.root_chart, reader.chart)
+                self.assertEqual([(i, ghx.decode_json(bytes(raw))) for i, raw in
+                                  (records.at(n) for n in range(len(self.notes)))], list(reader.records()))
+            self.dest.unlink()
+            with self.assertRaises(ValueError):
+                storage.build(source, self.dest, len(self.notes) - 1, engine_v10=True)
+            broken = bytearray(source.read_bytes())
+            broken[ghx.HEADER.size + ghx.BLOCK.size - 1] ^= 1
+            source.write_bytes(broken)
+            with self.assertRaises(ValueError):
+                storage.build(source, self.dest, engine_v10=True)
+            self.assertFalse(self.dest.exists())
+
     def test_digest_slots_and_fallback(self):
         digest = hashlib.sha256()
         for note in self.notes:

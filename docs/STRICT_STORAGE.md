@@ -34,7 +34,14 @@ Keep the original Psych JSON for independent verification.
 
 ## From a chart to a verified archive
 
-Use fresh output names on a filesystem that supports hard links. The build command accepts Psych JSON or an untrained, non-section-paged GHX base of revision 3 or 4.
+Use fresh output names on a filesystem that supports hard links. The build command accepts Psych JSON or an untrained GHX with base
+revision 1 through 4. For charts saved by the game, use
+`python strict_storage_research.py build song.ghx song.ghxs --engine-v10`.
+The builder independently validates the original archive, then copies each
+decoded note token in section order without a JSON export or intermediate
+paged copy. The ordered source record digest must still match. If requesting
+a record-list review of a GHX input, also supply the original JSON with
+`--source-chart`.
 
 ```sh
 python -m pip install -r requirements-codecs.txt
