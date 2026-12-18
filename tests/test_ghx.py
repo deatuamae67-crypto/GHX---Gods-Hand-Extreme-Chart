@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import ghx
 import validate_ghx
@@ -50,6 +51,29 @@ class GHXTests(unittest.TestCase):
                 ghx.decompress(21, packet[:-1], len(raw))
         codec, payload = ghx.compress(raw, "max")
         self.assertLessEqual(len(payload), 5 + min(map(len, streams)))
+        self.assertEqual(ghx.decompress(codec, payload, len(raw)), raw)
+
+    def test_max_compares_the_complete_lzma_packet(self):
+        # A short stream can beat DEFLATE by fewer than five bytes.
+        # Look for that boundary with the platform's installed codecs.
+        raw = b""
+        for i in range(16):
+            token = b"[%d,%d,0]" % (43 * i, i % 4)
+            raw += ghx.RECORD.pack(0, len(token)) + token
+            with patch.object(ghx.ghx_lzma, "short_columns", return_value=()):
+                previous = ghx.compress(raw, "max")
+            columns = ghx.ghx_columns.transform(raw)
+            size = min(map(len, ghx.ghx_lzma.short_columns(columns)))
+            if size < len(previous[1]) < size + 5:
+                self.assertEqual(ghx.compress(raw, "max"), previous)
+                return
+        self.fail("no fixture exercised a change of winner after framing")
+
+    def test_v38_keeps_its_historical_candidate_set(self):
+        token = b"[21,2,0]"
+        raw = ghx.RECORD.pack(0, len(token)) + token
+        with patch.object(ghx.ghx_lzma, "short_columns", side_effect=AssertionError):
+            codec, payload = ghx.compress(raw, "v38-absolute")
         self.assertEqual(ghx.decompress(codec, payload, len(raw)), raw)
 
     def test_empty_chart(self):

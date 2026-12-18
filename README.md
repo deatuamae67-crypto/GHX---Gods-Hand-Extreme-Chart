@@ -538,6 +538,10 @@ See [NATIVE_EDIT.md](docs/NATIVE_EDIT.md).
 
 Codec 30 adds exact higher-order and adaptive numerical prediction to
 Absolute. Use `v38-absolute` to retain the previous candidate set.
+Both Python and C++ preserve that historical search. Only current
+`max` and `absolute` try the extra short-column LZMA2 settings.
+The codec 21 mode byte and four-byte column length both count toward
+the candidate size.
 See [PREDICTOR_CODEC.md](docs/PREDICTOR_CODEC.md).
 
 ### Grouped directories (v0.40)
