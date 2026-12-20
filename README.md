@@ -8,6 +8,8 @@ GHX preserves one explicit serialized note record per original note, including i
 
 The [strict storage and ordinal access experiments](docs/STRICT_STORAGE.md) cover GHXO v6, GHXS v1–v10, joint page and block selection, and bounded direct lookup in Python and C++ after a full audit. For strict JSON import, compare `strict_storage_research.py build song.json song.ghxs --fast --wr-list` with `--maximum` on a fresh output path. The two searches verify every explicit ID and compare the result to the original source.
 
+The [sequential compression experiment](docs/CHORD_STREAM.md) compares ordered chord masks and individual rows under a continuous context mixer. The experimental `.ghcm` file restores to an indexed `.ghx` with `python chord_stream_research.py to-ghx song.ghcm song.ghx`. See the measured gains, counterexamples and resource limits before choosing a storage format.
+
 The maintainer reports format acceptance by the FNF Note World Record List. For each chart, run the [v1.0 data and submission checks](docs/WR_LIST.md) with the original Psych JSON. List staff decide eligibility for each submission.
 
 The [native GHXS v10 reader](docs/NATIVE_STRICT_ENVELOPE.md) restores ordered records and a bounded gameplay cache. Compare its digest with an independent source. The Python verifier also checks original note bytes and submission data.
