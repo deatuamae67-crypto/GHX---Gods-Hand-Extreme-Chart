@@ -12,7 +12,7 @@ Validate the archive with `ghx-native validate song.ghx` and compare the notes a
 
 ## How a block is selected
 
-The normal pack command targets GHX1 revision 2 with a 2 MiB raw block size. For an exceptional decimal outside the exact index bounds, ordinary flat CLI packing falls back to revision 1. This preserves the note and permits sequential reading. Explicit `--indexed` requires representable bounds and fails cleanly if unavailable. Exact temporal bounds include positive sustain endpoints. Every physical block retains its SHA-256 digest. The writer compares plain and DEFLATE-compressed manifest sizes including the length prefix. The result remains seekable and editable. Existing profile arguments are accepted for older scripts, comparisons and explicit layout control.
+The normal pack command targets GHX1 revision 2 with a 2 MiB raw block size. For an exceptional decimal outside the exact index bounds, ordinary flat CLI packing falls back to revision 1. This preserves the note and permits sequential reading. Explicit `--indexed` requires representable bounds and fails cleanly if unavailable. Advanced native paged layouts such as `--page-rows` retain their original opt-in `--indexed` flag. Exact temporal bounds include positive sustain endpoints. Every physical block retains its SHA-256 digest. The writer compares plain and DEFLATE-compressed manifest sizes including the length prefix. The result remains seekable and editable. Existing profile arguments are accepted for older scripts, comparisons and explicit layout control.
 
 - Compare stored bytes, direct Zstandard and predictive columns. Small blocks also compete with DEFLATE and raw LZMA2. Highly compressible direct streams can bypass the column search.
 - For less predictable data, try a compact directory with independently coded fields. Short columns compete across fixed-width and byte-plane representations with four prediction orders. Short timestamp streams can also isolate exceptional residuals. Long columns use timestamp deltas and lane or sustain XOR. The binary search is capped at 2 MiB and 131,072 rows. It retains a close Zstandard winner to limit reconstruction cost.
@@ -42,10 +42,10 @@ The two readers below opened the **same 693-byte automatic file**. Each result i
 
 | Operation | Baseline | Updated |
 |---|---:|---:|
-| Record scan | 123.10 ms | 79.05 ms |
-| Verified temporal open | 188.34 ms | 149.37 ms |
-| First 100 ms query | 193.85 ms | 161.24 ms |
-| Median subsequent 100 ms query | 58.38 ms | 0.076 ms |
+| Record scan | 69.35 ms | 48.45 ms |
+| Verified temporal open | 122.55 ms | 92.10 ms |
+| First 100 ms query | 122.58 ms | 101.30 ms |
+| Median subsequent 100 ms query | 41.97 ms | 0.085 ms |
 | Charged cache | 9,830,880 B | 10,330,581 B |
 
 Results vary with hardware, CPU load and data. For an independent Python size and throughput comparison on your own source, use `python benchmark.py song.json --profiles auto balanced absolute`. All three use the same block target and indexed metadata for this comparison. Historical exhaustive encoding can take a long time.

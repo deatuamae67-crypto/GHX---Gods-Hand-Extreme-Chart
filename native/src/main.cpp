@@ -514,7 +514,11 @@ int main(int argc,char** argv) {
             }
             const bool require_index=options.indexed;
             if(options.profile==ghx::CompressionProfile::automatic) {
-                options.indexed=true;
+                // Explicit paged layouts keep their original opt-in index.
+                // A plain paged archive cannot be used to build a GHXI tree.
+                const bool paged=options.page_rows || options.section_rows || train ||
+                                 compare_layouts || !section_targets.empty() || !group_targets.empty();
+                if(!paged)options.indexed=true;
                 options.compressed_manifest=true;
                 if(!explicit_size)options.block_size=2u<<20;
             }
