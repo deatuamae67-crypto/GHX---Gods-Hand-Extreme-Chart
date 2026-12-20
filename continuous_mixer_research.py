@@ -66,9 +66,10 @@ class Coder:
                 keys.extend(self.lanes[-k] for k in (1, 4, 8, 16, 32))
         bases = [((k * 2654435761 + (field * 16 + i) * 2246822519) & _MASK) >> 14
                  for i, k in enumerate(keys)]
-        weights = self.weights.get(field)
+        shape = field, len(keys)
+        weights = self.weights.get(shape)
         if weights is None:
-            weights = self.weights[field] = [256 // len(keys)] * len(keys)
+            weights = self.weights[shape] = [256 // len(keys)] * len(keys)
         lo, hi, code = self.low, self.high, self.code
         zeros, ones = self.zeros, self.ones
         prefix = 1

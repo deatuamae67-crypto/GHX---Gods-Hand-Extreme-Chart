@@ -83,7 +83,7 @@ class _Writer:
         self.buffered = self.mask = self.timestamps = 0
 
     def add(self, section, note, token):
-        match = _COMPACT.match(token)
+        match = _COMPACT.match(token) if 0 <= note[1] < 8 else None
         if not match:
             self.flush()
             _put(self.coder, SECTION, section - self.section)
@@ -178,6 +178,63 @@ class _Audit:
                     timestamps=timestamps, archive_bytes=size)
 
 
+def _skeleton(source, emit):
+    """Write normalized metadata incrementally. Never retain all source sections."""
+    stream = ghx.JSONStream(source)
+    budget = ghx.manifest_budget()
+    meta = bytearray()
+
+    def put(data):
+        require(len(data) <= budget - len(meta), 'metadata budget')
+        meta.extend(data)
+
+    def obj(level, index=None):
+        put(b'{')
+        first = True
+
+        def member(key):
+            nonlocal first
+            if not first:
+                put(b',')
+            first = False
+            put(ghx.encode_json(key).encode('utf-8'))
+            put(b':')
+            if level == 0 and key == 'song':
+                obj(1)
+            elif level == 1 and key == 'notes':
+                def section(i):
+                    if i:
+                        put(b',')
+                    obj(2, i)
+                put(b'[')
+                stream.array(section)
+                put(b']')
+            elif level == 2 and key == 'sectionNotes':
+                def note(_):
+                    value, text = stream.value(ghx.MAX_NOTE, with_text=True)
+                    ghx.validate_note(value)
+                    emit(index, value, text)
+                put(b'[]')
+                stream.array(note)
+            else:
+                value = stream.value(budget - len(meta))
+                wr_list.metadata({key: value})
+                put(ghx.encode_json(value).encode('utf-8'))
+
+        # JSONStream.object still enforces unique keys. Its member callback
+        # returns None so completed subtrees are released immediately.
+        keys = stream.object(member)
+        if level == 0:
+            require('song' in keys, 'missing song')
+        if level == 1:
+            require('notes' in keys, 'missing song.notes')
+        put(b'}')
+
+    obj(0)
+    require(not stream.peek(), 'trailing JSON')
+    return bytes(meta)
+
+
 def _scan(source, max_notes, max_bytes, writer=None):
     audit = _Audit(max_notes, max_bytes)
     identity = signature_path(source)
@@ -190,11 +247,9 @@ def _scan(source, max_notes, max_bytes, writer=None):
 
     with open(source, encoding='utf-8', newline='') as f:
         require(identity == signature_fd(f.fileno()), 'source changed')
-        chart = ghx.parse_chart(f, emit, raw_notes=True)
+        meta = _skeleton(f, emit)
         require(identity == signature_fd(f.fileno()) == signature_path(source), 'source changed')
-    wr_list.chart_events(chart)
-    meta = ghx.encode_json(chart).encode('utf-8')
-    require(audit.count and len(meta) <= ghx.manifest_budget(), 'empty chart or metadata budget')
+    require(audit.count, 'empty chart')
     return audit, meta, identity
 
 
@@ -437,7 +492,7 @@ def main():
         else:
             result = verify(a.input, a.source, **limits)
     except (ValueError, OSError, OverflowError) as error:
-        parser.error(str(error))
+        parser.error(ascii(str(error)))
     print(json.dumps(result, sort_keys=True))
 
 

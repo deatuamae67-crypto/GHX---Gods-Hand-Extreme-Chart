@@ -1,7 +1,8 @@
 """One ordered unit per occurrence, including duplicates and unsorted chords."""
 import hashlib
-from io import BytesIO
+from io import BytesIO, StringIO
 from pathlib import Path
+import os
 import random
 import tempfile
 import unittest
@@ -161,6 +162,53 @@ class ChordStream(unittest.TestCase):
         self.assertEqual((result['actual_notes'], result['record_sha256']), (4, digest))
         with self.assertRaises(FileExistsError):
             lab.to_ghx(self.arc, dest, profile='fast')
+
+    def test_aggregate_metadata_budget_stops_before_later_notes(self):
+        sections = ','.join('{"sectionNotes":[]}' for _ in range(5000))
+        data = '{"song":{"notes":[' + sections + ',{"sectionNotes":[[1,2,0]]}]}}'
+        stream = StringIO(data)
+        with patch.dict(os.environ, {'GHX_MAX_MANIFEST_BYTES': '100'}):
+            with self.assertRaisesRegex(ValueError, 'metadata budget'):
+                lab._skeleton(stream, lambda *_: self.fail('read past metadata budget'))
+            self.assertLess(stream.tell(), len(data))
+        text = '{"before":0,"song":{"bpm":120.50,"notes":[{},{"sectionNotes":[[0,0,0]]}]},"after":1}'
+        expected = ghx.parse_chart(StringIO(text), lambda *_: None)
+        raw = ghx.encode_json(expected).encode()
+        with patch.dict(os.environ, {'GHX_MAX_MANIFEST_BYTES': str(len(raw))}):
+            self.assertEqual(lab._skeleton(StringIO(text), lambda *_: None), raw)
+        with patch.dict(os.environ, {'GHX_MAX_MANIFEST_BYTES': str(len(raw) - 1)}):
+            with self.assertRaises(ValueError):
+                lab._skeleton(StringIO(text), lambda *_: None)
+
+    def test_compact_higher_lanes_use_literals(self):
+        digest = self.write([[b'[7,8,2]', b'[7,10,2]', b'[7,255,1]', b'[7,256,1]']])
+        for layout in (True, False):
+            result = lab.pack(self.src, self.arc, chords=layout)
+            self.assertEqual(result['record_sha256'], digest)
+            self.assertEqual(result['timestamps'], 4)
+            self.arc.unlink()
+
+    def test_cli_escapes_control_characters(self):
+        err = StringIO()
+        with patch('sys.argv', ['tool', 'verify', 'test.ghcm']), patch('sys.stderr', err), \
+                patch.object(lab, 'verify', side_effect=ValueError('bad key: \x1b[2J')):
+            with self.assertRaises(SystemExit):
+                lab.main()
+        self.assertNotIn('\x1b', err.getvalue())
+        self.assertIn('\\x1b', err.getvalue())
+
+    def test_context_shape_switches(self):
+        buf = BytesIO()
+        model = Coder(buf)
+        cases = [(3, None), (1, 7), (0, None), (15, 15)]
+        for value, mask in cases:
+            model.byte(5, value, mask=mask)
+        model.finish()
+        buf.seek(0)
+        model = Coder(buf, reading=True)
+        for value, mask in cases:
+            self.assertEqual(model.byte(5, mask=mask), value)
+        model.finish()
 
     def test_continuous_range_stream_and_large_header_integers(self):
         for n in (0, 127, 128, 11_440_000_000_000_000_000, (1 << 128) - 1):
