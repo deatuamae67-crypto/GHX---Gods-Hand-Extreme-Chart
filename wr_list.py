@@ -178,6 +178,16 @@ def check_submission(doc, count, sha256):
         require(doc['chart_sha256'] == sha256, 'chart SHA-256 mismatch')
 
 
+def individual_note(note):
+    # ghx.parse_chart has checked the required numeric fields already.
+    require(3 <= len(note) <= 4 and note[1] >= 0 and note[2] >= 0 and
+            math.isfinite(note[0]) and math.isfinite(note[2]), 'invalid individual note or legacy event')
+    if len(note) == 4:
+        kind = note[3]
+        require(kind is None or isinstance(kind, (str, bool)), 'unsupported note payload')
+        require(key(kind) not in COUNT_COMMANDS, 'forbidden note type')
+
+
 class Review:
     """One bounded streaming pass in lockstep with the independent slot scan."""
 
@@ -190,13 +200,7 @@ class Review:
         self.ordered = True
 
     def note(self, section, note):
-        # ghx.parse_chart has checked the required numeric fields already.
-        require(3 <= len(note) <= 4 and note[1] >= 0 and note[2] >= 0 and
-                math.isfinite(note[0]) and math.isfinite(note[2]), 'invalid individual note or legacy event')
-        if len(note) == 4:
-            kind = note[3]
-            require(kind is None or isinstance(kind, (str, bool)), 'unsupported note payload')
-            require(key(kind) not in COUNT_COMMANDS, 'forbidden note type')
+        individual_note(note)
         if self.last is not None and note[0] < self.last:
             self.ordered = False
         self.last = note[0]
