@@ -143,12 +143,62 @@ U get32(V s,std::size_t p) {
     U n=0; for(unsigned i=0;i<4;++i) n|=U(static_cast<unsigned char>(s[p+i]))<<(8*i);
     return n;
 }
-using Block=std::shared_ptr<const std::string>;
+// Keep exact bounds for small runs of consecutive records in a decoded
+// cache entry. Both ordered and unsorted queries retain physical order.
+struct RangeGroup {
+    std::size_t offset,stop,prefix_end;
+    Time low,high,end;
+};
+struct DecodedBlock {
+    std::string bytes;
+    U rows=0;
+    bool ordered=true;
+    std::vector<RangeGroup> groups;
+
+    std::size_t summarize(std::size_t budget) {
+        constexpr std::size_t width=128;
+        const auto count=static_cast<std::size_t>((rows+width-1)/width);
+        if(count<2 || count>budget/sizeof(RangeGroup))return 0;
+        std::vector<RangeGroup> result;
+        result.reserve(count);
+        if(result.capacity()>budget/sizeof(RangeGroup))return 0;
+        std::size_t charge=result.capacity()*sizeof(RangeGroup),p=0;
+        V raw(bytes);
+        for(std::size_t i=0;i<count;++i){
+            RangeGroup group{p,0,i,{},{},{}};
+            for(std::size_t j=0;j<width && p<raw.size();++j){
+                auto size=get32(raw,p+4);p+=8;
+                check(size<=raw.size()-p,"invalid cached record length");
+                auto t=interval(raw.substr(p,static_cast<std::size_t>(size)));
+                p+=static_cast<std::size_t>(size);
+                if(!j || t.start<group.low)group.low=t.start;
+                if(!j || group.high<t.start)group.high=t.start;
+                if(!j || group.end<t.end)group.end=t.end;
+            }
+            group.stop=p;
+            if(i){
+                if(group.low<result.back().low)ordered=false;
+                const auto prior=result.back().prefix_end;
+                if(!(result[prior].end<group.end))group.prefix_end=prior;
+            }
+            for(const auto* t:{&group.low,&group.high,&group.end}){
+                if(t->digits.capacity()>budget-charge)return 0;
+                charge+=t->digits.capacity();
+            }
+            result.push_back(std::move(group));
+        }
+        check(p==raw.size(),"cached row count mismatch");
+        groups=std::move(result);
+        return charge;
+    }
+};
+using Block=std::shared_ptr<DecodedBlock>;
 Block read_block(Reader& reader,std::size_t id,U budget) {
-    auto out=std::make_shared<std::string>();
-    reader.visit_block(id,[&](const NoteRecord& n) {
-        check(out->size()+8+n.json.size()<=max_block,"cached block too large");
-        put32(*out,n.section); put32(*out,n.json.size()); out->append(n.json);
+    auto out=std::make_shared<DecodedBlock>();
+    out->rows=reader.visit_block(id,[&](const NoteRecord& n) {
+        auto& bytes=out->bytes;
+        check(bytes.size()+8+n.json.size()<=max_block,"cached block too large");
+        put32(bytes,n.section); put32(bytes,n.json.size()); bytes.append(n.json);
     },budget);
     return out;
 }
@@ -350,10 +400,11 @@ struct TemporalReader::Impl {
     void insert(std::size_t id,Block data) {
         // Charge retained string capacity, cache entry and conservative
         // bookkeeping allowance; this is not a process-wide RSS bound.
-        auto charge=data->capacity()+sizeof(Cached)+128;
+        auto charge=data->bytes.capacity()+sizeof(DecodedBlock)+sizeof(Cached)+128;
         if(charge>options.cache_bytes) return;
         auto old=find(id);
         if(old!=cache.end()) { cache.splice(cache.begin(),cache,old); return; }
+        charge+=data->summarize(options.cache_bytes-charge);
         while(stat.cached_bytes>options.cache_bytes-charge) {
             stat.cached_bytes-=cache.back().charge; cache.pop_back(); ++stat.evictions;
         }
@@ -367,7 +418,7 @@ struct TemporalReader::Impl {
         }
         ++stat.misses;
         auto data=read_block(reader,id,options.max_notes); ++stat.decoded_blocks;
-        check_cached(id,*data); insert(id,data); return data;
+        check_cached(id,data->bytes); insert(id,data); return data;
     }
 };
 TemporalReader::TemporalReader(const std::filesystem::path& p,StreamingOptions o)
@@ -386,17 +437,37 @@ U TemporalReader::query(V start,V stop,const NoteVisitor& visitor,U budget,Query
     check(!(end<begin),"reversed time interval");
     if(!(begin<end))return 0;
     auto visit=[&](std::size_t id) {
-        auto block=impl_->get(id); V bytes(*block);
-        std::size_t p=0;
-        while(p<bytes.size()) {
-            auto section=get32(bytes,p),n=get32(bytes,p+4); p+=8;
-            check(n<=bytes.size()-p,"invalid cached note");
-            auto json=bytes.substr(p,static_cast<std::size_t>(n)); p+=static_cast<std::size_t>(n);
-            auto t=interval(json);
-            if(t.start<end && (!(t.start<begin) || (mode==QueryMode::overlaps && begin<t.end))) {
+        // A visitor can evict entries or issue another query. Retain the
+        // block, including its summaries, throughout the outer traversal.
+        auto block=impl_->get(id);
+        V bytes(block->bytes);
+        auto scan=[&](std::size_t p,std::size_t stop,bool all){
+            while(p<stop) {
+                auto section=get32(bytes,p),n=get32(bytes,p+4); p+=8;
+                check(p<=stop && n<=stop-p,"invalid cached note");
+                auto json=bytes.substr(p,static_cast<std::size_t>(n)); p+=static_cast<std::size_t>(n);
+                ++impl_->stat.query_records;
+                if(!all){
+                    auto t=interval(json);
+                    if(!(t.start<end) || (t.start<begin && !(mode==QueryMode::overlaps && begin<t.end)))
+                        continue;
+                }
                 check(count<budget,"query result exceeds note budget"); ++count;
                 if(visitor) visitor(NoteRecord{static_cast<std::uint32_t>(section),json});
             }
+        };
+        const auto& groups=block->groups;
+        if(groups.empty()){scan(0,bytes.size(),false);return;}
+        // Prefix maximum endpoints are monotone even with crossing sustains.
+        auto it=std::lower_bound(groups.begin(),groups.end(),begin,
+            [&](const RangeGroup& group,const Time& t){return groups[group.prefix_end].end<t;});
+        for(;it!=groups.end();++it){
+            if(!(it->low<end)){
+                if(block->ordered)break;
+                continue;
+            }
+            if((mode==QueryMode::overlaps?it->end:it->high)<begin)continue;
+            scan(it->offset,it->stop,!(it->low<begin) && it->high<end);
         }
     };
     if(impl_->paged) {
@@ -429,7 +500,7 @@ void TemporalReader::prefetch(V start,V stop,std::size_t max_blocks,QueryMode mo
         }
         for(std::size_t j=0;j<n;++j) {
             auto data=jobs[j].get(); ++impl_->stat.decoded_blocks;
-            impl_->check_cached(work[i+j],*data);
+            impl_->check_cached(work[i+j],data->bytes);
             impl_->insert(work[i+j],std::move(data));
         }
         i+=n;

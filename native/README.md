@@ -1,6 +1,6 @@
-# GHX native runtime — v0.7
+# GHX native runtime
 
-Portable C++17 reader for the GHX1 container (codec IDs 0–19). It does not change the binary format. It is not yet a native compressor or a Gods Hand engine plug-in.
+The C++17 CLI and library read, write, edit and validate GHX1 archives. [Automatic packing](../docs/AUTOMATIC.md) is the default. Keep a `TemporalReader` open for repeated playback queries. It indexes groups of up to 128 consecutive records in the decoded block cache, subject to the existing memory budget.
 
 ## Build
 
@@ -17,6 +17,7 @@ On Windows, the CI workflow uses MSYS2 UCRT64 with the corresponding mingw-w64-u
 ## CLI
 
 ~~~sh
+build/native/ghx-native pack chart.json chart.ghx
 build/native/ghx-native inspect chart.ghx
 build/native/ghx-native validate chart.ghx --max-notes 10000000
 build/native/ghx-native records chart.ghx > notes.bin
@@ -159,7 +160,7 @@ The wire format is unchanged. The native CLI accepts a Psych JSON chart
 and writes a new GHX archive, with optional revision 2 temporal bounds.
 
 ~~~sh
-ghx-native pack chart.json chart.ghx --profile absolute --workers 4 --indexed
+ghx-native pack chart.json chart.ghx --workers 4
 ~~~
 
 The native reader validates compact numeric notes with short exponents
@@ -256,7 +257,7 @@ Codec 18 supports six exact IEEE word predictors and independent bit-packed or b
 
 ## v0.15 cross-field prediction
 
-Codec 19 is implemented by both native encoder and decoder. `v14-absolute` freezes the preceding search. Native readers also support the optional GHXZ compressed manifest with a configurable stored/expanded byte budget since v0.17. Since v0.16 native pack supports --compressed-manifest directly; plain remains the default. See [CROSS.md](../docs/CROSS.md).
+Codec 19 is implemented by both native encoder and decoder. `v14-absolute` freezes the preceding search. Native readers also support the optional GHXZ compressed manifest with a configurable stored/expanded byte budget since v0.17. Since v0.16 native pack supports --compressed-manifest directly; automatic packing keeps the smaller envelope. See [CROSS.md](../docs/CROSS.md).
 
 
 ## v0.16 writer parity
@@ -442,7 +443,7 @@ is unmodified. See [HIERARCHY.md](../docs/HIERARCHY.md) for Python parity.
 
 ## Selective editor (v0.35)
 
-`ghx-native edit source.ghx target.ghx plan.json --profile absolute`
+`ghx-native edit source.ghx target.ghx plan.json`
 selectively recompresses affected blocks across all seven revisions.
 See [NATIVE_EDIT.md](../docs/NATIVE_EDIT.md) for plan and validation semantics.
 

@@ -72,6 +72,8 @@ DECODER = json.JSONDecoder(parse_float=Decimal, object_pairs_hook=unique,
 
 def encode_json(value):
     """JSON with exact decimal values; deliberately not byte-identical JSON."""
+    if type(value) is int:
+        return str(value)
     if isinstance(value, Decimal):
         if not value.is_finite():
             fail("non-finite decimal")
@@ -252,11 +254,83 @@ def sections_of(chart):
     return sections
 
 
-PROFILES = ("fast", "balanced", "legacy-max", "max", "v02-absolute", "v03-absolute", "v04-absolute", "v11-absolute", "v12-absolute", "v13-absolute", "v14-absolute", "v20-absolute", "v21-absolute", "v22-absolute", "v23-absolute", "v25-absolute", "v26-absolute", "v38-absolute", "absolute")
+AUTO_BLOCK = 2 << 20
+PROFILES = ("auto", "fast", "balanced", "legacy-max", "max", "v02-absolute", "v03-absolute", "v04-absolute", "v11-absolute", "v12-absolute", "v13-absolute", "v14-absolute", "v20-absolute", "v21-absolute", "v22-absolute", "v23-absolute", "v25-absolute", "v26-absolute", "v38-absolute", "absolute")
 
 
-def compress(raw, profile):
-    """Select the smallest complete payload, including filter framing."""
+def _automatic(raw):
+    """Bounded competition among existing GHX1 codecs, with direct decode on close ties."""
+    if not 0 < len(raw) <= MAX_BLOCK:
+        fail("invalid raw block size")
+
+    def zstandard(data, level):
+        return zstd.ZstdCompressor(level=level, write_content_size=True).compress(data)
+
+    def compact(data, preset=6, lc=0):
+        return lzma.compress(data, format=lzma.FORMAT_RAW, filters=[{
+            "id": lzma.FILTER_LZMA2, "dict_size": ghx_lzma.dictionary(len(data)),
+            "preset": preset, "lc": lc, "lp": 0, "pb": 0,
+        }])
+
+    def column(data):
+        best = (0, data)
+        if len(data) >= 16:
+            if zstd is not None:
+                best = shorter(best, 7, zstandard(data, 9))
+            if len(data) <= 16 << 10 or zstd is None:
+                best = shorter(best, 1, zlib.compress(data, 6))
+            if 96 <= len(data) <= 16 << 10 and len(best[1]) > len(data) // 32:
+                best = shorter(best, 21, compact(data))
+        return best
+
+    def shorter(best, codec, payload):
+        return (codec, payload) if best is None or len(payload) < len(best[1]) else best
+
+    small = len(raw) <= 256 << 10
+    direct = (0, raw)
+    if zstd is not None:
+        direct = shorter(direct, 7, zstandard(raw, 9 if small else 3))
+    if small or zstd is None:
+        direct = shorter(direct, 1, zlib.compress(raw, 6))
+    if 96 <= len(raw) <= 256 << 10 and len(direct[1]) > len(raw) // 32:
+        direct = shorter(direct, 21, b"\0" + compact(raw))
+
+    best = None
+    if len(raw) >= 48 and len(direct[1]) > len(raw) // 16384:
+        data = ghx_columns.transform(raw)
+        if len(data) <= MAX_BLOCK:
+            prefix = struct.pack("<I", len(data))
+            if zstd is not None:
+                best = shorter(best, 8, prefix + zstandard(data, 9))
+            if small or zstd is None:
+                best = shorter(best, 4, prefix + zlib.compress(data, 9))
+            if len(best[1]) > len(data) // 64:
+                if not small and zstd is not None:
+                    best = shorter(best, 8, prefix + zstandard(data, 15))
+                if len(data) <= 256 << 10:
+                    for lc in (0, 1):
+                        best = shorter(best, 21, b"\1" + prefix + compact(data, lc=lc))
+                elif len(best[1]) > len(data) // 8:
+                    best = shorter(best, 21, b"\1" + prefix + compact(data, preset=3))
+                rows = ghx_columns.HEAD.unpack_from(data)[0]
+                if len(raw) <= AUTO_BLOCK and rows <= 131072 and len(best[1]) > 96:
+                    directory = ghx_binary.encode(raw, data, column, patched=True, quick=True)
+                    binary = ghx_binary.compact_directory(directory)
+                    if rows <= 4096 or best[0] == 21 or len(binary) + len(binary) // 20 < len(best[1]):
+                        best = shorter(best, 24, binary)
+
+    if best and len(best[1]) + len(best[1]) // 50 < len(direct[1]):
+        if decompress(*best, len(raw)) == raw:
+            return best
+    if decompress(*direct, len(raw)) != raw:
+        fail("automatic encoder roundtrip mismatch")
+    return direct
+
+
+def compress(raw, profile="auto"):
+    """Choose one complete payload, including filter framing."""
+    if profile == "auto":
+        return _automatic(raw)
     new_predictor=profile=="absolute"
     if profile=="v38-absolute":profile="absolute"
     best = (0, raw)
@@ -641,8 +715,14 @@ def write_manifest(out, raw, compressed=False):
     return tag == b"GHXZ"
 
 
-def pack(source, destination, profile="balanced", block_size=1 << 20, indexed=False,
-         compressed_manifest=False, max_notes=DEFAULT_LIMIT, adaptive=False, reuse_identical_blocks=True):
+def pack(source, destination, profile="auto", block_size=None, indexed=None,
+         compressed_manifest=None, max_notes=DEFAULT_LIMIT, adaptive=False, reuse_identical_blocks=True):
+    if block_size is None:
+        block_size = AUTO_BLOCK if profile == "auto" else 1 << 20
+    if indexed is None:
+        indexed = profile == "auto"
+    if compressed_manifest is None:
+        compressed_manifest = profile == "auto"
     if profile not in PROFILES or not 1 <= block_size <= MAX_BLOCK:
         fail("invalid compression settings")
     if type(max_notes) is not int or not 0 <= max_notes < 2**64:
@@ -1079,17 +1159,17 @@ def repack_manifest(source,destination,plain=False,max_notes=DEFAULT_LIMIT):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
-    p = sub.add_parser("pack")
+    p = sub.add_parser("pack", description="Automatic GHX1 compression with a time index.")
     p.add_argument("source")
     p.add_argument("destination")
-    p.add_argument("--profile", choices=PROFILES, default="balanced")
-    p.add_argument("--block-size", type=int, default=1 << 20, help="target uncompressed bytes per block")
-    p.add_argument("--adaptive-blocks",action="store_true")
-    p.add_argument("--optimize-segments",action="store_true",help="compare fixed and adaptive whole archives")
+    p.add_argument("--profile", choices=PROFILES, default="auto", help=argparse.SUPPRESS)
+    p.add_argument("--block-size", type=int, help=argparse.SUPPRESS)
+    p.add_argument("--adaptive-blocks",action="store_true",help=argparse.SUPPRESS)
+    p.add_argument("--optimize-segments",action="store_true",help=argparse.SUPPRESS)
     p.add_argument("--optimize-blocks", nargs="+", type=int,
-                   help="try these block targets and retain the smallest complete GHX")
-    p.add_argument("--indexed", action="store_true", help="write revision 2 with persistent temporal bounds")
-    p.add_argument("--compressed-manifest",action="store_true")
+                   help=argparse.SUPPRESS)
+    p.add_argument("--indexed", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--compressed-manifest",action="store_true",help=argparse.SUPPRESS)
     p.add_argument("--max-notes",type=int,default=DEFAULT_LIMIT)
     for command in ("unpack", "verify"):
         p = sub.add_parser(command)
@@ -1114,6 +1194,10 @@ def main():
     args = parser.parse_args()
     try:
         if args.command == "pack":
+            if args.block_size is None:
+                args.block_size = AUTO_BLOCK if args.profile == "auto" else 1 << 20
+            if args.profile == "auto":
+                args.indexed = args.compressed_manifest = True
             if args.optimize_segments:
                 if args.adaptive_blocks:fail("conflicting segmentation options")
                 import ghx_paged

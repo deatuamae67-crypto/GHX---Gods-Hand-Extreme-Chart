@@ -116,7 +116,8 @@ class GHXTests(unittest.TestCase):
         ghx.pack(self.src, self.dst)
         data = self.dst.read_bytes()
         _, offset, _, _ = ghx.FOOTER.unpack(data[-ghx.FOOTER.size:])
-        manifest = ghx.decode_json(data[offset:-ghx.FOOTER.size])
+        with ghx.Reader(self.dst) as reader:
+            manifest = reader.manifest
         manifest["notes"] = 3
         encoded = ghx.encode_json(manifest).encode()
         self.dst.write_bytes(data[:offset] + encoded +

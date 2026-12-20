@@ -8,6 +8,7 @@
 #include "ieee.hpp"
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
@@ -217,21 +218,42 @@ S context(V data,std::size_t n) {
     for(unsigned i=0;i<17;++i) check(positions[i]==streams[i].size(),"unused context bytes");
     return out;
 }
+// Temporary storage is owned by the caller until a complete record has
+// been appended. Coefficients have at most 19 digits and scales at most 12.
+struct NumberText {
+    char text[32];
+    V format(I value,unsigned scale) {
+        char* start=text;
+        if(value<0)*start++='-';
+        auto result=std::to_chars(start,text+sizeof text,value<0?-value:value);
+        check(result.ec==std::errc{},"numeric spelling overflow");
+        char* end=result.ptr;
+        if(scale){
+            auto digits=static_cast<unsigned>(end-start);
+            const auto padding=digits<=scale?scale+1-digits:0;
+            if(padding){
+                std::move_backward(start,end,end+padding);
+                std::fill_n(start,padding,'0');
+                end+=padding;
+            }
+            std::move_backward(end-scale,end,end+1);
+            *(end-scale)='.';
+            ++end;
+        }
+        return V(text,static_cast<std::size_t>(end-text));
+    }
+};
 struct Predictor {
     unsigned order; std::array<I,13> last{},gap{};
-    S decode(Cursor& c) {
+    V decode(Cursor& c,NumberText& buffer) {
         unsigned scale=c.byte();
-        if(scale==13) return S(c.blob());
+        if(scale==13) return c.blob();
         check(scale<=12,"invalid numeric scale");
         I prediction=order==0?0:order==1?last[scale]:last[scale]+gap[scale];
         I value=add(prediction,signed_var(c.var()));
         check(value>=-1000000000000000000LL && value<=1000000000000000000LL,"numeric coefficient out of bounds");
         gap[scale]=value-last[scale]; last[scale]=value;
-        S s=std::to_string(value<0?-value:value);
-        if(s.size()<=scale) s.insert(0,scale+1-s.size(),'0');
-        if(scale) s.insert(s.size()-scale,1,'.');
-        if(value<0) s.insert(s.begin(),'-');
-        return s;
+        return buffer.format(value,scale);
     }
 };
 struct HighPredictor {
@@ -328,19 +350,21 @@ S restore(U rows,const std::array<V,5>& views,std::size_t n,int cross=-1,bool ex
     for(U i=0;i<rows;++i) {
         section=add(section,signed_var(c[0].var()));
         check(section>=0 && U(section)<=0xffffffffu,"invalid section");
-        S note;
         auto tail=c[4].blob();
-        if(cross<0) note="["+t.decode(c[1])+","+l.decode(c[2])+","+s.decode(c[3]);
-        else {
-            auto lane=l.decode(c[2]);
-            unsigned ctx=extended?detail::combined_context(lane,tail,prior,unsigned(cross)):detail::lane_context(lane,15);
-            prior=detail::lane_context(lane,15);
-            note="["+times[ctx].decode(c[1])+","+lane+","+sustains[ctx].decode(c[3]);
-        }
         check(tail.empty() || tail.front()==',',"invalid suffix");
-        note.append(tail); note+=']';
-        check(note.size()<=max_note && out.size()+8+note.size()<=n,"restored length exceeds bound");
-        put32(out,U(section)); put32(out,note.size()); out+=note;
+        NumberText stamp,key,hold;
+        auto lane=l.decode(c[2],key);
+        unsigned ctx=0;
+        if(cross>=0){
+            ctx=extended?detail::combined_context(lane,tail,prior,unsigned(cross)):detail::lane_context(lane,15);
+            prior=detail::lane_context(lane,15);
+        }
+        auto time=(cross<0?t:times[ctx]).decode(c[1],stamp);
+        auto sustain=(cross<0?s:sustains[ctx]).decode(c[3],hold);
+        const auto size=4+time.size()+lane.size()+sustain.size()+tail.size();
+        check(size<=max_note && out.size()+8+size<=n,"restored length exceeds bound");
+        put32(out,U(section)); put32(out,size);
+        out+='[';out+=time;out+=',';out+=lane;out+=',';out+=sustain;out+=tail;out+=']';
     }
     for(auto& stream:c) check(stream.done(),"trailing column data");
     check(out.size()==n,"restored size mismatch"); return out;
@@ -438,7 +462,14 @@ S binary_numeric(V data,U rows,bool patched=false) {
             unsigned b=acc&1;acc>>=1;--used;return b;
         };
         auto read_bits=[&](unsigned k) {
-            U x=0;for(unsigned i=0;i<k;++i) x|=U(bit())<<i;return x;
+            U x=0;
+            for(unsigned i=0;i<k;){
+                if(!used){acc=c.byte();used=8;}
+                const unsigned take=std::min(used,k-i);
+                x|=U(acc&((1u<<take)-1))<<i;
+                acc>>=take;used-=take;i+=take;
+            }
+            return x;
         };
         for(U j=0;j<n;++j) {
             U residual=0;
@@ -470,10 +501,8 @@ S binary_numeric(V data,U rows,bool patched=false) {
             else for(unsigned k=s;k<scale;++k) {
                 check(value%10==0,"inexact original scale");value/=10;
             }
-            S token=std::to_string(value<0?-value:value);
-            if(token.size()<=s) token.insert(0,s+1-token.size(),'0');
-            if(s) token.insert(token.size()-s,1,'.');
-            if(value<0) token.insert(token.begin(),'-');
+            NumberText buffer;
+            auto token=buffer.format(value,s);
             check(out.size()+2+token.size()<=max_block,"expanded numeric column exceeds limit");
             out.push_back(13);put_var(out,token.size());out+=token;
         }

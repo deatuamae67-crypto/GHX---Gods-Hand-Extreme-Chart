@@ -37,6 +37,7 @@ HierarchyStats query_embedded_hierarchy(const std::filesystem::path& path,std::s
 struct StreamingStats {
     std::uint64_t hits=0, misses=0, decoded_blocks=0, evictions=0;
     std::size_t cached_bytes=0, cached_blocks=0;
+    std::uint64_t query_records=0; // physical rows scanned by range queries after cache lookup
     std::size_t page_summaries=0; // zero if no summary or budget fallback
 };
 class TemporalReader {

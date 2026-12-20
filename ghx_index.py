@@ -50,8 +50,16 @@ class Bounds:
         self.low = self.high = self.end = None
 
     def add(self, note):
-        t = number(note[0])
-        end = endpoint(t, note[2])
+        start, hold = note[0], note[2]
+        # Small integer endpoints fit within the exact span. Decimal(int)
+        # does not depend on the caller's context precision.
+        if (type(start) is int and type(hold) is int and
+                start.bit_length() <= 63 and hold.bit_length() <= 63):
+            t = Decimal(start)
+            end = Decimal(start + hold) if hold > 0 else t
+        else:
+            t = number(start)
+            end = t if type(hold) is int and hold == 0 else endpoint(t, hold)
         self.low = t if self.low is None else min(self.low,t)
         self.high = t if self.high is None else max(self.high,t)
         self.end = end if self.end is None else max(self.end,end)

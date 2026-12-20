@@ -1,0 +1,81 @@
+"""One-command GHX1 interoperability, lossless selection and bounded search."""
+from decimal import Decimal, localcontext
+import json
+from pathlib import Path
+import random
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import ghx
+import ghx_columns
+import ghx_edit
+import ghx_index
+import validate_ghx
+
+
+class AutomaticTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self.source, self.output = root / "notes.json", root / "notes.ghx"
+
+    def test_one_command_and_edit(self):
+        notes = [[9, 3, 5], [9, 1, 0], [9, 1, 0], [-4, 2, 0, "α", {"x": [1]}]]
+        sections = [{"sectionNotes": notes}, {"meta": True}] + [{"sectionNotes": []}] * 100
+        self.source.write_text(json.dumps({"song": {"notes": sections}}), encoding="utf-8")
+        subprocess.run([sys.executable, ghx.__file__, "pack", self.source, self.output],
+                       check=True, capture_output=True)
+        with ghx.Reader(self.output) as reader:
+            self.assertEqual(reader.revision, 2)
+            self.assertTrue(reader.compressed_manifest)
+            self.assertEqual(reader.temporal, [(-4, 9, 14)])
+            self.assertEqual(list(reader.records()), [(0, n) for n in notes])
+        edited = self.output.with_name("edited.ghx")
+        ghx_edit.edit(self.output, edited, {"operations": [{"op": "delete", "index": 1}]})
+        self.assertEqual(validate_ghx.validate(edited)["actual_notes"], 3)
+        with ghx.Reader(edited) as reader:
+            self.assertEqual(list(reader.records()), [(0, n) for n in notes[:1] + notes[2:]])
+
+    def test_ordinary_codecs_and_optional_dependency(self):
+        rng = random.Random(437)
+        noisy = [b"[%d,%d,%d]" % (i * 3, rng.randrange(8), rng.randrange(40))
+                 for i in range(5000)]
+        fixtures = [[b"[0,0,0]"], [b"[5,1,0]"] * 4000, noisy,
+                    [b"[-0.000,1,1E-19]", b'[1.234567890123456789,2,0,"a,b"]'] * 25]
+        for module in (None, ghx.zstd):
+            with patch.object(ghx, "zstd", module):
+                for notes in fixtures:
+                    raw = b"".join(ghx.RECORD.pack(0, len(n)) + n for n in notes)
+                    codec, packed = ghx.compress(raw)
+                    self.assertIn(codec, (0, 1, 4, 7, 8, 21, 24))
+                    self.assertLessEqual(len(packed), len(raw))
+                    self.assertEqual(ghx.decompress(codec, packed, len(raw)), raw)
+                    self.assertEqual(validate_ghx.decode(codec, packed, len(raw)), raw)
+                    if len(notes) > 4000:
+                        self.assertLess(len(packed), len(raw) // 5)
+
+    def test_fast_bounds_match_exact_arithmetic(self):
+        with localcontext() as ctx:
+            ctx.prec = 3
+            for stamp, hold in [(2**63 - 1, 2**63 - 1), (-12345, 99), (4, -2),
+                                (Decimal("2.50"), 0), (Decimal("-1E-90"), Decimal("3E-91"))]:
+                bounds = ghx_index.Bounds()
+                bounds.add([stamp, 1, hold])
+                self.assertEqual(bounds.end, ghx_index.endpoint(stamp, hold))
+            with self.assertRaises(ValueError):
+                ghx_index.Bounds().add([0, 0, False])
+
+    def test_varint_limits(self):
+        for value in (0, 127, 128, 2**64 - 1):
+            data = bytearray()
+            ghx_columns.put(data, value)
+            cur = ghx_columns.Cursor(data)
+            self.assertEqual(cur.var(), value)
+            self.assertTrue(cur.done())
+        for data in (b"", b"\x80", b"\x80\0", b"\xff" * 9 + b"\x02"):
+            with self.assertRaises(ValueError):
+                ghx_columns.Cursor(data).var()

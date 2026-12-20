@@ -13,6 +13,23 @@ template<class F> void reject(F f) {
 }
 int main(int argc,char** argv) {
     try {
+        if(argc==3 && std::string(argv[1])=="--groups"){
+            ghx::TemporalReader reader(argv[2]);
+            reader.prefetch("500","501");
+            check(reader.query("500","501")==3,"group duplicate count");
+            auto stats=reader.stats();
+            check(stats.hits && stats.query_records<=256,"sub-block pruning");
+            check(reader.query("500","501",{},4,ghx::QueryMode::overlaps)==4,"cross-group hold");
+            reject([&]{reader.query("500","501",{},2);});
+            bool visited=false;
+            check(reader.query("0","2000",[&](const ghx::NoteRecord&){
+                if(!visited){visited=true;reader.clear_cache();}
+            })==1026 && visited,"cache lifetime during callback");
+            ghx::StreamingOptions small;small.cache_bytes=128;
+            ghx::TemporalReader limited(argv[2],small);
+            check(limited.query("500","501")==3 && limited.stats().cached_bytes<=128,"summary fallback");
+            return 0;
+        }
         check(argc>=2 && argc<=4,"expected fixture and optional indexed/paged fixtures");
         ghx::StreamingOptions options;
         options.cache_bytes=8192; options.index_bytes=8192; options.workers=2;

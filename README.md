@@ -6,6 +6,34 @@ Experimental standalone lossless FNF chart container for [God's Hand of Principa
 
 GHX preserves one explicit serialized note record per original note, including identical duplicates and ordering. Generic compression exploits byte redundancy. The chart schema contains no note multipliers, count-as-N notes, or procedural generators.
 
+## Pack a playable chart
+
+Use one command. GHX chooses the representation of each block, writes exact bounds for seeking and compresses the manifest when that saves bytes. Both implementations write ordinary GHX1 revision 2 files.
+
+```sh
+ghx-native pack song.json song.ghx
+ghx-native validate song.ghx
+```
+
+See the [native build](native/README.md) and [automatic selection and measurements](docs/AUTOMATIC.md). Keep a native `TemporalReader` open across queries to reuse its validated blocks and in-memory range index.
+
+## Quick start (Python 3.10+; optional Zstandard dependency)
+
+```sh
+python -m pip install -r requirements-codecs.txt
+python ghx.py pack song.json song.ghx
+python ghx.py inspect song.ghx
+python ghx.py verify song.ghx --against song.json
+python validate_ghx.py song.ghx
+python ghx.py unpack song.ghx restored.json
+python benchmark.py song.json
+python -m unittest discover -s tests -v
+```
+
+The pack, verify, unpack, independent validator and benchmark commands have a default note budget of 10 million decoded notes; adjust `--max-notes` to an appropriate explicit budget for your own trusted chart. Inspect checks the manifest, not the actual records.
+
+## Storage research and compatibility
+
 The [strict storage and ordinal access experiments](docs/STRICT_STORAGE.md) cover GHXO v6, GHXS v1–v10, joint page and block selection, and bounded direct lookup in Python and C++ after a full audit. For strict JSON import, compare `strict_storage_research.py build song.json song.ghxs --fast --wr-list` with `--maximum` on a fresh output path. The two searches verify every explicit ID and compare the result to the original source.
 
 The [sequential compression experiment](docs/CHORD_STREAM.md) compares ordered chord masks and individual rows under a continuous context mixer. The experimental `.ghcm` file restores to an indexed `.ghx` with `python chord_stream_research.py to-ghx song.ghcm song.ghx`. See the measured gains, counterexamples and resource limits before choosing a storage format.
@@ -27,22 +55,11 @@ ghx-paged-play song.ghxs --stream-events --event-digest
 
 The last command uses the installed desktop tool. The [desktop profile](docs/STRICT_STORAGE.md#desktop-transport) preserves each source array and avoids an optional Brotli dependency. For portable builds use an ordinary, supported resident `.ghx` chart.
 
-## Quick start (Python 3.10+; optional Zstandard dependency)
+<details>
+<summary>Historical profiles for compatibility and benchmarks</summary>
 
-```sh
-python -m pip install -r requirements-codecs.txt
-python ghx.py pack song.json song.ghx --profile absolute
-python ghx.py inspect song.ghx
-python ghx.py verify song.ghx --against song.json
-python validate_ghx.py song.ghx
-python ghx.py unpack song.ghx restored.json
-python benchmark.py song.json
-python -m unittest discover -s tests -v
-```
+The CLI accepts previous explicit profile names for reproducibility. The normal pack command needs no profile. The following table describes the historical searches.
 
-The pack, verify, unpack, independent validator and benchmark commands have a default note budget of 10 million decoded notes; adjust `--max-notes` to an appropriate explicit budget for your own trusted chart. Inspect checks the manifest, not the actual records.
-
-Profiles:
 
 | Profile | Candidates |
 |---|---|
@@ -64,7 +81,9 @@ Profiles:
 | `v38-absolute` | Prior Absolute including cross-field, compact directories and trained/preset improvements |
 | `absolute` | Adds higher-order predictors (30) and explicit record dictionary (35, v0.78 development) |
 
-Per block the encoder retains the smallest complete payload, including filter framing. At identical block boundaries max cannot exceed legacy-max in payload size and absolute cannot exceed max. Use `--block-size` to choose a raw target up to 8388608 bytes. v0.17 Python readers open v0.1–v0.5 files; old readers cannot open new codec IDs. Use legacy-max for v0.1, v02-absolute for v0.2 v03-absolute for v0.3, or v04-absolute for v0.4 compatibility. Zstandard is optional for encoding; decoding IDs 7–8 or a mixed column selecting ID 7 requires it. No claim is made that GHX always beats THR or achieves a mathematical compression optimum.
+The historical searches compare complete payloads including filter framing. At identical block boundaries max cannot exceed legacy-max in payload size and absolute cannot exceed max. Use `--block-size` to choose a raw target up to 8388608 bytes. v0.17 Python readers open v0.1–v0.5 files; old readers cannot open new codec IDs. Use legacy-max for v0.1, v02-absolute for v0.2 v03-absolute for v0.3, or v04-absolute for v0.4 compatibility. Zstandard is optional for encoding; decoding IDs 7–8 or a mixed column selecting ID 7 requires it. No claim is made that GHX always beats THR or achieves a mathematical compression optimum.
+
+</details>
 
 ## Implemented
 
@@ -118,20 +137,20 @@ This performs multiple full source scans and keeps the smallest complete validat
 
 ## Native runtime v0.17
 
-Revision 1 is unchanged from v0.5. Optional container revision 2 adds persistent temporal bounds; the block codecs are unchanged. The native runtime reads GHX files block-by-block and exposes exact JSON note records without converting timestamp values to floating point. A separate native C++17 compressor supports all twenty codec IDs, bounded parallel block compression and incremental Psych JSON import. Exact start-time seeking, a bounded LRU cache and explicit parallel prefetch are implemented in the native API. Persistent indexing and sustain-overlap queries are implemented. A transactional Python block editor and native block-target optimizer are now available. Engine integration remains outstanding. Native counts use uint64 and the parser has explicit depth/node bounds; the Python reference is the authority for exceptional JSON inputs.
+Revision 1 is unchanged from v0.5. Optional container revision 2 adds persistent temporal bounds; the block codecs are unchanged. The native runtime reads GHX files block-by-block and exposes exact JSON note records without converting timestamp values to floating point. A separate native C++17 compressor supports all twenty codec IDs, bounded parallel block compression and incremental Psych JSON import. Exact start-time seeking, a bounded LRU cache and explicit parallel prefetch are implemented in the native API. Persistent indexing and sustain-overlap queries are implemented. A transactional Python block editor and native block-target optimizer are now available. Native counts use uint64 and the parser has explicit depth/node bounds; the Python reference is the authority for exceptional JSON inputs.
 
 
 ## Persistent temporal index (v0.8)
 
 ```sh
-python ghx.py pack song.json song.ghx --profile absolute --indexed
+python ghx.py pack song.json song.ghx
 python ghx.py index legacy.ghx indexed.ghx
 python validate_ghx.py indexed.ghx
 ghx-native overlap indexed.ghx 1000 2000
 ghx-native range indexed.ghx 1000 2000 --trusted-index
 ```
 
-The optional revision 2 index stores exact start bounds and the latest sustain endpoint per block. It adds no notes and leaves compressed blocks unchanged. Default packing still emits revision 1 for compatibility and minimum size. Verified temporal opening is the default; --trusted-index is an explicit opt-in for trusted, previously validated immutable files, not a record-count certificate. The entire index and manifest must still be loaded. See the format specification and native documentation for limits.
+The optional revision 2 index stores exact start bounds and the latest sustain endpoint per block. It adds no notes and leaves compressed blocks unchanged. Automatic packing emits revision 2. Historical profiles retain their earlier defaults. Verified temporal opening is the default; --trusted-index is an explicit opt-in for trusted, previously validated immutable files, not a record-count certificate. The entire index and manifest must still be loaded. See the format specification and native documentation for limits.
 
 
 ## Native compression (v0.9)
@@ -139,7 +158,7 @@ The optional revision 2 index stores exact start bounds and the latest sustain e
 Build the native target as described in [native/README.md](native/README.md), then:
 
 ```sh
-ghx-native pack chart.json chart.ghx --profile absolute --workers 4 --block-size 1048576 --indexed
+ghx-native pack chart.json chart.ghx --workers 4
 python validate_ghx.py chart.ghx
 python native_pack_benchmark.py build/native/ghx-native --notes 20000
 ```
@@ -160,7 +179,7 @@ The editor operates directly on GHX revision 1 or 2. Use a JSON edit plan:
 ```
 
 ```sh
-python ghx_edit.py original.ghx edited.ghx edits.json --profile absolute
+python ghx_edit.py original.ghx edited.ghx edits.json
 ghx-native pack chart.json optimized.ghx --profile absolute --workers 4 --indexed --optimize-blocks 262144 1048576 4194304 8388608
 ```
 
@@ -192,7 +211,7 @@ scans. It does not claim global optimality.
 
 ```sh
 python -m pip install -r requirements-codecs.txt
-python ghx_thr.py import chart.thr chart.ghx --profile absolute --indexed
+python ghx_thr.py import chart.thr chart.ghx
 python ghx_thr.py export chart.ghx chart.thr --method zstd
 python thr_benchmark.py --notes 20000
 ```
@@ -248,7 +267,7 @@ These measured results are not a universal compression guarantee.
 
 Codec 17 adds reversible IEEE binary64 lexical columns alongside codec 16. The original decimal bytes must match an exact binary64 rendering; ordinary nonrepresentable decimals such as `0.1`, arbitrary precision values and unsupported spellings retain the previous lossless candidates. The decoder reconstructs exact decimal text, not a rounded display value. XOR and modular first/second differences compete with raw words, packed bits, byte planes, varints and per-chunk adaptive selection. No new note-count shortcuts or dependencies are introduced.
 
-Use `--profile v12-absolute` for readers supporting only codec IDs 0–16. The default Absolute search retains v0.12 candidates and may use codec 17 if the full payload is smaller. See [IEEE codec specification](docs/IEEE.md).
+Use `--profile v12-absolute` for readers supporting only codec IDs 0–16. The explicit Absolute search retains v0.12 candidates and may use codec 17 if the full payload is smaller. See [IEEE codec specification](docs/IEEE.md).
 
 ```sh
 python thr_benchmark.py --notes 20000
@@ -292,8 +311,8 @@ python scale_benchmark.py --notes 250000 --native build/native/ghx-native
 ```
 
 All standalone writer paths above accept optional compressed manifests,
-with automatic plain fallback if compression is not smaller. Normal
-pack and editing still default to plain GHXE. The native optimizer
+with automatic plain fallback if compression is not smaller. Automatic
+packing and editing choose the smaller manifest envelope. The native optimizer
 and Python optimizer compare the complete files with the requested
 manifest option. The Python pack and optimize APIs now enforce an explicit
 note budget (default 10 million, configurable with --max-notes). Python

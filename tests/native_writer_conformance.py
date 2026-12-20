@@ -137,8 +137,21 @@ def main():
         source+=']},{"sectionNotes":[]},{"mustHitSection":false},{"sectionNotes":[[1,2,3]]}]}}'
         src.write_text(source,encoding="utf-8")
         count=len(rows)+6
-        for profile in ("fast","balanced","max","absolute"):
-            for indexed in (False,True):
+        # Default CLI, old reference decoder and independent validation.
+        automatic=root/"automatic.ghx"
+        run("pack",src,automatic)
+        assert validate_ghx.validate(automatic)["actual_notes"]==count
+        with ghx.Reader(automatic) as reader:
+            assert reader.revision==2 and reader.compressed_manifest
+            assert len(list(reader.records()))==count
+        from_python=root/"auto-python.ghx"
+        ghx.pack(src,from_python)
+        assert json.loads(run("validate",from_python))["actual_notes"]==count
+        with ghx.Reader(from_python) as a, ghx.Reader(automatic) as b:
+            assert list(a.records())==list(b.records())
+            assert a.chart==b.chart
+        for profile in ("auto","fast","balanced","max","absolute"):
+            for indexed in ((True,) if profile=="auto" else (False,True)):
                 outputs=[]
                 for workers in (1,3):
                     dst=root/f"{profile}-{indexed}-{workers}.ghx"

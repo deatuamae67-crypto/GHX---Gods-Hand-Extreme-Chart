@@ -380,7 +380,7 @@ S patched_chunk(const std::vector<U>& values,std::size_t start,std::size_t count
     check(out.size()==best_cost,"patch cost mismatch");
     return out;
 }
-std::vector<S> binary_candidates(const std::vector<V>& tokens,bool patched=false) {
+std::vector<S> binary_candidates(const std::vector<V>& tokens,bool patched=false,unsigned field=0) {
     constexpr I limit=1000000000000000000LL;
     std::vector<I> values;
     std::vector<unsigned> scales;
@@ -420,13 +420,19 @@ std::vector<S> binary_candidates(const std::vector<V>& tokens,bool patched=false
     if(style==1)extra.push_back(char(scales[0]));
     else if(style==2){BinaryBits bits{extra};for(auto s:scales)bits.put(s,4);bits.finish();}
     std::vector<S> result;
+    const bool large=field && tokens.size()>4096;
     for(unsigned order=0;order<4;++order) {
+        // Long columns need only timestamp deltas and lane/hold XOR.
+        if(large && order!=(field==1?1u:3u))continue;
         std::vector<U> residuals;I prev=0,gap=0;
         for(auto v:values) {
             residuals.push_back(order==3?(U(v)^U(prev)):zig(v-(order==0?0:order==1?prev:prev+gap)));
             gap=v-prev;prev=v;
         }
         for(unsigned method=0;method<(patched?4u:3u);++method) {
+            // Keep packed residuals and byte planes. A patched decimal
+            // candidate is useful for short charts with sparse outliers.
+            if(field && (method==1 || (method==3 && (large || field!=1))))continue;
             S out;for(auto b:{scale,style,order,method})out.push_back(char(b));
             var(out,factor);out+=extra;bool valid=true;
             for(std::size_t i=0;i<residuals.size();i+=128) {
@@ -645,8 +651,24 @@ S compact_directory(V data,bool preset=false) {
     }
     check(p==data.size(),"trailing source directory");return result+body;
 }
-S binary_encode(V raw,V filtered,unsigned max_mode=1,bool high=false,bool compact=false,bool patched=false) {
+// ID 24 accepts both ordinary columns and binary residuals. Use only
+// substreams whose decoders need no adaptive bit model or trained bank.
+EncodedBlock auto_column(V data) {
+    EncodedBlock best{0,S(data)};
+    auto offer=[&](unsigned codec,S packed) {
+        if(!packed.empty() && packed.size()<best.payload.size())best={codec,std::move(packed)};
+    };
+    if(data.size()>=16){
+        offer(7,zstd(data,9));
+        if(data.size()<=(16u<<10))offer(1,deflate_bytes(data,6));
+        if(data.size()>=96 && data.size()<=(16u<<10) && best.payload.size()>data.size()/32)
+            offer(21,raw_lzma(data,6,0,0,0));
+    }
+    return best;
+}
+S binary_encode(V raw,V filtered,unsigned max_mode=1,bool high=false,bool compact=false,bool patched=false,bool quick=false) {
     auto choose_high=[&](V input,CompressionProfile profile,bool advanced){
+        if(quick)return auto_column(input);
         auto best=choose(input,profile,advanced);
         if(high && input.size()>=32 && input.size()<=16384){
             auto packed=high_context(input);
@@ -674,13 +696,13 @@ S binary_encode(V raw,V filtered,unsigned max_mode=1,bool high=false,bool compac
         auto best=choose_high(data,CompressionProfile::absolute,true);
         unsigned mode=0;U length=n;
         if(i>=1 && i<=3) {
-            auto candidates=binary_candidates(tokens[i-1],patched);
+            auto candidates=binary_candidates(tokens[i-1],patched,quick?i:0);
             std::stable_sort(candidates.begin(),candidates.end(),[](const S& a,const S& b){return a.size()<b.size();});
             // Test the four smallest transformed streams and a byte-plane candidate.
             bool plane=false,patch_seen=false;
             for(std::size_t j=0;j<candidates.size();++j) {
                 auto& candidate=candidates[j];bool is_plane=candidate[3]==2,is_patch=candidate[3]==3;
-                if(j>=4 && (!is_plane || plane) && (!is_patch || patch_seen))continue;
+                if(!quick && j>=4 && (!is_plane || plane) && (!is_patch || patch_seen))continue;
                 plane=plane||is_plane;patch_seen=patch_seen||is_patch;
                 auto packed=choose_high(candidate,CompressionProfile::maximum,false);
                 if(packed.payload.size()<best.payload.size()) {
@@ -953,8 +975,59 @@ std::string encode_trained(V raw,const ModelBank& models){
     catch(const std::runtime_error&){return {};}
     return head;
 }
+// One deterministic policy. Compare complete payloads, including mode
+// tags, lengths and directories. Prefer direct decoding on very close ties.
+static EncodedBlock automatic_block(V raw) {
+    EncodedBlock direct{0,S(raw)},columns{};
+    auto offer=[](EncodedBlock& best,unsigned codec,S bytes) {
+        if(!bytes.empty() && (best.payload.empty() || bytes.size()<best.payload.size()))
+            best={codec,std::move(bytes)};
+    };
+    const bool small=raw.size()<=(256u<<10);
+    offer(direct,7,zstd(raw,small?9:3));
+    if(small)offer(direct,1,deflate_bytes(raw,6));
+    if(raw.size()>=96 && small && direct.payload.size()>raw.size()/32){
+        auto stream=raw_lzma(raw,6,0,0,0);
+        if(!stream.empty())offer(direct,21,S(1,'\0')+stream);
+    }
+    // A very small direct packet also saves the cost of reconstructing
+    // columns. No repetition references are introduced.
+    if(direct.payload.size()>raw.size()/16384 && raw.size()>=48){
+        auto data=filter(raw);
+        if(!data.empty() && data.size()<=max_block){
+            S prefix;le(prefix,data.size());
+            auto frame=[&](unsigned id,S stream){
+                if(!stream.empty())offer(columns,id,(id==21?S(1,'\1'):S{})+prefix+stream);
+            };
+            frame(8,zstd(data,9));
+            if(small)frame(4,deflate_bytes(data,9));
+            if(columns.payload.size()>data.size()/64){
+                if(!small)frame(8,zstd(data,15));
+                if(data.size()<=(256u<<10)){
+                    for(int lc:{0,1})frame(21,raw_lzma(data,6,lc,0,0));
+                }else if(columns.payload.size()>data.size()/8){
+                    frame(21,raw_lzma(data,3,0,0,0));
+                }
+                // Bound token storage and avoid expanding a winning
+                // Zstandard stream into binary columns for marginal gains.
+                const auto rows=read32(data,0);
+                if(raw.size()<=(2u<<20) && rows<=131072 && columns.payload.size()>96){
+                    auto binary=compact_directory(binary_encode(raw,data,1,false,false,true,true));
+                    if(rows<=4096 || columns.codec==21 || binary.size()+binary.size()/20<columns.payload.size())
+                        offer(columns,24,std::move(binary));
+                }
+            }
+        }
+    }
+    if(!columns.payload.empty() && columns.payload.size()+columns.payload.size()/50<direct.payload.size()){
+        if(decode_block(columns.codec,columns.payload,raw.size())==raw)return columns;
+    }
+    check(decode_block(direct.codec,direct.payload,raw.size())==raw,"automatic encoder roundtrip mismatch");
+    return direct;
+}
 static EncodedBlock encode_block_impl(V raw,CompressionProfile profile,bool tuned) {
     check(!raw.empty() && raw.size()<=max_block,"invalid raw block size");
+    if(profile==CompressionProfile::automatic)return automatic_block(raw);
     const bool higher=profile==CompressionProfile::absolute;
     if(profile==CompressionProfile::v38_absolute)profile=CompressionProfile::absolute;
     auto best=choose(raw,profile,true);

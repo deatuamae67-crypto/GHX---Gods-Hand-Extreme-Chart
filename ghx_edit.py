@@ -100,9 +100,11 @@ def compile_plan(plan, total, sections):
     return inserts, changes
 
 
-def edit(source, destination, plan, profile="absolute", block_size=1<<20,
-         max_notes=ghx.DEFAULT_LIMIT, compressed_manifest=False):
+def edit(source, destination, plan, profile="auto", block_size=1<<20,
+         max_notes=ghx.DEFAULT_LIMIT, compressed_manifest=None):
     """Produce a new archive; unchanged compressed blocks are copied verbatim."""
+    if compressed_manifest is None:
+        compressed_manifest = profile == "auto"
     if profile not in ghx.PROFILES or type(block_size) is not int or not 1 <= block_size <= ghx.MAX_BLOCK:
         ghx.fail("invalid compression settings")
     if type(max_notes) is not int or max_notes < 0:
@@ -249,10 +251,10 @@ def main():
     parser.add_argument("source")
     parser.add_argument("destination")
     parser.add_argument("plan")
-    parser.add_argument("--profile", choices=ghx.PROFILES, default="absolute")
+    parser.add_argument("--profile", choices=ghx.PROFILES, default="auto", help=argparse.SUPPRESS)
     parser.add_argument("--block-size", type=int, default=1<<20)
     parser.add_argument("--max-notes", type=int, default=ghx.DEFAULT_LIMIT)
-    parser.add_argument("--compressed-manifest",action="store_true")
+    parser.add_argument("--compressed-manifest",action="store_true",default=None,help=argparse.SUPPRESS)
     args = parser.parse_args()
     try:
         print(json.dumps(edit(args.source, args.destination, load_plan(args.plan),

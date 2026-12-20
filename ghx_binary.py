@@ -71,7 +71,7 @@ def unpatch(cur,count,width):
     return values
 
 
-def numeric_candidates(tokens,patched=False):
+def numeric_candidates(tokens,patched=False,*,field=0):
     parsed=[c.fixed_token(t) for t in tokens]
     if any(v is None for v in parsed):return
     scale=max(s for s,n in parsed)
@@ -92,13 +92,18 @@ def numeric_candidates(tokens,patched=False):
     for v in values:factor=gcd(factor,abs(v))
     factor=factor or 1
     values=[v//factor for v in values]
+    large = field and len(tokens) > 4096
     for order in range(4):
+        if large and order != (1 if field == 1 else 3):
+            continue
         prev=gap=0;res=[]
         for v in values:
             if order==3:r=(v&MASK)^(prev&MASK)
             else:r=c.signed(v-(0 if order==0 else prev if order==1 else prev+gap))
             res.append(r);gap=v-prev;prev=v
         for method in range(4 if patched else 3):
+            if field and (method == 1 or (method == 3 and (large or field != 1))):
+                continue
             out=bytearray([scale,style,order,method]);c.put(out,factor);out+=extra
             for i in range(0,len(res),CHUNK):
                 chunk=res[i:i+CHUNK]
@@ -189,7 +194,7 @@ def expand_numeric(data,count,patched=False):
     return bytes(out)
 
 
-def encode(raw,filtered,choose,ieee_candidates=None,entropy_candidates=None,patched=False):
+def encode(raw,filtered,choose,ieee_candidates=None,entropy_candidates=None,patched=False,*,quick=False):
     count,*sizes=c.HEAD.unpack_from(filtered)
     tokens=[[] for _ in range(3)]
     p=0
@@ -205,8 +210,9 @@ def encode(raw,filtered,choose,ieee_candidates=None,entropy_candidates=None,patc
         if 1<=i<=3:
             # Try all transforms, but compress only the four shortest plus
             # the best byte-plane candidate; retain original column fallback.
-            candidates=sorted(numeric_candidates(tokens[i-1],patched),key=len)
-            selected=candidates[:4]
+            candidates=sorted(numeric_candidates(tokens[i-1],patched,field=i if quick else 0),key=len)
+            # In quick mode the candidate generator already limits the search.
+            selected=candidates[:] if quick else candidates[:4]
             plane=next((x for x in candidates if x[3]==2),None)
             if plane is not None and plane not in selected:selected.append(plane)
             extra=next((x for x in candidates if x[3]==3),None)
