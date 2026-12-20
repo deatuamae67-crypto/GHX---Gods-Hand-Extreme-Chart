@@ -7,6 +7,10 @@ MAX_SPAN = 4096
 NUMBER = re.compile(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?\Z")
 
 
+class IndexLimit(ValueError):
+    """A valid number exceeds the exact temporal index representation."""
+
+
 def number(value):
     if type(value) not in (int, Decimal, str):
         raise ValueError("invalid index decimal")
@@ -15,7 +19,7 @@ def number(value):
         raise ValueError("invalid index decimal spelling")
     exp = re.split("[eE]", text)
     if len(exp) == 2 and abs(int(exp[1])) > 1_000_000_000:
-        raise ValueError("index exponent exceeds limit")
+        raise IndexLimit("index exponent exceeds limit")
     return Decimal(text)
 
 
@@ -38,7 +42,7 @@ def endpoint(start, sustain):
     a, b = normalized(a), normalized(b)
     span = max(a.adjusted(), b.adjusted()) - min(a.as_tuple().exponent, b.as_tuple().exponent) + 1
     if span > MAX_SPAN:
-        raise ValueError("sustain endpoint exceeds exact arithmetic span")
+        raise IndexLimit("sustain endpoint exceeds exact arithmetic span")
     with localcontext() as ctx:
         ctx.prec = span+1
         ctx.Emax, ctx.Emin = MAX_EMAX, MIN_EMIN

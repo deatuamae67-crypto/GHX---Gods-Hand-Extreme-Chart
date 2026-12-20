@@ -4,6 +4,7 @@
 #include <future>
 #include <list>
 #include <numeric>
+#include <mutex>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -47,7 +48,7 @@ struct Time {
             std::int64_t exponent=0;
             while(p<s.size() && digit(s[p])) {
                 exponent=exponent*10+(s[p++]-'0');
-                check(exponent<=1000000000,"timestamp exponent exceeds index limit");
+                if(exponent>1000000000)throw TemporalLimit("timestamp exponent exceeds index limit");
             }
             t.point+=negative?-exponent:exponent;
         }
@@ -81,7 +82,8 @@ Time endpoint(const Time& a,const Time& b) {
     auto low=std::min(a.point-static_cast<std::int64_t>(a.digits.size()),
                       b.point-static_cast<std::int64_t>(b.digits.size()));
     auto width=std::max(a.point,b.point)-low;
-    check(width>0 && width<=4096,"sustain endpoint exceeds exact arithmetic span");
+    if(width>4096)throw TemporalLimit("sustain endpoint exceeds exact arithmetic span");
+    check(width>0,"invalid sustain width");
     auto align=[&](const Time& x) {
         auto result=std::string(static_cast<std::size_t>(std::max(a.point,b.point)-x.point),'0')+x.digits;
         result.resize(static_cast<std::size_t>(width),'0');
@@ -218,7 +220,7 @@ std::array<std::string,3> temporal_bounds(V raw) {
     auto spelling=[](const Time& t) {
         if(!t.sign) return std::string("0");
         auto exponent=t.point-static_cast<std::int64_t>(t.digits.size());
-        check(exponent>=-1000000000 && exponent<=1000000000,"index exponent exceeds limit");
+        if(exponent < -1000000000 || exponent > 1000000000)throw TemporalLimit("index exponent exceeds limit");
         return (t.sign<0?std::string("-"):std::string())+t.digits+"e"+std::to_string(exponent);
     };
     return {spelling(lo),spelling(hi),spelling(end)};
@@ -238,6 +240,9 @@ struct TemporalReader::Impl {
     Reader reader;
     std::vector<Bounds> bounds,page_bounds;
     std::vector<std::size_t> order,prefix_max,prefix_end;
+    // Synchronize mutable reader page state, LRU entries and counters.
+    // Published blocks are immutable. Never hold this mutex across a visitor.
+    std::mutex mutex;
     std::list<Cached> cache;
     StreamingStats stat;
     U total=0;
@@ -373,6 +378,7 @@ struct TemporalReader::Impl {
     }
     bool paged_candidate(std::size_t id,const Time& begin,const Time& end,QueryMode mode) {
         if(!reader.indexed())return true;
+        std::lock_guard<std::mutex> lock(mutex);
         auto b=reader.block_bounds(id);
         return Time::parse(b[0])<end && !(Time::parse(b[mode==QueryMode::overlaps?2:1])<begin);
     }
@@ -397,6 +403,11 @@ struct TemporalReader::Impl {
     auto find(std::size_t id) {
         return std::find_if(cache.begin(),cache.end(),[&](const Cached& e){return e.id==id;});
     }
+    bool missing(std::size_t id) {
+        std::lock_guard<std::mutex> lock(mutex);
+        return find(id)==cache.end();
+    }
+    // Called with mutex held by get or prefetch.
     void insert(std::size_t id,Block data) {
         // Charge retained string capacity, cache entry and conservative
         // bookkeeping allowance; this is not a process-wide RSS bound.
@@ -412,6 +423,7 @@ struct TemporalReader::Impl {
         stat.cached_blocks=cache.size();
     }
     Block get(std::size_t id) {
+        std::lock_guard<std::mutex> lock(mutex);
         auto it=find(id);
         if(it!=cache.end()) {
             ++stat.hits; cache.splice(cache.begin(),cache,it); return cache.front().data;
@@ -427,13 +439,17 @@ TemporalReader::~TemporalReader()=default;
 bool TemporalReader::fully_verified() const noexcept { return impl_->verified; }
 U TemporalReader::notes() const noexcept { return impl_->total; }
 std::size_t TemporalReader::blocks() const noexcept { return impl_->reader.blocks(); }
-StreamingStats TemporalReader::stats() const noexcept { return impl_->stat; }
+StreamingStats TemporalReader::stats() const noexcept {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->stat;
+}
 void TemporalReader::clear_cache() noexcept {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->cache.clear(); impl_->stat.cached_bytes=0; impl_->stat.cached_blocks=0;
 }
 U TemporalReader::query(V start,V stop,const NoteVisitor& visitor,U budget,QueryMode mode) {
     auto begin=Time::parse(start),end=Time::parse(stop);
-    U count=0;
+    U count=0,examined=0;
     check(!(end<begin),"reversed time interval");
     if(!(begin<end))return 0;
     auto visit=[&](std::size_t id) {
@@ -446,7 +462,7 @@ U TemporalReader::query(V start,V stop,const NoteVisitor& visitor,U budget,Query
                 auto section=get32(bytes,p),n=get32(bytes,p+4); p+=8;
                 check(p<=stop && n<=stop-p,"invalid cached note");
                 auto json=bytes.substr(p,static_cast<std::size_t>(n)); p+=static_cast<std::size_t>(n);
-                ++impl_->stat.query_records;
+                ++examined;
                 if(!all){
                     auto t=interval(json);
                     if(!(t.start<end) || (t.start<begin && !(mode==QueryMode::overlaps && begin<t.end)))
@@ -473,6 +489,8 @@ U TemporalReader::query(V start,V stop,const NoteVisitor& visitor,U budget,Query
     if(impl_->paged) {
         impl_->visit_paged_candidates(begin,end,mode,[&](std::size_t id){visit(id);return true;});
     } else for(auto id:impl_->candidates(begin,end,mode))visit(id);
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->stat.query_records+=examined;
     return count;
 }
 void TemporalReader::prefetch(V start,V stop,std::size_t max_blocks,QueryMode mode) {
@@ -482,7 +500,7 @@ void TemporalReader::prefetch(V start,V stop,std::size_t max_blocks,QueryMode mo
     std::vector<std::size_t> work;
     if(impl_->paged) {
         impl_->visit_paged_candidates(begin,end,mode,[&](std::size_t id){
-            if(impl_->find(id)==impl_->cache.end())work.push_back(id);
+            if(impl_->missing(id))work.push_back(id);
             return work.size()<max_blocks;
         });
     } else for(auto id:impl_->candidates(begin,end,mode)) {
@@ -499,8 +517,10 @@ void TemporalReader::prefetch(V start,V stop,std::size_t max_blocks,QueryMode mo
             }));
         }
         for(std::size_t j=0;j<n;++j) {
-            auto data=jobs[j].get(); ++impl_->stat.decoded_blocks;
+            auto data=jobs[j].get();
             impl_->check_cached(work[i+j],data->bytes);
+            std::lock_guard<std::mutex> lock(impl_->mutex);
+            ++impl_->stat.decoded_blocks;
             impl_->insert(work[i+j],std::move(data));
         }
         i+=n;

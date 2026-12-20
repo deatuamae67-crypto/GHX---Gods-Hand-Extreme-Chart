@@ -58,6 +58,34 @@ class AutomaticTests(unittest.TestCase):
                     if len(notes) > 4000:
                         self.assertLess(len(packed), len(raw) // 5)
 
+    def test_large_block_without_zstandard(self):
+        raw = bytearray()
+        for i in range(20000):
+            note = b"[%d,%d,0]" % (i * 3, i % 8)
+            raw.extend(ghx.RECORD.pack(0, len(note)) + note)
+        self.assertGreater(len(raw), 256 << 10)
+        self.assertGreater(len(ghx_columns.transform(raw)), 16 << 10)
+        with patch.object(ghx, "zstd", None):
+            codec, packed = ghx.compress(bytes(raw))
+            self.assertEqual(ghx.decompress(codec, packed, len(raw)), raw)
+            self.assertEqual(validate_ghx.decode(codec, packed, len(raw)), raw)
+
+    def test_implicit_index_fallback_preserves_previous_blocks(self):
+        for token in ("1E+1000000001", "1E-1000000001", "1E-5000"):
+            self.source.write_text('{"song":{"notes":[{"sectionNotes":[[1,2,0],[' +
+                                   token + ',0,1],[9,1,0]]}]}}', encoding="utf-8")
+            self.assertEqual(ghx.pack(self.source, self.output, block_size=8), 3)
+            with ghx.Reader(self.output) as reader:
+                self.assertEqual(reader.revision, 1)
+                self.assertEqual(len(reader.offsets), 3)
+                self.assertIsNone(reader.temporal)
+            self.assertEqual(ghx.verify(self.output, self.source), 3)
+            self.assertEqual(validate_ghx.validate(self.output)["actual_notes"], 3)
+            prior = self.output.read_bytes()
+            with self.assertRaises(ghx_index.IndexLimit):
+                ghx.pack(self.source, self.output, indexed=True)
+            self.assertEqual(self.output.read_bytes(), prior)
+
     def test_fast_bounds_match_exact_arithmetic(self):
         with localcontext() as ctx:
             ctx.prec = 3

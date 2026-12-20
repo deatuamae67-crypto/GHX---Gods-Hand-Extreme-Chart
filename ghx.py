@@ -300,10 +300,12 @@ def _automatic(raw):
         data = ghx_columns.transform(raw)
         if len(data) <= MAX_BLOCK:
             prefix = struct.pack("<I", len(data))
-            if zstd is not None:
-                best = shorter(best, 8, prefix + zstandard(data, 9))
-            if small or zstd is None:
-                best = shorter(best, 4, prefix + zlib.compress(data, 9))
+            if zstd is None:
+                best = (4, prefix + zlib.compress(data, 9))
+            else:
+                best = (8, prefix + zstandard(data, 9))
+                if small:
+                    best = shorter(best, 4, prefix + zlib.compress(data, 9))
             if len(best[1]) > len(data) // 64:
                 if not small and zstd is not None:
                     best = shorter(best, 8, prefix + zstandard(data, 15))
@@ -719,6 +721,7 @@ def pack(source, destination, profile="auto", block_size=None, indexed=None,
          compressed_manifest=None, max_notes=DEFAULT_LIMIT, adaptive=False, reuse_identical_blocks=True):
     if block_size is None:
         block_size = AUTO_BLOCK if profile == "auto" else 1 << 20
+    optional_index = indexed is None and profile == "auto"
     if indexed is None:
         indexed = profile == "auto"
     if compressed_manifest is None:
@@ -735,6 +738,19 @@ def pack(source, destination, profile="auto", block_size=None, indexed=None,
     with open(source, encoding="utf-8") as src, atomic_output(destination) as out:
         out.write(HEADER.pack(b"GHX1", 2 if indexed else 1))
 
+        def omit_index(error):
+            nonlocal indexed
+            if not optional_index:
+                raise error
+            # Revisions 1 and 2 have identical physical blocks. Patch only
+            # the temporary header and omit all bounds, including prior ones.
+            indexed = False
+            temporal.clear()
+            position = out.tell()
+            out.seek(0)
+            out.write(HEADER.pack(b"GHX1", 1))
+            out.seek(position)
+
         def flush():
             nonlocal count, bounds
             if not count:
@@ -746,8 +762,12 @@ def pack(source, destination, profile="auto", block_size=None, indexed=None,
                 out.write(BLOCK.pack(b"BLK1",codec,b"\0"*3,rows,len(part),len(stored),digest(part)))
                 out.write(stored)
                 if indexed:
-                    entry=bounds.values() if len(parts)==1 else ghx_segment.bounds(part,decode_json,ghx_index.Bounds)
-                    ghx_index.parse_entry(entry);temporal.append(entry)
+                    try:
+                        entry=bounds.values() if len(parts)==1 else ghx_segment.bounds(part,decode_json,ghx_index.Bounds)
+                        ghx_index.parse_entry(entry)
+                        temporal.append(entry)
+                    except ghx_index.IndexLimit as error:
+                        omit_index(error)
             bounds=ghx_index.Bounds()
             raw.clear()
             count = 0
@@ -763,7 +783,10 @@ def pack(source, destination, profile="auto", block_size=None, indexed=None,
             if raw and len(raw) + len(record) > block_size:
                 flush()
             if indexed:
-                bounds.add(note)
+                try:
+                    bounds.add(note)
+                except ghx_index.IndexLimit as error:
+                    omit_index(error)
             raw.extend(record)
             count += 1
             total += 1
@@ -1168,7 +1191,7 @@ def main():
     p.add_argument("--optimize-segments",action="store_true",help=argparse.SUPPRESS)
     p.add_argument("--optimize-blocks", nargs="+", type=int,
                    help=argparse.SUPPRESS)
-    p.add_argument("--indexed", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--indexed", action="store_true", default=None, help=argparse.SUPPRESS)
     p.add_argument("--compressed-manifest",action="store_true",help=argparse.SUPPRESS)
     p.add_argument("--max-notes",type=int,default=DEFAULT_LIMIT)
     for command in ("unpack", "verify"):
@@ -1197,7 +1220,9 @@ def main():
             if args.block_size is None:
                 args.block_size = AUTO_BLOCK if args.profile == "auto" else 1 << 20
             if args.profile == "auto":
-                args.indexed = args.compressed_manifest = True
+                args.compressed_manifest = True
+                if args.optimize_segments or args.optimize_blocks:
+                    args.indexed = True
             if args.optimize_segments:
                 if args.adaptive_blocks:fail("conflicting segmentation options")
                 import ghx_paged

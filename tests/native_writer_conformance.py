@@ -150,6 +150,17 @@ def main():
         with ghx.Reader(from_python) as a, ghx.Reader(automatic) as b:
             assert list(a.records())==list(b.records())
             assert a.chart==b.chart
+        for j,token in enumerate(("1e1000000001","1e-1000000001","1e-5000")):
+            unusual=root/"huge.json"
+            unusual.write_text('{"song":{"notes":[{"sectionNotes":[[1,0,0],['+token+',1,1]]}]}}',encoding="utf-8")
+            fallback=root/f"fallback-{j}.ghx"
+            run("pack",unusual,fallback,"--block-size",8,"--workers",2)
+            with ghx.Reader(fallback) as reader:
+                assert reader.revision==1 and len(reader.offsets)==2
+            assert ghx.verify(fallback,unusual)==2
+            required=root/"index-required.ghx"
+            run("pack",unusual,required,"--indexed",ok=False)
+            assert not required.exists()
         for profile in ("auto","fast","balanced","max","absolute"):
             for indexed in ((True,) if profile=="auto" else (False,True)):
                 outputs=[]

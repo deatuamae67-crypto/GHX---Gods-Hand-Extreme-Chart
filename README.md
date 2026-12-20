@@ -8,7 +8,7 @@ GHX preserves one explicit serialized note record per original note, including i
 
 ## Pack a playable chart
 
-Use one command. GHX chooses the representation of each block, writes exact bounds for seeking and compresses the manifest when that saves bytes. Both implementations write ordinary GHX1 revision 2 files.
+Use one command. GHX chooses the representation of each block, writes exact bounds for seeking and compresses the manifest when that saves bytes. Both CLIs normally write GHX1 revision 2. Exceptional numbers outside the time index limits can still be stored in revision 1.
 
 ```sh
 ghx-native pack song.json song.ghx
@@ -150,7 +150,7 @@ ghx-native overlap indexed.ghx 1000 2000
 ghx-native range indexed.ghx 1000 2000 --trusted-index
 ```
 
-The optional revision 2 index stores exact start bounds and the latest sustain endpoint per block. It adds no notes and leaves compressed blocks unchanged. Automatic packing emits revision 2. Historical profiles retain their earlier defaults. Verified temporal opening is the default; --trusted-index is an explicit opt-in for trusted, previously validated immutable files, not a record-count certificate. The entire index and manifest must still be loaded. See the format specification and native documentation for limits.
+The optional revision 2 index stores exact start bounds and the latest sustain endpoint per block. It adds no notes and leaves compressed blocks unchanged. Automatic packing prefers revision 2. Historical profiles retain their earlier defaults. Verified temporal opening is the default; --trusted-index is an explicit opt-in for trusted, previously validated immutable files, not a record-count certificate. The entire index and manifest must still be loaded. See the format specification and native documentation for limits.
 
 
 ## Native compression (v0.9)

@@ -512,6 +512,7 @@ int main(int argc,char** argv) {
                     else throw std::runtime_error("unknown pack option");
                 }
             }
+            const bool require_index=options.indexed;
             if(options.profile==ghx::CompressionProfile::automatic) {
                 options.indexed=true;
                 options.compressed_manifest=true;
@@ -558,7 +559,16 @@ int main(int argc,char** argv) {
                           << ",\"paused\":" << (result.paused?"true":"false") << ",\"valid\":" << (result.paused?"false":"true") << "}\n";
                 return 0;
             }
-            auto n=ghx::pack_json(argv[2],argv[3],options);
+            std::uint64_t n;
+            try {
+                n=ghx::pack_json(argv[2],argv[3],options);
+            } catch(const ghx::TemporalLimit&) {
+                // A failed attempt has not published anything. Only the
+                // implicit flat index can be omitted for exceptional decimals.
+                if(require_index || options.page_rows || options.profile!=ghx::CompressionProfile::automatic)throw;
+                options.indexed=false;
+                n=ghx::pack_json(argv[2],argv[3],options);
+            }
             std::cout << "{\"actual_notes\":" << n << ",\"valid\":true}\n";
             return 0;
         }
