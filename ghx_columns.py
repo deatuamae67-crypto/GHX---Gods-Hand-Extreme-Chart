@@ -37,15 +37,25 @@ class Cursor:
         self.pos += n
         return value
 
+    def byte(self):
+        if self.pos >= len(self.data):
+            raise ValueError("truncated column")
+        b = self.data[self.pos]
+        self.pos += 1
+        return b
+
     def var(self):
-        value = 0
-        for i in range(10):
-            b = self.take(1)[0]
+        first = self.byte()
+        if first < 128:
+            return first
+        value = first & 127
+        for i in range(1, 10):
+            b = self.byte()
             if i == 9 and b > 1:
                 raise ValueError("oversized varint")
             value |= (b & 127) << (7*i)
             if b < 128:
-                if i and b == 0:
+                if b == 0:
                     raise ValueError("noncanonical varint")
                 return value
         raise ValueError("unterminated varint")
@@ -81,6 +91,8 @@ def fixed_token(token):
 def spelling(scale, n):
     if abs(n) > 10**18 or not 0 <= scale <= 12:
         raise ValueError("numeric prediction out of range")
+    if not scale:
+        return str(n).encode("ascii")
     digits = str(abs(n)).zfill(scale + 1)
     if scale:
         digits = digits[:-scale] + "." + digits[-scale:]
@@ -113,7 +125,7 @@ class Predictor:
         self.remember(scale, n)
 
     def decode(self, cursor):
-        scale = cursor.take(1)[0]
+        scale = cursor.byte()
         if scale == 13:
             return get_blob(cursor)
         if scale > 12:
@@ -164,20 +176,23 @@ def restore(data, expected):
     predictors = [Predictor(2), Predictor(1), Predictor(0)]
     out = bytearray()
     section = 0
+    sections, times, lanes, sustains, tails = columns
+    decode_time, decode_lane, decode_sustain = (p.decode for p in predictors)
     for _ in range(count):
-        section += unsign(columns[0].var())
+        section += unsign(sections.var())
         if not 0 <= section < 2**32:
             raise ValueError("section out of range")
-        fields = [p.decode(c) for p, c in zip(predictors, columns[1:4])]
-        tail = get_blob(columns[4])
+        stamp = decode_time(times)
+        lane = decode_lane(lanes)
+        sustain = decode_sustain(sustains)
+        tail = get_blob(tails)
         if tail and not tail.startswith(b","):
             raise ValueError("bad extra fields")
-        n = 2 + sum(map(len, fields)) + 2 + len(tail)
+        n = 4 + len(stamp) + len(lane) + len(sustain) + len(tail)
         if not 0 < n <= NOTE_LIMIT or len(out)+REC.size+n > expected:
             raise ValueError("restored size exceeds declaration")
-        note = b"[" + b",".join(fields) + tail + b"]"
-        out.extend(REC.pack(section, len(note)))
-        out.extend(note)
+        out.extend(REC.pack(section, n))
+        out.extend(b"".join((b"[", stamp, b",", lane, b",", sustain, tail, b"]")))
     if len(out) != expected or not all(c.done() for c in columns):
         raise ValueError("column size or token count mismatch")
     return bytes(out)

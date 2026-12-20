@@ -1,5 +1,6 @@
 #include "ghx/temporal.hpp"
 #include <iostream>
+#include <future>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -13,6 +14,41 @@ template<class F> void reject(F f) {
 }
 int main(int argc,char** argv) {
     try {
+        if(argc==3 && std::string(argv[1])=="--groups"){
+            ghx::TemporalReader reader(argv[2]);
+            reader.prefetch("500","501");
+            check(reader.query("500","501")==3,"group duplicate count");
+            auto stats=reader.stats();
+            check(stats.hits && stats.query_records<=256,"sub-block pruning");
+            check(reader.query("500","501",{},4,ghx::QueryMode::overlaps)==4,"cross-group hold");
+            reject([&]{reader.query("500","501",{},2);});
+            bool visited=false;
+            check(reader.query("0","2000",[&](const ghx::NoteRecord&){
+                if(!visited){visited=true;reader.clear_cache();}
+            })==1026 && visited,"cache lifetime during callback");
+            // The same decoded block fits. Its complete summary misses
+            // this dynamically measured budget by exactly one byte.
+            ghx::StreamingOptions small;small.cache_bytes=stats.cached_bytes-1;
+            ghx::TemporalReader limited(argv[2],small);
+            limited.prefetch("500","501");
+            check(limited.stats().cached_blocks==1 && limited.stats().cached_bytes<=small.cache_bytes,
+                  "missing fallback cache entry");
+            check(limited.query("500","501")==3 && limited.stats().hits==1 &&
+                  limited.stats().query_records==1026,"expected full cached scan without summaries");
+            std::vector<std::future<void>> tasks;
+            for(unsigned worker=0;worker<4;++worker){
+                tasks.push_back(std::async(std::launch::async,[&,worker]{
+                    for(int i=0;i<8;++i){
+                        if(worker==0)reader.clear_cache();
+                        if(worker==1)reader.prefetch("500","501");
+                        check(reader.query("500","501")==3,"concurrent range mismatch");
+                        check(reader.stats().cached_blocks<=1,"duplicate cache entries");
+                    }
+                }));
+            }
+            for(auto& task:tasks)task.get();
+            return 0;
+        }
         check(argc>=2 && argc<=4,"expected fixture and optional indexed/paged fixtures");
         ghx::StreamingOptions options;
         options.cache_bytes=8192; options.index_bytes=8192; options.workers=2;

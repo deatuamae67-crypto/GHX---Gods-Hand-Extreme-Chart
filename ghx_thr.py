@@ -289,7 +289,13 @@ def publish(destination, action):
         return result
 
 
-def import_thr(source,destination,part=0,profile="absolute",block_size=1<<20,indexed=False,max_notes=ghx.DEFAULT_LIMIT,compressed_manifest=False):
+def import_thr(source,destination,part=0,profile="auto",block_size=None,indexed=None,max_notes=ghx.DEFAULT_LIMIT,compressed_manifest=None):
+    if block_size is None:
+        block_size = ghx.AUTO_BLOCK if profile == "auto" else 1 << 20
+    if indexed is None:
+        indexed = profile == "auto"
+    if compressed_manifest is None:
+        compressed_manifest = profile == "auto"
     require(profile in ghx.PROFILES and 1<=block_size<=ghx.MAX_BLOCK,"invalid GHX settings")
     with ThrReader(source,part,max_notes) as reader:
         def write(path):
@@ -485,9 +491,9 @@ def main():
         q=sub.add_parser(name);q.add_argument("source");q.add_argument("destination")
         q.add_argument("--max-notes",type=int,default=ghx.DEFAULT_LIMIT)
         if name=="import":
-            q.add_argument("--part",type=int,default=0);q.add_argument("--profile",choices=ghx.PROFILES,default="absolute")
-            q.add_argument("--block-size",type=int,default=1<<20);q.add_argument("--indexed",action="store_true")
-            q.add_argument("--compressed-manifest",action="store_true")
+            q.add_argument("--part",type=int,default=0);q.add_argument("--profile",choices=ghx.PROFILES,default="auto",help=argparse.SUPPRESS)
+            q.add_argument("--block-size",type=int);q.add_argument("--indexed",action="store_true",default=None)
+            q.add_argument("--compressed-manifest",action="store_true",default=None)
         else:
             q.add_argument("--notes-per-file",type=int,default=MAX_ROWS)
             q.add_argument("--method",choices=("store","deflate","lzma","zstd"),default="deflate")

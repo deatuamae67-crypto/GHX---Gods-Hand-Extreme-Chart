@@ -335,10 +335,12 @@ def write_block(out,codec,rows,size,checksum,payload,compact=False):
     out.write(header);out.write(payload)
 
 
-def pack(source,destination,profile="absolute",block_size=1<<20,page_rows=256,indexed=True,
+def pack(source,destination,profile="auto",block_size=None,page_rows=256,indexed=True,
          max_notes=ghx.DEFAULT_LIMIT,adaptive=False,compact_blocks=False,section_rows=None,reuse_identical_blocks=True,
          *,raw_notes=False):
     """Stream a paged chart. raw_notes retains the validated UTF-8 note arrays."""
+    if block_size is None:
+        block_size = ghx.AUTO_BLOCK if profile == "auto" else 1 << 20
     if profile not in ghx.PROFILES or type(block_size) is not int or not 1<=block_size<=ghx.MAX_BLOCK:
         ghx.fail("invalid compression settings")
     if type(page_rows) is not int or not 1<=page_rows<=PAGE_ROWS_MAX:
@@ -632,8 +634,8 @@ def main():
         if name=="pack":
             q.add_argument("--compact-blocks",action="store_true")
             q.add_argument("--section-rows",type=int,help="experimental revision 6; page section metadata")
-            q.add_argument("--profile",choices=ghx.PROFILES,default="absolute")
-            q.add_argument("--block-size",type=int,default=1<<20)
+            q.add_argument("--profile",choices=ghx.PROFILES,default="auto",help=argparse.SUPPRESS)
+            q.add_argument("--block-size",type=int)
             q.add_argument("--no-index",action="store_true")
         if name=="optimize":
             q.add_argument("--profile",choices=ghx.PROFILES,default="absolute")

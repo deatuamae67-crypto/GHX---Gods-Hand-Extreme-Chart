@@ -256,7 +256,7 @@ S fingerprint(const fs::path& path){
 S string_value(const V& v){check(v.IsString(),"expected checkpoint string");return S(v.GetString(),v.GetStringLength());}
 CompressionProfile profile(const V& v){
     const std::map<S,CompressionProfile> profiles={
-        {"fast",CompressionProfile::fast},{"balanced",CompressionProfile::balanced},{"max",CompressionProfile::maximum},
+        {"auto",CompressionProfile::automatic},{"fast",CompressionProfile::fast},{"balanced",CompressionProfile::balanced},{"max",CompressionProfile::maximum},
         {"absolute",CompressionProfile::absolute},{"v11-absolute",CompressionProfile::v11_absolute},
         {"v12-absolute",CompressionProfile::v12_absolute},{"v13-absolute",CompressionProfile::v13_absolute},
         {"v14-absolute",CompressionProfile::v14_absolute},{"v20-absolute",CompressionProfile::v20_absolute},

@@ -55,6 +55,25 @@ def main():
         paged_fixture=Path(tmp)/"paged-api.ghx"
         ghx_paged.convert(indexed_fixture,paged_fixture,page_rows=2)
         subprocess.run([str(args.api_test.resolve()),str(path),str(indexed_fixture),str(paged_fixture)],check=True,timeout=60)
+        # Several 128-record cache groups in one block. The third group
+        # goes backwards, and a sustain crosses all the other groups.
+        wide=Path(tmp)/"many-rows.ghx"
+        stamps=list(range(1024))
+        stamps[256:384],stamps[512:640]=stamps[512:640],stamps[256:384]
+        wide_rows=[(0,b"[%d,%d,%d]"%(t,i%8,2000 if i==0 else 0))
+                   for i,t in enumerate(stamps)]
+        wide_rows.extend([(0,b"[500.25,2,1.5]")]*2)
+        write(wide,[wide_rows])
+        subprocess.run([str(args.api_test.resolve()),"--groups",str(wide)],check=True,timeout=60)
+        for lo,hi in [(0,1),(255,257),(500,501),(639,800),(1000,1200),(1024,2000),(2000,2001)]:
+            selected=[r for r in wide_rows if lo<=timestamp(r[1])<hi]
+            assert run("range",wide,str(lo),str(hi))==encode_rows(selected)
+            overlap=[]
+            for row in wide_rows:
+                stamp,_,hold=json.loads(row[1],parse_float=Decimal)
+                if stamp<hi and (stamp>=lo or stamp+hold>lo):
+                    overlap.append(row)
+            assert run("overlap",wide,str(lo),str(hi))==encode_rows(overlap)
         rows=[row for group in groups for row in group]
         bounds=[("-100","1000"),("0","0.1"),("-0.00","0e100"),
                 ("1.234567890123456789","1.234567890123456790"),

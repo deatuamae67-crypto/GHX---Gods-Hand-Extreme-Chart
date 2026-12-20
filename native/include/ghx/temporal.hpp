@@ -1,8 +1,13 @@
 #pragma once
 #include "ghx/reader.hpp"
 #include <memory>
+#include <stdexcept>
 
 namespace ghx {
+// Valid JSON numbers may exceed the index's bounded decimal arithmetic.
+struct TemporalLimit : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
 // Exact min start, max start, max endpoint for a raw record block.
 std::array<std::string,3> temporal_bounds(std::string_view raw);
 void validate_temporal_bounds(const std::array<std::string,3>& bounds);
@@ -37,6 +42,7 @@ HierarchyStats query_embedded_hierarchy(const std::filesystem::path& path,std::s
 struct StreamingStats {
     std::uint64_t hits=0, misses=0, decoded_blocks=0, evictions=0;
     std::size_t cached_bytes=0, cached_blocks=0;
+    std::uint64_t query_records=0; // rows scanned by completed range queries after cache lookup
     std::size_t page_summaries=0; // zero if no summary or budget fallback
 };
 class TemporalReader {
@@ -50,6 +56,8 @@ public:
     bool fully_verified() const noexcept;
     std::uint64_t notes() const noexcept; // declared count when not fully verified
     std::size_t blocks() const noexcept;
+    // Concurrent queries and prefetch share synchronized cache access.
+    // Callbacks run on the calling thread, outside the cache lock.
     // Exact decimal timestamp comparison, [begin,end), archive order.
     // Includes duplicates and unsorted notes; overlaps includes active positive sustains.
     std::uint64_t query(std::string_view begin, std::string_view end,

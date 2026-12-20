@@ -82,7 +82,7 @@ void record(const ghx::NoteRecord& note) {
     if(!std::cout) throw std::runtime_error("output failed");
 }
 void usage() {
-    std::cerr << "Usage: ghx-native pack chart.json chart.ghx [--profile fast|balanced|max|v11-absolute|v12-absolute|v13-absolute|v14-absolute|v20-absolute|v21-absolute|v22-absolute|v23-absolute|v25-absolute|v26-absolute|v38-absolute|absolute] [--indexed] [--compressed-manifest] [--page-rows N | --optimize-layouts] [--compact-blocks | --optimize-headers] [--section-rows N | --section-targets N N ...] [--group-targets 16 64 256] [--train-models | --force-trained] [--adaptive-blocks | --optimize-segments] [--workers N] [--no-block-cache] [--checkpoint PATH] [--stage PATH] [--stop-after-blocks N] [--block-size N | --optimize-blocks N N ...] [--max-notes N]\n"
+    std::cerr << "Usage: ghx-native pack chart.json chart.ghx [--workers N] [--max-notes N] (automatic compression and time index)\n"
               << "       ghx-native stage-build SOURCE STAGE INDEX [--target-bytes N] [--max-notes N] [--checkpoint WORKSPACE] [--stop-after-chunks N]\n"
               << "       ghx-native stage-index-verify SOURCE STAGE INDEX [--max-notes N]\n"
               << "       ghx-native stage-index-records SOURCE STAGE INDEX BEGIN END [--trusted-index] [--max-notes N]\n"
@@ -93,7 +93,7 @@ void usage() {
               << "       ghx-native serve-prefix-chunks [same encoding options as encode-prefix-chunk]\n"
               << "       ghx-native encode-prefix-chunk records.bin frames.bin rows.bin [--profile PROFILE] [--indexed] [--compact-blocks] [--adaptive-blocks] [--workers N] [--block-size N] [--max-notes N]\n"
               << "       ghx-native reframe-groups source.ghx target.ghx [--widths N N ...] [--force] [--max-notes N]\n"
-              << "       ghx-native edit source.ghx target.ghx plan.json [--profile fast|balanced|max|absolute] [--block-size N] [--max-notes N] [--compressed-manifest]\n"
+              << "       ghx-native edit source.ghx target.ghx plan.json [--block-size N] [--max-notes N] [--compressed-manifest]\n"
               << "       ghx-native embed-hierarchy|extract-hierarchy chart.ghx output.ghx [--max-notes N]\n"
               << "       ghx-native verify-embedded chart.ghx [--max-notes N]\n"
               << "       ghx-native embedded-range|embedded-overlap chart.ghx BEGIN END --trusted-index [--stats] [--max-notes N]\n"
@@ -215,6 +215,8 @@ int main(int argc,char** argv) {
             bool persistent_workers=true;
             if(!serve && argc<5)throw std::runtime_error("missing prefix chunk paths");
             ghx::WriterOptions options;
+            // Keep explicit historical CLI profiles and prefix layouts reproducible.
+            options.indexed=false;options.compressed_manifest=false;options.block_size=1u<<20;
             for(int i=serve?2:5;i<argc;){
                 std::string_view flag=argv[i++];
                 if(flag=="--async-windows" && serve)persistent_workers=false;
@@ -225,7 +227,8 @@ int main(int argc,char** argv) {
                     if(i>=argc)throw std::runtime_error("missing prefix chunk option value");
                     std::string_view value=argv[i++];
                     if(flag=="--profile"){
-                        if(value=="fast") options.profile=ghx::CompressionProfile::fast;
+                        if(value=="auto") options.profile=ghx::CompressionProfile::automatic;
+                        else if(value=="fast") options.profile=ghx::CompressionProfile::fast;
                         else if(value=="balanced") options.profile=ghx::CompressionProfile::balanced;
                         else if(value=="max") options.profile=ghx::CompressionProfile::maximum;
                         else if(value=="v11-absolute") options.profile=ghx::CompressionProfile::v11_absolute;
@@ -292,7 +295,9 @@ int main(int argc,char** argv) {
         }
         if(command=="edit"){
             if(argc<5)throw std::runtime_error("missing edit output or plan");
-            ghx::WriterOptions options;options.profile=ghx::CompressionProfile::absolute;
+            ghx::WriterOptions options;
+            // Keep explicit historical CLI profiles and prefix layouts reproducible.
+            options.indexed=false;options.compressed_manifest=false;options.block_size=1u<<20;
             for(int i=5;i<argc;){
                 std::string_view flag=argv[i++];
                 if(flag=="--compressed-manifest")options.compressed_manifest=true;
@@ -304,7 +309,8 @@ int main(int argc,char** argv) {
                         auto n=number(value);if(!n || n>ghx::max_block)throw std::runtime_error("invalid edit block size");
                         options.block_size=static_cast<std::size_t>(n);
                     }else if(flag=="--profile"){
-                        if(value=="fast")options.profile=ghx::CompressionProfile::fast;
+                        if(value=="auto")options.profile=ghx::CompressionProfile::automatic;
+                        else if(value=="fast")options.profile=ghx::CompressionProfile::fast;
                         else if(value=="balanced")options.profile=ghx::CompressionProfile::balanced;
                         else if(value=="max")options.profile=ghx::CompressionProfile::maximum;
                         else if(value=="absolute")options.profile=ghx::CompressionProfile::absolute;
@@ -313,6 +319,7 @@ int main(int argc,char** argv) {
                     }else throw std::runtime_error("unknown edit option");
                 }
             }
+            if(options.profile==ghx::CompressionProfile::automatic)options.compressed_manifest=true;
             auto r=ghx::edit_archive(argv[2],argv[3],argv[4],options);
             std::cout << "{\"actual_notes\":" << r.actual_notes << ",\"source_notes\":" << r.source_notes
                       << ",\"copied_blocks\":" << r.copied_blocks
@@ -406,6 +413,8 @@ int main(int argc,char** argv) {
         if(command=="pack") {
             if(argc<4) throw std::runtime_error("missing output file");
             ghx::WriterOptions options;
+            // Keep explicit historical CLI profiles and prefix layouts reproducible.
+            options.indexed=false;options.compressed_manifest=false;options.block_size=1u<<20;
             std::vector<std::size_t> targets,section_targets,group_targets;
             std::filesystem::path checkpoint,stage;std::uint64_t stop_after=0;
             bool explicit_size=false,compare_layouts=false,compare_segments=false,compare_headers=false,train=false,force_train=false;
@@ -454,7 +463,8 @@ int main(int argc,char** argv) {
                     if(i>=argc) throw std::runtime_error("missing pack option value");
                     std::string_view value=argv[i++];
                     if(flag=="--profile") {
-                        if(value=="fast") options.profile=ghx::CompressionProfile::fast;
+                        if(value=="auto") options.profile=ghx::CompressionProfile::automatic;
+                        else if(value=="fast") options.profile=ghx::CompressionProfile::fast;
                         else if(value=="balanced") options.profile=ghx::CompressionProfile::balanced;
                         else if(value=="max") options.profile=ghx::CompressionProfile::maximum;
                         else if(value=="v11-absolute") options.profile=ghx::CompressionProfile::v11_absolute;
@@ -502,6 +512,16 @@ int main(int argc,char** argv) {
                     else throw std::runtime_error("unknown pack option");
                 }
             }
+            const bool require_index=options.indexed;
+            if(options.profile==ghx::CompressionProfile::automatic) {
+                // Explicit paged layouts keep their original opt-in index.
+                // A plain paged archive cannot be used to build a GHXI tree.
+                const bool paged=options.page_rows || options.section_rows || train ||
+                                 compare_layouts || !section_targets.empty() || !group_targets.empty();
+                if(!paged)options.indexed=true;
+                options.compressed_manifest=true;
+                if(!explicit_size)options.block_size=2u<<20;
+            }
             const bool search=!targets.empty() || compare_layouts || compare_segments || compare_headers || !section_targets.empty() || !group_targets.empty();
             if((stop_after || !stage.empty()) && checkpoint.empty())throw std::runtime_error("pause and staged input require checkpoint");
             if(!checkpoint.empty() && (search || train))throw std::runtime_error("checkpoint does not support training or global search");
@@ -543,7 +563,16 @@ int main(int argc,char** argv) {
                           << ",\"paused\":" << (result.paused?"true":"false") << ",\"valid\":" << (result.paused?"false":"true") << "}\n";
                 return 0;
             }
-            auto n=ghx::pack_json(argv[2],argv[3],options);
+            std::uint64_t n;
+            try {
+                n=ghx::pack_json(argv[2],argv[3],options);
+            } catch(const ghx::TemporalLimit&) {
+                // A failed attempt has not published anything. Only the
+                // implicit flat index can be omitted for exceptional decimals.
+                if(require_index || options.page_rows || options.profile!=ghx::CompressionProfile::automatic)throw;
+                options.indexed=false;
+                n=ghx::pack_json(argv[2],argv[3],options);
+            }
             std::cout << "{\"actual_notes\":" << n << ",\"valid\":true}\n";
             return 0;
         }

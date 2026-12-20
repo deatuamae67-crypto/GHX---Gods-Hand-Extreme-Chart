@@ -6,12 +6,12 @@
 #include <vector>
 namespace ghx {
 struct WriterOptions {
-    CompressionProfile profile=CompressionProfile::balanced;
-    std::size_t block_size=1u<<20;
+    CompressionProfile profile=CompressionProfile::automatic;
+    std::size_t block_size=2u<<20;
     unsigned workers=1;
-    bool indexed=false;
+    bool indexed=true;
     std::uint64_t max_notes=default_note_budget;
-    bool compressed_manifest=false;
+    bool compressed_manifest=true;
     std::size_t page_rows=0; // zero: flat revision 1/2; 1..4096: revision 3
     bool adaptive_blocks=false;
     bool compact_blocks=false; // revision 4, requires page_rows>0
