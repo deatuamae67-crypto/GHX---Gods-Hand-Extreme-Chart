@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <future>
 #include <list>
+#include <map>
+#include <optional>
 #include <numeric>
 #include <mutex>
 #include <stdexcept>
@@ -240,9 +242,10 @@ struct TemporalReader::Impl {
     Reader reader;
     std::vector<Bounds> bounds,page_bounds;
     std::vector<std::size_t> order,prefix_max,prefix_end;
-    // Synchronize mutable reader page state, LRU entries and counters.
-    // Published blocks are immutable. Never hold this mutex across a visitor.
-    std::mutex mutex;
+    // Protect the file cursor separately. Never hold the cache lock while
+    // doing I/O, waiting for a decode, building summaries or calling a visitor.
+    std::mutex reader_mutex,mutex;
+    std::map<std::size_t,std::shared_future<Block>> loading;
     std::list<Cached> cache;
     StreamingStats stat;
     U total=0;
@@ -378,7 +381,7 @@ struct TemporalReader::Impl {
     }
     bool paged_candidate(std::size_t id,const Time& begin,const Time& end,QueryMode mode) {
         if(!reader.indexed())return true;
-        std::lock_guard<std::mutex> lock(mutex);
+        std::lock_guard<std::mutex> lock(reader_mutex);
         auto b=reader.block_bounds(id);
         return Time::parse(b[0])<end && !(Time::parse(b[mode==QueryMode::overlaps?2:1])<begin);
     }
@@ -407,30 +410,65 @@ struct TemporalReader::Impl {
         std::lock_guard<std::mutex> lock(mutex);
         return find(id)==cache.end();
     }
-    // Called with mutex held by get or prefetch.
-    void insert(std::size_t id,Block data) {
+    std::size_t prepare(const Block& data) const {
         // Charge retained string capacity, cache entry and conservative
-        // bookkeeping allowance; this is not a process-wide RSS bound.
+        // bookkeeping allowance. In-flight allocations are transient.
         auto charge=data->bytes.capacity()+sizeof(DecodedBlock)+sizeof(Cached)+128;
-        if(charge>options.cache_bytes) return;
-        auto old=find(id);
-        if(old!=cache.end()) { cache.splice(cache.begin(),cache,old); return; }
-        charge+=data->summarize(options.cache_bytes-charge);
+        if(charge>options.cache_bytes)return 0;
+        return charge+data->summarize(options.cache_bytes-charge);
+    }
+    // Only the owner of the in-flight load can publish its result.
+    void insert(std::size_t id,const Block& data,std::size_t charge) {
+        if(!charge)return;
+        cache.push_front({id,charge,data});
         while(stat.cached_bytes>options.cache_bytes-charge) {
             stat.cached_bytes-=cache.back().charge; cache.pop_back(); ++stat.evictions;
         }
-        cache.push_front({id,charge,std::move(data)}); stat.cached_bytes+=charge;
+        stat.cached_bytes+=charge;
         stat.cached_blocks=cache.size();
     }
-    Block get(std::size_t id) {
-        std::lock_guard<std::mutex> lock(mutex);
-        auto it=find(id);
-        if(it!=cache.end()) {
-            ++stat.hits; cache.splice(cache.begin(),cache,it); return cache.front().data;
+    Block get(std::size_t id,bool prefetch=false) {
+        std::optional<std::promise<Block>> owner;
+        std::shared_future<Block> pending;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            auto it=find(id);
+            if(it!=cache.end()) {
+                if(!prefetch){++stat.hits;cache.splice(cache.begin(),cache,it);}
+                return it->data;
+            }
+            if(!prefetch)++stat.misses;
+            auto current=loading.find(id);
+            if(current!=loading.end())pending=current->second;
+            else {
+                owner.emplace();
+                loading.emplace(id,owner->get_future().share());
+            }
         }
-        ++stat.misses;
-        auto data=read_block(reader,id,options.max_notes); ++stat.decoded_blocks;
-        check_cached(id,data->bytes); insert(id,data); return data;
+        if(!owner)return pending.get();
+        try {
+            Block data;
+            if(prefetch) {
+                Reader source(path);
+                data=read_block(source,id,options.max_notes);
+            } else {
+                std::lock_guard<std::mutex> cursor(reader_mutex);
+                data=read_block(reader,id,options.max_notes);
+            }
+            check_cached(id,data->bytes);
+            const auto charge=prepare(data);
+            std::lock_guard<std::mutex> lock(mutex);
+            insert(id,data,charge);
+            ++stat.decoded_blocks;
+            owner->set_value(data);
+            loading.erase(id);
+            return data;
+        } catch(...) {
+            std::lock_guard<std::mutex> lock(mutex);
+            owner->set_exception(std::current_exception());
+            loading.erase(id);
+            throw;
+        }
     }
 };
 TemporalReader::TemporalReader(const std::filesystem::path& p,StreamingOptions o)
@@ -498,31 +536,24 @@ void TemporalReader::prefetch(V start,V stop,std::size_t max_blocks,QueryMode mo
     check(!(end<begin),"reversed time interval");
     if(!(begin<end) || !impl_->options.cache_bytes || !max_blocks) return;
     std::vector<std::size_t> work;
+    auto schedule=[&](std::size_t id){
+        if(impl_->missing(id))work.push_back(id);
+        return work.size()<max_blocks;
+    };
     if(impl_->paged) {
-        impl_->visit_paged_candidates(begin,end,mode,[&](std::size_t id){
-            if(impl_->missing(id))work.push_back(id);
-            return work.size()<max_blocks;
-        });
+        impl_->visit_paged_candidates(begin,end,mode,schedule);
     } else for(auto id:impl_->candidates(begin,end,mode)) {
-        if(impl_->find(id)==impl_->cache.end()) work.push_back(id);
-        if(work.size()>=max_blocks) break;
+        if(!schedule(id))break;
     }
     for(std::size_t i=0;i<work.size();) {
         auto n=std::min<std::size_t>(impl_->options.workers,work.size()-i);
-        std::vector<std::future<Block>> jobs; jobs.reserve(n);
+        std::vector<std::future<void>> jobs; jobs.reserve(n);
         for(std::size_t j=0;j<n;++j) {
-            auto path=impl_->path; auto id=work[i+j]; auto budget=impl_->options.max_notes;
-            jobs.push_back(std::async(std::launch::async,[path,id,budget] {
-                Reader reader(path); return read_block(reader,id,budget);
+            jobs.push_back(std::async(std::launch::async,[this,id=work[i+j]] {
+                impl_->get(id,true);
             }));
         }
-        for(std::size_t j=0;j<n;++j) {
-            auto data=jobs[j].get();
-            impl_->check_cached(work[i+j],data->bytes);
-            std::lock_guard<std::mutex> lock(impl_->mutex);
-            ++impl_->stat.decoded_blocks;
-            impl_->insert(work[i+j],std::move(data));
-        }
+        for(auto& job:jobs)job.get();
         i+=n;
     }
 }

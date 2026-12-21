@@ -143,6 +143,7 @@ def main():
         run("range",indexed,"0","0.001",ok=False)
         assert run("range",indexed,"0","0.001","--trusted-index")==encode_rows([(0,b"[0,1,0]")])
         run("range",indexed,"100","101","--trusted-index",ok=False)
+        subprocess.run([str(args.api_test.resolve()),"--bad-load",str(indexed)],check=True,timeout=60)
         # Recomputed manifest SHA does not authenticate a false index.
         meta["temporal"][0]=["10000","10001","10002"]
         encoded=ghx.encode_json(meta).encode()

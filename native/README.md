@@ -110,11 +110,15 @@ additional. A block larger than the cache budget is read without caching.
 The prefetch method is synchronous from the caller's perspective, parallelizes
 up to 1–4 block reads per batch, and is bounded by the requested max_blocks.
 Each worker owns a separate Reader and may parse a separate manifest. No
-persistent background thread or hard real-time guarantee exists. The object
-is not thread-safe, and callbacks must not re-enter it. Keep the underlying
-archive immutable (including its path) for its lifetime. No sidecar or persisted
-temporal index is written; reopening requires another scan. Query callbacks
-are nontransactional on failure. Stats count post-index block decodes only.
+persistent background thread or hard real-time guarantee exists. Concurrent
+queries and prefetches on the same TemporalReader share in-flight block loads.
+Waiters receive the same validated block or error. Failed loads can be retried.
+Clearing the cache evicts completed entries. A pending read can still populate
+it afterwards. Visitors run outside the locks and can re-enter the reader.
+Keep the archive and path immutable and the reader alive until all calls return.
+Opening never writes an index. The default opening verifies all records, even
+with an embedded index. Query callbacks are nontransactional on failure.
+Stats count successful post-index decodes once per load.
 
 
 ## Persistent temporal bounds (v0.8)
