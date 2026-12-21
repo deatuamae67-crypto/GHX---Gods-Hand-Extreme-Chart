@@ -94,7 +94,7 @@ def numeric_candidates(tokens,patched=False,*,field=0):
     values=[v//factor for v in values]
     large = field and len(tokens) > 4096
     for order in range(4):
-        if large and order != (1 if field == 1 else 3):
+        if large and order != (1 if field == 1 else 3) and not (field == 3 and order == 0):
             continue
         prev=gap=0;res=[]
         for v in values:

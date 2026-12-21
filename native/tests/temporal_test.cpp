@@ -138,9 +138,25 @@ int main(int argc,char** argv) {
         reject([&]{ghx::TemporalReader invalid(argv[1],options);});
         if(argc>=3) {
             ghx::StreamingOptions indexed;
+            ghx::TemporalReader ready(argv[2],indexed);
+            check(ready.fully_verified() && ready.stats().cached_blocks==4 &&
+                  ready.stats().cached_bytes<=indexed.cache_bytes,"verified prefix cache");
+            check(ready.query("-100","1000")==12 && ready.stats().hits==4 &&
+                  ready.stats().decoded_blocks==0,"verified prefix must not decode twice");
+            ready.clear_cache();
+            check(ready.query("-100","1000")==12 && ready.stats().decoded_blocks==4,
+                  "cleared index cache must reload blocks");
+            for(auto bytes:{0u,1u,800u}){
+                indexed.cache_bytes=bytes;
+                ghx::TemporalReader tight(argv[2],indexed);
+                check(tight.fully_verified() && tight.stats().cached_bytes<=bytes &&
+                      tight.query("-100","1000")==12 && tight.stats().cached_bytes<=bytes,
+                      "verified prefix must respect small budgets");
+            }
+            indexed.cache_bytes=8192;
             indexed.trust_embedded_index=true;
             ghx::TemporalReader fast(argv[2],indexed);
-            check(!fast.fully_verified() && fast.notes()==12 && fast.stats().decoded_blocks==0,
+            check(!fast.fully_verified() && fast.notes()==12 && fast.stats().decoded_blocks==0 && fast.stats().cached_blocks==0,
                   "trusted opening should not decode blocks or certify count");
             check(fast.query("1.234567890123456789","1.234567890123456790")==2,"trusted exact query mismatch");
             ghx::TemporalReader fallback(argv[1],indexed);

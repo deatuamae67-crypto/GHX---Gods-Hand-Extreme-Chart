@@ -225,7 +225,7 @@ def edit(source, destination, plan, profile="auto", block_size=1<<20,
                 encoded = ghx.encode_json(meta).encode("utf-8")
                 if len(encoded) > ghx.manifest_budget():
                     ghx.fail("manifest exceeds limit")
-                ghx.write_manifest(out,encoded,compressed_manifest)
+                ghx.write_manifest(out,encoded,compressed_manifest,dictionary=profile=="auto")
                 out.flush()
                 os.fsync(out.fileno())
             # Independent structural validation, then independent decoding and

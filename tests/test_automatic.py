@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 from unittest.mock import patch
 
 import ghx
@@ -40,6 +41,40 @@ class AutomaticTests(unittest.TestCase):
         with ghx.Reader(edited) as reader:
             self.assertEqual(list(reader.records()), [(0, n) for n in notes[:1] + notes[2:]])
 
+    def test_dictionary_envelope_and_lossless_compatibility(self):
+        sections = [{"sectionNotes": [[7, 1, 0], [7, 1, 0]], "mustHitSection": False}] * 16
+        self.source.write_text(json.dumps({"song": {"notes": sections}}), encoding="utf-8")
+        self.assertEqual(zlib.adler32(ghx.MANIFEST_DICTIONARY), 0xe8a87169)
+        self.assertEqual(ghx.MANIFEST_DICTIONARY, validate_ghx.MANIFEST_DICTIONARY)
+        ghx.pack(self.source, self.output)
+        original = self.output.read_bytes()
+        tag, start, length, _ = ghx.FOOTER.unpack(original[-ghx.FOOTER.size:])
+        self.assertEqual(tag, b"GHXD")
+        stored = original[start:start + length]
+        raw = ghx.expand_manifest(stored, dictionary=True)
+        for plain in (True, False):
+            copy = self.output.with_name(f"converted-{plain}.ghx")
+            ghx.repack_manifest(self.output, copy, plain=plain)
+            self.assertEqual(original[:start], copy.read_bytes()[:start])
+            self.assertGreater(copy.stat().st_size, len(original))
+            self.assertEqual(validate_ghx.validate(copy)["actual_notes"], 32)
+            with ghx.Reader(self.output) as a, ghx.Reader(copy) as b:
+                self.assertEqual(b.manifest_tag, b"GHXE" if plain else b"GHXZ")
+                self.assertEqual(a.manifest, b.manifest)
+                self.assertEqual(list(a.records()), list(b.records()))
+        with patch.dict("os.environ", {"GHX_MAX_MANIFEST_BYTES": str(len(raw)-1)}):
+            for check in (ghx.verify, validate_ghx.validate):
+                with self.assertRaises(ValueError):
+                    check(self.output)
+        for magic, payload in [(b"GHXZ", stored), (tag, stored[:4] + zlib.compress(raw)),
+                               (tag, stored[:6] + bytes(4) + stored[10:]), (tag, stored[:-1]),
+                               (tag, stored + b"x"), (tag, bytes(4) + stored[4:])]:
+            self.output.write_bytes(original[:start] + payload + ghx.FOOTER.pack(
+                magic, start, len(payload), ghx.digest(payload)))
+            for check in (ghx.verify, validate_ghx.validate):
+                with self.assertRaises(ValueError):
+                    check(self.output)
+
     def test_ordinary_codecs_and_optional_dependency(self):
         rng = random.Random(437)
         noisy = [b"[%d,%d,%d]" % (i * 3, rng.randrange(8), rng.randrange(40))
@@ -51,7 +86,7 @@ class AutomaticTests(unittest.TestCase):
                 for notes in fixtures:
                     raw = b"".join(ghx.RECORD.pack(0, len(n)) + n for n in notes)
                     codec, packed = ghx.compress(raw)
-                    self.assertIn(codec, (0, 1, 4, 7, 8, 21, 24))
+                    self.assertIn(codec, (0, 1, 4, 7, 8, 21, 24, 35))
                     self.assertLessEqual(len(packed), len(raw))
                     self.assertEqual(ghx.decompress(codec, packed, len(raw)), raw)
                     self.assertEqual(validate_ghx.decode(codec, packed, len(raw)), raw)

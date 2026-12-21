@@ -139,7 +139,7 @@ bool short_integer(V text,U& value) {
     auto result=std::from_chars(text.data(),stop,value);
     return result.ec==std::errc{} && result.ptr==stop;
 }
-Interval interval(V json) {
+std::pair<V,V> timing_tokens(V json) {
     std::size_t p=0;
     while(p<json.size() && space(json[p])) ++p;
     check(p<json.size() && json[p++]=='[',"invalid note array");
@@ -155,7 +155,9 @@ Interval interval(V json) {
     check(p<json.size() && json[p++]==',',"invalid note separator");
     token(); // lane already structurally validated
     check(p<json.size() && json[p++]==',',"invalid note separator");
-    auto duration=token();
+    return {stamp,token()};
+}
+Interval interval(V stamp,V duration) {
     if(duration=="0"){
         auto t=Time::parse(stamp);
         return {t,t};
@@ -170,6 +172,10 @@ Interval interval(V json) {
     auto t=Time::parse(stamp);
     auto sustain=Time::parse(duration);
     return {t,endpoint(t,sustain)};
+}
+Interval interval(V json) {
+    auto fields=timing_tokens(json);
+    return interval(fields.first,fields.second);
 }
 bool equal(const Time& a,const Time& b) { return !(a<b) && !(b<a); }
 U get32(V s,std::size_t p) {
@@ -186,6 +192,7 @@ struct RangeGroup {
 struct DecodedBlock {
     std::shared_ptr<const std::string> bytes;
     U rows=0;
+    U last_section=0;
     bool ordered=true;
     std::vector<RangeGroup> groups;
 
@@ -200,14 +207,35 @@ struct DecodedBlock {
         V raw(*bytes);
         for(std::size_t i=0;i<count;++i){
             RangeGroup group{p,0,i,{},{},{}};
+            // Accumulate short whole numbers without building three decimal
+            // strings per row. Mixed groups merge both kinds of extrema.
+            U low=std::numeric_limits<U>::max(),high=0,end=0;
+            bool decimal=false;
             for(std::size_t j=0;j<width && p<raw.size();++j){
+                last_section=get32(raw,p);
                 auto size=get32(raw,p+4);p+=8;
                 check(size<=raw.size()-p,"invalid cached record length");
-                auto t=interval(raw.substr(p,static_cast<std::size_t>(size)));
+                auto fields=timing_tokens(raw.substr(p,static_cast<std::size_t>(size)));
                 p+=static_cast<std::size_t>(size);
-                if(!j || t.start<group.low)group.low=t.start;
-                if(!j || group.high<t.start)group.high=t.start;
-                if(!j || group.end<t.end)group.end=t.end;
+                U stamp,hold;
+                if(short_integer(fields.first,stamp) && short_integer(fields.second,hold)){
+                    low=std::min(low,stamp);
+                    high=std::max(high,stamp);
+                    end=std::max(end,stamp+hold); // each operand has at most 18 digits
+                    continue;
+                }
+                auto t=interval(fields.first,fields.second);
+                if(!decimal || t.start<group.low)group.low=t.start;
+                if(!decimal || group.high<t.start)group.high=t.start;
+                if(!decimal || group.end<t.end)group.end=t.end;
+                decimal=true;
+            }
+            if(low!=std::numeric_limits<U>::max()){
+                auto a=Time::whole(std::to_string(low)),b=Time::whole(std::to_string(high));
+                auto c=Time::whole(std::to_string(end));
+                if(!decimal || a<group.low)group.low=std::move(a);
+                if(!decimal || group.high<b)group.high=std::move(b);
+                if(!decimal || group.end<c)group.end=std::move(c);
             }
             group.stop=p;
             if(i){
@@ -299,6 +327,7 @@ struct TemporalReader::Impl {
         check(charge<=o.index_bytes,"temporal index exceeds budget");
         bool first=true; U previous=0;
         bool fast=o.trust_embedded_index && reader.revision()==2;
+        bool warm=reader.revision()==2 && o.cache_bytes!=0;
         for(std::size_t i=0;i<count;++i) {
             Bounds b; bool empty=true;
             if(reader.revision()==2) {
@@ -306,7 +335,34 @@ struct TemporalReader::Impl {
                 b={Time::parse(row[0]),Time::parse(row[1]),Time::parse(row[2])};
                 check(!(b.max<b.min) && !(b.end<b.max),"invalid embedded temporal bounds");
             }
-            if(!fast) {
+            if(!fast && warm) {
+                // Keep a bounded prefix of the verified blocks for playback.
+                // Reader checks all records within the block. Check block
+                // boundaries, totals and exact index bounds before publishing.
+                auto data=read_block(reader,i,o.max_notes-total);
+                const V bytes(*data->bytes);
+                check(data->rows && data->rows<=reader.declared_notes()-total &&
+                      (first || get32(bytes,0)>=previous),"invalid global record ordering or count");
+                const auto cost=prepare(data);
+                Bounds actual;
+                if(!data->groups.empty()){
+                    for(const auto& group:data->groups){
+                        if(empty || group.low<actual.min)actual.min=group.low;
+                        if(empty || actual.max<group.high)actual.max=group.high;
+                        if(empty || actual.end<group.end)actual.end=group.end;
+                        empty=false;
+                    }
+                    previous=data->last_section;
+                }else{
+                    actual=scan_bounds(bytes,previous);
+                }
+                check(same(actual,b),"embedded temporal index mismatch");
+                b=std::move(actual);
+                total+=data->rows;
+                first=false;
+                if(cost && cost<=o.cache_bytes-stat.cached_bytes)insert(i,data,cost);
+                else warm=false;
+            }else if(!fast) {
                 Bounds actual;
                 reader.visit_block(i,[&](const NoteRecord& n) {
                     check((first || n.section>=previous) && total<reader.declared_notes() &&
@@ -395,17 +451,23 @@ struct TemporalReader::Impl {
     static bool same(const Bounds& a,const Bounds& b) {
         return equal(a.min,b.min) && equal(a.max,b.max) && equal(a.end,b.end);
     }
-    void check_cached(std::size_t id,V bytes) const {
-        if(verified || paged) return; // Reader verifies every visited paged block's bounds
+    static Bounds scan_bounds(V bytes,U& last) {
         Bounds actual; bool empty=true;
         std::size_t p=0;
         while(p<bytes.size()) {
+            last=get32(bytes,p);
             auto n=get32(bytes,p+4); p+=8;
             check(n<=bytes.size()-p,"invalid cached note");
             extend(actual,interval(bytes.substr(p,static_cast<std::size_t>(n))),empty);
             p+=static_cast<std::size_t>(n);
         }
-        check(!empty && same(actual,bounds[id]),"embedded temporal index mismatch");
+        check(!empty,"empty block");
+        return actual;
+    }
+    void check_cached(std::size_t id,V bytes) const {
+        if(verified || paged) return; // Reader verifies every visited paged block's bounds
+        U last=0;
+        check(same(scan_bounds(bytes,last),bounds[id]),"embedded temporal index mismatch");
     }
     bool paged_candidate(std::size_t id,const Time& begin,const Time& end,QueryMode mode) {
         if(!reader.indexed())return true;
@@ -518,6 +580,8 @@ U TemporalReader::query(V start,V stop,const NoteVisitor& visitor,U budget,Query
     U count=0,examined=0;
     check(!(end<begin),"reversed time interval");
     if(!(begin<end))return 0;
+    U left=0,right=0;
+    const bool integers=mode==QueryMode::starts && short_integer(start,left) && short_integer(stop,right);
     auto visit=[&](std::size_t id) {
         // A visitor can evict entries or issue another query. Retain the
         // block, including its summaries, throughout the outer traversal.
@@ -529,7 +593,18 @@ U TemporalReader::query(V start,V stop,const NoteVisitor& visitor,U budget,Query
                 check(p<=stop && n<=stop-p,"invalid cached note");
                 auto json=bytes.substr(p,static_cast<std::size_t>(n)); p+=static_cast<std::size_t>(n);
                 ++examined;
-                if(!all){
+                if(!all && mode==QueryMode::starts){
+                    // Cached rows have already passed full structural and time
+                    // validation. A starts query needs only the first number.
+                    V token=json.substr(1,json.find(',')-1);
+                    U stamp;
+                    if(integers && short_integer(token,stamp)){
+                        if(stamp<left || stamp>=right)continue;
+                    }else{
+                        auto t=Time::parse(timing_tokens(json).first);
+                        if(t<begin || !(t<end))continue;
+                    }
+                }else if(!all){
                     auto t=interval(json);
                     if(!(t.start<end) || (t.start<begin && !(mode==QueryMode::overlaps && begin<t.end)))
                         continue;

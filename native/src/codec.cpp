@@ -130,6 +130,11 @@ S rans(V data,std::size_t n) {
     constexpr U low=1u<<23;
     U state=c.little(4);
     check(start==4096 && state>=low && state<256*low,"invalid rANS state");
+    if(alphabet==1){
+        // Frequency 4096 leaves the state invariant and consumes no bytes.
+        check(c.done() && state==low,"invalid rANS terminal state");
+        return S(n,char(previous));
+    }
     S out(n,'\0');
     for(auto& b:out) {
         unsigned slot=unsigned(state&4095); auto s=slots[slot]; b=char(s.symbol);
@@ -622,6 +627,66 @@ S preset_rans(V data,std::size_t n) {
     }
     check(c.done() && state==low,"invalid preset termination");return out;
 }
+// Fuse the common one-byte integer planes with row reconstruction. A
+// different header or width falls back to the full binary numeric decoder.
+// Every lane, timestamp and hold still consumes its own residual.
+S integer_planes(const std::array<S,5>& columns,std::size_t rows,std::size_t expected) {
+    if(rows<128 || columns[0].size()!=rows || columns[4].size()!=rows ||
+       columns[0].find_first_not_of('\0')!=S::npos || columns[4].find_first_not_of('\0')!=S::npos)
+        return {};
+    struct Plane {
+        V bytes;
+        unsigned order=0;
+        I previous=0,gap=0;
+        I next(){
+            const unsigned b=static_cast<unsigned char>(bytes.front());
+            bytes.remove_prefix(1);
+            // At most max_block/8 steps, with signed deltas in [-128,127].
+            // Even second differences stay below 10^15 in magnitude.
+            I value=order==3 ? (previous^I(b)) :
+                signed_var(b)+(order==0?0:order==1?previous:previous+gap);
+            gap=value-previous;
+            previous=value;
+            return value;
+        }
+    };
+    std::array<Plane,3> planes{};
+    for(unsigned i=0;i<3;++i){
+        V data=columns[i+1];
+        if(data.size()!=5+rows+(rows+127)/128 || data[0] || data[1] ||
+           static_cast<unsigned char>(data[2])>3 || data[3]!=2 || data[4]!=1)return {};
+        planes[i].order=static_cast<unsigned char>(data[2]);
+        planes[i].bytes=data.substr(5);
+    }
+    S out(expected,'\0');
+    std::size_t offset=0;
+    for(std::size_t i=0;i<rows;++i){
+        if(i%128==0)for(auto& plane:planes){
+            if(plane.bytes.front()!=1)return {};
+            plane.bytes.remove_prefix(1);
+        }
+        char note[64];
+        auto dest=note;
+        *dest++='[';
+        for(auto& plane:planes){
+            auto number=std::to_chars(dest,note+sizeof note,plane.next());
+            check(number.ec==std::errc{},"integer plane spelling overflow");
+            dest=number.ptr;
+            *dest++=',';
+        }
+        dest[-1]=']';
+        const auto size=static_cast<std::size_t>(dest-note);
+        check(size+8<=expected-offset,"integer plane record extent");
+        // Section zero, a one-byte length and three high zero bytes.
+        out[offset+4]=static_cast<char>(size);
+        std::copy(note,dest,out.data()+offset+8);
+        offset+=8+size;
+    }
+    // With empty tails and section zero, the ordinary expanded columns
+    // use exactly 24 + expected - 4*rows bytes, within the same bound.
+    check(offset==expected,"integer plane output extent");
+    return out;
+}
 S binary_columns(V data,std::size_t n,unsigned max_mode=1,bool high=false,bool compact=false,bool patched=false,bool compact_header=false,bool preset=false) {
     Cursor c{data};U rows=c.var();
     check(rows>0 && rows<=n/8,"invalid binary row count");
@@ -647,14 +712,33 @@ S binary_columns(V data,std::size_t n,unsigned max_mode=1,bool high=false,bool c
               e.stored>0 && e.stored<=e.length && e.length<=max_block,"invalid binary directory");
     }
     std::array<S,5> columns;std::array<V,5> views;U total=24;
+    // Buffer the transformed streams together only for the bounded
+    // five-column shape. Other streams expand one at a time as before.
+    bool planes=rows>=128 && entries[0].length==rows && entries[4].length==rows;
+    for(unsigned i=1;i<=3;++i)
+        planes=planes && entries[i].mode==1 && entries[i].length==5+rows+(rows+127)/128;
+    auto expand=[&](unsigned i){
+        auto mode=entries[i].mode;
+        auto& raw=columns[i];
+        if(mode==3)raw=entropy_numeric(raw,rows,high,compact);
+        else if(mode==2)raw=ieee_numeric(raw,rows,patched);
+        else if(mode)raw=binary_numeric(raw,rows,patched);
+        views[i]=raw;
+        total+=raw.size();check(total<=max_block,"expanded binary columns exceed limit");
+    };
     for(unsigned i=0;i<5;++i) {
         auto e=entries[i];
         auto payload=c.take(static_cast<std::size_t>(e.stored));
-        auto raw=e.codec==20?high_context(payload,static_cast<std::size_t>(e.length)):e.codec==21?raw_lzma(payload,static_cast<std::size_t>(e.length)):e.codec==26?preset_rans(payload,static_cast<std::size_t>(e.length)):decode_block(e.codec,payload,static_cast<std::size_t>(e.length));
-        columns[i]=e.mode==3?entropy_numeric(raw,rows,high,compact):e.mode==2?ieee_numeric(raw,rows,patched):e.mode?binary_numeric(raw,rows,patched):std::move(raw);views[i]=columns[i];
-        total+=columns[i].size();check(total<=max_block,"expanded binary columns exceed limit");
+        columns[i]=e.codec==20?high_context(payload,static_cast<std::size_t>(e.length)):e.codec==21?raw_lzma(payload,static_cast<std::size_t>(e.length)):e.codec==26?preset_rans(payload,static_cast<std::size_t>(e.length)):decode_block(e.codec,payload,static_cast<std::size_t>(e.length));
+        if(!planes)expand(i);
     }
-    check(c.done(),"trailing binary directory");return restore(rows,views,n);
+    check(c.done(),"trailing binary directory");
+    if(planes){
+        auto direct=integer_planes(columns,static_cast<std::size_t>(rows),n);
+        if(!direct.empty())return direct;
+        for(unsigned i=0;i<5;++i)expand(i);
+    }
+    return restore(rows,views,n);
 }
 S cross_columns(V data,std::size_t n,bool extended=false) {
     Cursor c{data};unsigned mode=c.byte();U rows=c.var(),total=24;

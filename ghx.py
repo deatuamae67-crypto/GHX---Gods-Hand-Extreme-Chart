@@ -35,6 +35,15 @@ try:
 except ImportError:
     zstd = None
 
+# Frozen GHXD v1 preset. ASCII, concatenated with no separators or NUL.
+MANIFEST_DICTIONARY = (
+    b'{"chart":{"song":{"song":"","bpm":120,"speed":1,'
+    b'"player1":"","player2":"","gfVersion":"","stage":"","needsVoices":true,'
+    b'"notes":[{"sectionNotes":[],"mustHitSection":false,"gfSection":false,"altAnim":false,'
+    b'"changeBPM":false,"bpm":120,"sectionBeats":4,"lengthInSteps":16,"typeOfSection":0}],'
+    b'"events":[]}},"blocks":[8],"notes":0,"temporal":[["0","0","0"]]}'
+)
+
 HEADER = struct.Struct("<4sI")
 BLOCK = struct.Struct("<4sB3sIII32s")
 FOOTER = struct.Struct("<4sQQ32s")
@@ -286,7 +295,10 @@ def _automatic(raw):
                 sparse = len(data) // 128 < len(best[1]) < len(data) // 8
                 if trial and (short or sparse):
                     best = shorter(best, 1, zlib.compress(data, 6))
-            if trial and (short or len(best[1]) > len(data) // 8):
+            if trial and not short and len(data) // 128 < len(best[1]) < len(data) // 8:
+                best = shorter(best, 2, bz2.compress(data))
+            if trial and (short or len(best[1]) > len(data) // 8 or
+                          (len(best[1]) > 9 and data.count(data[:1]) == len(data))):
                 best = shorter(best, 9, ghx_rans.encode(data))
             if 96 <= len(data) <= 16 << 10 and len(best[1]) > len(data) // 32:
                 best = shorter(best, 21, compact(data))
@@ -330,6 +342,14 @@ def _automatic(raw):
                     if rows <= 4096 or best[0] == 21 or len(binary) + len(binary) // 20 < len(best[1]):
                         best = shorter(best, 24, binary)
 
+    if (32 << 10 <= len(raw) <= AUTO_BLOCK and
+            (len(direct[1]) <= len(raw) // 512 or (best and len(best[1]) <= len(raw) // 512))):
+        # Even a one-symbol dictionary stores a separate bit for every note.
+        candidate = ghx_record_dictionary.body(raw, 0, max_distinct=256)
+        if candidate is not None:
+            body = candidate[0]
+            direct = shorter(direct, 35, ghx_record_dictionary.OUTER.pack(0, 1, len(body)) +
+                             zlib.compress(body, 9))
     if best and len(best[1]) + len(best[1]) // 50 < len(direct[1]):
         if decompress(*best, len(raw)) == raw:
             return best
@@ -711,19 +731,26 @@ def distinct(source, destination):
         fail("source and destination must differ")
 
 
-def write_manifest(out, raw, compressed=False):
-    """Write the existing GHXE/GHXZ envelope, selecting compression only if smaller."""
+def write_manifest(out, raw, compressed=False, *, dictionary=False):
+    """Choose the smallest complete envelope. Keep historical ties stable."""
     if not 0 < len(raw) <= manifest_budget():
         fail("manifest exceeds limit")
     tag = b"GHXE"
     if compressed and len(raw)<=COMPRESSED_MANIFEST_MAX:
-        candidate = struct.pack("<I", len(raw)) + zlib.compress(raw, 9)
+        plain = raw
+        size = struct.pack("<I", len(plain))
+        candidate = size + zlib.compress(plain, 9)
         if len(candidate) < len(raw):
             raw, tag = candidate, b"GHXZ"
+        if dictionary and len(plain) <= 1 << 20:
+            stream = zlib.compressobj(9, zdict=MANIFEST_DICTIONARY)
+            preset = size + stream.compress(plain) + stream.flush()
+            if len(preset) < len(raw):
+                raw, tag = preset, b"GHXD"
     offset = out.tell()
     out.write(raw)
     out.write(FOOTER.pack(tag, offset, len(raw), digest(raw)))
-    return tag == b"GHXZ"
+    return tag != b"GHXE"
 
 
 def pack(source, destination, profile="auto", block_size=None, indexed=None,
@@ -806,7 +833,7 @@ def pack(source, destination, profile="auto", block_size=None, indexed=None,
         if indexed:
             meta["temporal"] = temporal
         manifest = encode_json(meta).encode("utf-8")
-        write_manifest(out, manifest, compressed_manifest)
+        write_manifest(out, manifest, compressed_manifest, dictionary=profile == "auto")
     return total
 
 
@@ -884,16 +911,17 @@ class Reader:
             fail("truncated GHX")
         f.seek(-FOOTER.size, os.SEEK_END)
         magic, start, length, checksum = FOOTER.unpack(exact_read(f, FOOTER.size))
-        if (magic not in (b"GHXE",b"GHXZ") or start < HEADER.size or not 0 < length <= manifest_budget()
+        if (magic not in (b"GHXE",b"GHXZ",b"GHXD") or start < HEADER.size or not 0 < length <= manifest_budget()
                 or start + length + FOOTER.size != size):
             fail("invalid manifest location")
         f.seek(start)
         raw = exact_read(f, length)
         if digest(raw) != checksum:
             fail("manifest hash mismatch")
-        self.compressed_manifest = magic == b"GHXZ"
+        self.manifest_tag = magic
+        self.compressed_manifest = magic != b"GHXE"
         if self.compressed_manifest:
-            raw = expand_manifest(raw)
+            raw = expand_manifest(raw, dictionary=magic == b"GHXD")
         self.manifest = decode_json(raw)
         keys = {"chart", "blocks", "notes"} | ({"temporal"} if self.revision == 2 else set())
         if not isinstance(self.manifest, dict) or set(self.manifest) != keys:
@@ -1118,14 +1146,19 @@ def add_index(source, destination, limit=DEFAULT_LIMIT, compressed_manifest=Fals
         return total
 
 
-def expand_manifest(stored):
+def expand_manifest(stored, *, dictionary=False):
     if len(stored)<=4:
         fail("truncated compressed manifest")
     n=struct.unpack_from("<I",stored)[0]
     if not 0<n<=manifest_budget():
         fail("invalid expanded manifest size")
-    stream=zlib.decompressobj()
-    raw=stream.decompress(stored[4:],n+1)
+    if len(stored) < 6 or bool(stored[5] & 32) != dictionary:
+        fail("manifest dictionary flag mismatch")
+    stream = zlib.decompressobj(zdict=MANIFEST_DICTIONARY) if dictionary else zlib.decompressobj()
+    try:
+        raw = stream.decompress(stored[4:], n+1)
+    except zlib.error as exc:
+        raise GHXError("invalid compressed manifest stream") from exc
     if len(raw)!=n or not stream.eof or stream.unused_data or stream.unconsumed_tail:
         fail("invalid compressed manifest stream")
     return raw
@@ -1148,9 +1181,9 @@ def repack_manifest(source,destination,plain=False,max_notes=DEFAULT_LIMIT):
         stored=exact_read(reader.file,length+FOOTER.size)
         payload,footer=stored[:-FOOTER.size],stored[-FOOTER.size:]
         tag,offset,length,checksum=FOOTER.unpack(footer)
-        if offset!=reader.end or length!=len(payload) or digest(payload)!=checksum or tag not in (b"GHXE",b"GHXZ"):
+        if offset!=reader.end or length!=len(payload) or digest(payload)!=checksum or tag not in (b"GHXE",b"GHXZ",b"GHXD"):
             fail("source manifest changed")
-        raw=expand_manifest(payload) if tag==b"GHXZ" else payload
+        raw=expand_manifest(payload, dictionary=tag==b"GHXD") if tag!=b"GHXE" else payload
         if decode_json(raw)!=reader.manifest:
             fail("source manifest changed")
         compressed=(struct.pack("<I",len(raw))+zlib.compress(raw,9)
@@ -1259,6 +1292,7 @@ def main():
                 print(json.dumps({"declared_notes": reader.total, "blocks": len(reader.offsets),
                                   "revision": reader.revision, "indexed": reader.temporal is not None,
                                   "compressed_manifest": reader.compressed_manifest,
+                                  "manifest_tag": reader.manifest_tag.decode("ascii"),
                                   "status": "manifest checked; records not yet verified"}))
             return 0
         print("OK:", n, "individual notes")

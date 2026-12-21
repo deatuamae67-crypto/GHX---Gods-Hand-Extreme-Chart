@@ -6,6 +6,8 @@ from pathlib import Path
 import random
 import subprocess
 import tempfile
+import zlib
+from unittest.mock import patch
 
 import ghx
 import ghx_edit
@@ -137,7 +139,7 @@ def main():
         source+=']},{"sectionNotes":[]},{"mustHitSection":false},{"sectionNotes":[[1,2,3]]}]}}'
         src.write_text(source,encoding="utf-8")
         count=len(rows)+6
-        # Default CLI, old reference decoder and independent validation.
+        # Default CLI, reference decoder and independent validation.
         automatic=root/"automatic.ghx"
         run("pack",src,automatic)
         assert validate_ghx.validate(automatic)["actual_notes"]==count
@@ -150,6 +152,39 @@ def main():
         with ghx.Reader(from_python) as a, ghx.Reader(automatic) as b:
             assert list(a.records())==list(b.records())
             assert a.chart==b.chart
+        # Repeated headers must preserve section membership, schema and
+        # node budgets. Include punctuation inside a string for the fallback.
+        repeat=root/"headers.json"
+        def nodes(value):
+            if isinstance(value,dict):return 1+sum(map(nodes,value.values()))
+            if isinstance(value,list):return 1+sum(map(nodes,value))
+            return 1
+        for index,label in enumerate(("tag}part","tag")):
+            packed_headers=root/f"headers-{index}.ghx"
+            sections=[{"sectionNotes":[[7,1,0]],"label":label},{"mustHitSection":False}]*32
+            repeat.write_text(json.dumps({"song":{"notes":sections}}),encoding="utf-8")
+            run("pack",repeat,packed_headers)
+            with ghx.Reader(packed_headers) as reader:
+                assert reader.manifest_tag==b"GHXD"
+                budget=nodes(reader.manifest)
+                assert [i for i,n in reader.records()]==list(range(0,64,2))
+            with patch.dict("os.environ",{"GHX_MAX_MANIFEST_NODES":str(budget)}):
+                assert json.loads(run("validate",packed_headers))["actual_notes"]==32
+            with patch.dict("os.environ",{"GHX_MAX_MANIFEST_NODES":str(budget-1)}):
+                run("validate",packed_headers,ok=False)
+        whole=packed_headers.read_bytes()
+        tag,start,length,_=ghx.FOOTER.unpack(whole[-ghx.FOOTER.size:])
+        stored=whole[start:start+length]
+        raw=ghx.expand_manifest(stored,dictionary=True)
+        bad=root/"bad-headers.ghx"
+        for magic,payload in [(b"GHXZ",stored),(tag,stored[:4]+zlib.compress(raw)),
+                              (tag,stored[:6]+bytes(4)+stored[10:]),(tag,stored[:-1]),
+                              (tag,stored+b"x"),(tag,bytes(4)+stored[4:]),
+                              (b"GHXE",raw.replace(b'"label":',b'"label":1,"label":',1)),
+                              (b"GHXE",raw.replace(b'"sectionNotes":[]',b'"sectionNotes":[1]',1)),
+                              (b"GHXE",raw.replace(b'"sectionNotes":[]',b'"other":[]',1))]:
+            bad.write_bytes(whole[:start]+payload+ghx.FOOTER.pack(magic,start,len(payload),ghx.digest(payload)))
+            run("validate",bad,ok=False)
         for j,token in enumerate(("1e1000000001","1e-1000000001","1e-5000")):
             unusual=root/"huge.json"
             unusual.write_text('{"song":{"notes":[{"sectionNotes":[[1,0,0],['+token+',1,1]]}]}}',encoding="utf-8")

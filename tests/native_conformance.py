@@ -197,6 +197,51 @@ def main():
                 path.write_bytes(archive([(24,record_bytes,bad,count)]))
                 run("validate",path,ok=False)
         print("native codec 24 forced archive and malformed extent OK",flush=True)
+        # Force three one-byte planes. Exercise all predictors, negative
+        # deltas, the partial final chunk and fallback for a bad late width.
+        for order in range(4):
+            count=257
+            header=bytearray()
+            ghx_columns.put(header,count)
+            body=bytearray()
+            for field in range(5):
+                mode=int(1<=field<=3)
+                col=bytearray(count)
+                if mode:
+                    col=bytearray((0,0,(order+field)%4,2,1))
+                    for start in range(0,count,128):
+                        col.append(1)
+                        col.extend((i*37+field)%256 for i in range(start,min(start+128,count)))
+                header.extend((mode,0))
+                ghx_columns.put(header,len(col))
+                ghx_columns.put(header,len(col))
+                body.extend(col)
+            payload=ghx_binary.compact_directory(bytes(header+body))
+            tokens=[]
+            for field in (1,2,3):
+                values=[]
+                prev=gap=0
+                for i in range(count):
+                    residual=(i*37+field)%256
+                    predictor=(order+field)%4
+                    value=(prev^residual if predictor==3 else
+                           (0,prev,prev+gap)[predictor]+ghx_columns.unsign(residual))
+                    values.append(value)
+                    gap=value-prev
+                    prev=value
+                tokens.append(values)
+            raw=bytearray()
+            for row in zip(*tokens):
+                note=b"[%d,%d,%d]"%row
+                raw.extend(ghx.RECORD.pack(0,len(note))+note)
+            assert ghx.decompress(24,payload,len(raw))==raw
+            path.write_bytes(archive([(24,raw,payload,count)]))
+            assert run("records",path)==raw
+            bad=bytearray(payload)
+            bad[-count-2]=2
+            path.write_bytes(archive([(24,raw,bytes(bad),count)]))
+            run("validate",path,ok=False)
+        print("native fused integer planes and fallback checks passed",flush=True)
         # Large finite JSON number spellings must not depend on the
         # installed RapidJSON version's binary64 magnitude limits.
         extreme=b"9"*400

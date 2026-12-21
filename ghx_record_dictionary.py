@@ -27,12 +27,13 @@ def records(raw):
         yield section,raw[pos+8:pos+8+n]
         pos+=8+n
 
-def body(raw,mode):
+def body(raw,mode,*,max_distinct=None):
     check(0<len(raw)<=MAX and mode in MODES,"dictionary source bounds")
     dictionary={};values=[];ids=[];sections=bytearray();size=BODY.size
     for section,note in records(raw):
         key=(U32.pack(section)+note) if mode==0 else note
         if key not in dictionary:
+            if max_distinct is not None and len(values)>=max_distinct:return None
             dictionary[key]=len(values);values.append(key);size+=4+len(key)
         ids.append(dictionary[key])
         if mode==1:sections.extend(U32.pack(section))
