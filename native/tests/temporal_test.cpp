@@ -14,7 +14,38 @@ template<class F> void reject(F f) {
 }
 int main(int argc,char** argv) {
     try {
+        if(argc==3 && std::string(argv[1])=="--bad-load"){
+            ghx::StreamingOptions options;
+            options.trust_embedded_index=true;
+            ghx::TemporalReader reader(argv[2],options);
+            auto first=std::async(std::launch::async,[&]{
+                reject([&]{reader.prefetch("100","101");});
+            });
+            reject([&]{reader.query("100","101");});
+            first.get();
+            reject([&]{reader.prefetch("100","101");});
+            check(reader.stats().cached_blocks==0,"published a failed decode");
+            check(reader.query("0","0.001")==1,"failure blocked a valid load");
+            return 0;
+        }
         if(argc==3 && std::string(argv[1])=="--groups"){
+            ghx::TemporalReader shared(argv[2]);
+            // Simultaneous cold prefetch and foreground reads share a
+            // single validated decode. No wall-clock assertions.
+            std::vector<std::future<void>> cold;
+            std::promise<void> start;
+            auto gate=start.get_future().share();
+            for(unsigned worker=0;worker<8;++worker){
+                cold.push_back(std::async(std::launch::async,[&shared,gate,worker]{
+                    gate.wait();
+                    if(worker%2)shared.prefetch("500","501");
+                    else check(shared.query("500","501")==3,"cold concurrent range mismatch");
+                }));
+            }
+            start.set_value();
+            for(auto& task:cold)task.get();
+            check(shared.stats().decoded_blocks==1,"overlapping requests decoded the block twice");
+            check(shared.stats().cached_blocks==1,"cold cache entry count");
             ghx::TemporalReader reader(argv[2]);
             reader.prefetch("500","501");
             check(reader.query("500","501")==3,"group duplicate count");
