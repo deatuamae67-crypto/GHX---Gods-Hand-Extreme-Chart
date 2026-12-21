@@ -275,13 +275,18 @@ def _automatic(raw):
     def column(data):
         best = (0, data)
         if len(data) >= 16:
-            if zstd is not None:
-                best = shorter(best, 7, zstandard(data, 9))
             short = len(data) <= 16 << 10
-            sparse = len(data) // 128 < len(best[1]) < len(data) // 8
-            if short or zstd is None or (len(data) <= 256 << 10 and sparse):
+            trial = len(data) <= 256 << 10
+            if zstd is None:
+                # DEFLATE is the primary compressor for all supported sizes
+                # when the optional Zstandard module is absent.
                 best = shorter(best, 1, zlib.compress(data, 6))
-            if len(data) <= 256 << 10 and (short or len(best[1]) > len(data) // 8):
+            else:
+                best = shorter(best, 7, zstandard(data, 9))
+                sparse = len(data) // 128 < len(best[1]) < len(data) // 8
+                if trial and (short or sparse):
+                    best = shorter(best, 1, zlib.compress(data, 6))
+            if trial and (short or len(best[1]) > len(data) // 8):
                 best = shorter(best, 9, ghx_rans.encode(data))
             if 96 <= len(data) <= 16 << 10 and len(best[1]) > len(data) // 32:
                 best = shorter(best, 21, compact(data))

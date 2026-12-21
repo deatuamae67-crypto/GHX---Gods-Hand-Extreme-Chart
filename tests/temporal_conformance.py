@@ -91,8 +91,15 @@ def main():
             integers=Path(tmp)/"integer.ghx"
             write(integers,[[row]])
             end=start+hold
-            assert run("overlap",integers,str(end),str(end+1))==(b"" if hold else encode_rows([row]))
-            assert run("overlap",integers,str(end-1),str(end))==(encode_rows([row]) if hold else b"")
+            at_end=run("overlap",integers,str(end),str(end+1))
+            before_end=run("overlap",integers,str(end-1),str(end))
+            if hold==0:
+                # A tap starts at end and belongs only to the later window.
+                assert at_end==encode_rows([row])
+                assert before_end==b""
+            else:
+                assert at_end==b""
+                assert before_end==encode_rows([row])
         # Randomized disordered blocks, exact decimal boundaries, duplicates.
         rng=random.Random(921)
         rows=[]

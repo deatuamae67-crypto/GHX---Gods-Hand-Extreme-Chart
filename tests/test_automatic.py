@@ -70,6 +70,12 @@ class AutomaticTests(unittest.TestCase):
             raw.extend(ghx.RECORD.pack(0, len(note)) + note)
         with patch.object(ghx.ghx_rans, "encode", wraps=ghx.ghx_rans.encode) as encode:
             codec, packet = ghx.compress(bytes(raw))
+        # The first directory entry codes the section column. Verify
+        # selection in the stored packet as well as the candidate budget.
+        self.assertEqual(codec, 24)
+        directory = ghx_columns.Cursor(packet)
+        self.assertEqual(directory.var(), 12000)
+        self.assertEqual(directory.byte() & 31, 9)
         self.assertTrue(encode.called)
         self.assertTrue(all(16 <= len(call.args[0]) <= 256 << 10 for call in encode.call_args_list))
         self.assertEqual(ghx.decompress(codec, packet, len(raw)), raw)
