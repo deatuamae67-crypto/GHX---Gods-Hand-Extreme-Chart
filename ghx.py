@@ -277,8 +277,12 @@ def _automatic(raw):
         if len(data) >= 16:
             if zstd is not None:
                 best = shorter(best, 7, zstandard(data, 9))
-            if len(data) <= 16 << 10 or zstd is None:
+            short = len(data) <= 16 << 10
+            sparse = len(data) // 128 < len(best[1]) < len(data) // 8
+            if short or zstd is None or (len(data) <= 256 << 10 and sparse):
                 best = shorter(best, 1, zlib.compress(data, 6))
+            if len(data) <= 256 << 10 and (short or len(best[1]) > len(data) // 8):
+                best = shorter(best, 9, ghx_rans.encode(data))
             if 96 <= len(data) <= 16 << 10 and len(best[1]) > len(data) // 32:
                 best = shorter(best, 21, compact(data))
         return best

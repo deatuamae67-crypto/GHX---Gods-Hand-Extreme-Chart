@@ -84,6 +84,15 @@ def main():
         run("range",path,"2","1",ok=False)
         run("range",path,"NaN","1",ok=False)
         run("range",path,"0","1000","--max-notes",11,ok=False)
+        # Exact integer endpoints on both sides of the short-integer path.
+        for start,hold in [(0,1),(999,1),(1000,0),(10**18-1,10**18-1),
+                           (10**18,10**18),(10**28,9),(-100,101)]:
+            row=(0,b"[%d,0,%d]"%(start,hold))
+            integers=Path(tmp)/"integer.ghx"
+            write(integers,[[row]])
+            end=start+hold
+            assert run("overlap",integers,str(end),str(end+1))==(b"" if hold else encode_rows([row]))
+            assert run("overlap",integers,str(end-1),str(end))==(encode_rows([row]) if hold else b"")
         # Randomized disordered blocks, exact decimal boundaries, duplicates.
         rng=random.Random(921)
         rows=[]

@@ -80,6 +80,13 @@ public:
     // establish integrity of other blocks or the declared global count.
     std::uint64_t visit_block(std::size_t index, const NoteVisitor& visitor = {},
                               std::uint64_t budget = default_note_budget);
+    // The immutable raw records survive the next read and Reader destruction.
+    // Carries the same integrity guarantees and budget as visit_block.
+    struct ValidatedBlock {
+        std::shared_ptr<const std::string> bytes;
+        std::uint64_t count;
+    };
+    ValidatedBlock validated_block(std::size_t index,std::uint64_t budget = default_note_budget);
     // Verify every block and the global count/order. Streaming callbacks are
     // not transactional: a later error can invalidate the whole operation.
     std::uint64_t visit_all(const NoteVisitor& visitor = {},
