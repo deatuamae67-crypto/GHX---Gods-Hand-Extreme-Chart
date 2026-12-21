@@ -498,14 +498,14 @@ void TemporalReader::prefetch(V start,V stop,std::size_t max_blocks,QueryMode mo
     check(!(end<begin),"reversed time interval");
     if(!(begin<end) || !impl_->options.cache_bytes || !max_blocks) return;
     std::vector<std::size_t> work;
+    auto schedule=[&](std::size_t id){
+        if(impl_->missing(id))work.push_back(id);
+        return work.size()<max_blocks;
+    };
     if(impl_->paged) {
-        impl_->visit_paged_candidates(begin,end,mode,[&](std::size_t id){
-            if(impl_->missing(id))work.push_back(id);
-            return work.size()<max_blocks;
-        });
+        impl_->visit_paged_candidates(begin,end,mode,schedule);
     } else for(auto id:impl_->candidates(begin,end,mode)) {
-        if(impl_->find(id)==impl_->cache.end()) work.push_back(id);
-        if(work.size()>=max_blocks) break;
+        if(!schedule(id))break;
     }
     for(std::size_t i=0;i<work.size();) {
         auto n=std::min<std::size_t>(impl_->options.workers,work.size()-i);
