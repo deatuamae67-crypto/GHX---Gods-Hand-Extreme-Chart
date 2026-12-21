@@ -58,6 +58,29 @@ class AutomaticTests(unittest.TestCase):
                     if len(notes) > 4000:
                         self.assertLess(len(packed), len(raw) // 5)
 
+    def test_automatic_entropy_candidates_preserve_unit_records(self):
+        # Numerical noise, simultaneous notes and a sparse hold column.
+        rng = random.Random(437)
+        time = 0
+        raw = bytearray()
+        for i in range(12000):
+            if i % 4 == 0:
+                time += rng.choice((62, 125, 125, 250))
+            note = b"[%d,%d,%d]" % (time, rng.randrange(8), rng.choice((0, 0, 0, 125)))
+            raw.extend(ghx.RECORD.pack(0, len(note)) + note)
+        with patch.object(ghx.ghx_rans, "encode", wraps=ghx.ghx_rans.encode) as encode:
+            codec, packet = ghx.compress(bytes(raw))
+        # The first directory entry codes the section column. Verify
+        # selection in the stored packet as well as the candidate budget.
+        self.assertEqual(codec, 24)
+        directory = ghx_columns.Cursor(packet)
+        self.assertEqual(directory.var(), 12000)
+        self.assertEqual(directory.byte() & 31, 9)
+        self.assertTrue(encode.called)
+        self.assertTrue(all(16 <= len(call.args[0]) <= 256 << 10 for call in encode.call_args_list))
+        self.assertEqual(ghx.decompress(codec, packet, len(raw)), raw)
+        self.assertEqual(validate_ghx.decode(codec, packet, len(raw)), raw)
+
     def test_large_block_without_zstandard(self):
         raw = bytearray()
         for i in range(20000):

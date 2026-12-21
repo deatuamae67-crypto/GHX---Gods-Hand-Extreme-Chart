@@ -116,13 +116,15 @@ S standard(unsigned codec,V data,std::size_t n) {
 S rans(V data,std::size_t n) {
     Cursor c{data}; auto alphabet=c.little(2);
     check(alphabet>=1 && alphabet<=256,"invalid rANS alphabet");
-    struct Slot { unsigned symbol,freq,start; };
-    std::array<Slot,4096> slots{};
+    // The full frequency range is 1..4096. Keep the decode table small.
+    struct Slot { std::uint16_t freq,start; unsigned char symbol; };
+    std::array<Slot,4096> slots;
     unsigned start=0; int previous=-1;
     for(U i=0;i<alphabet;++i) {
         unsigned b=c.byte(), f=unsigned(c.little(2));
         check(int(b)>previous && f>0 && f<=4096-start,"invalid rANS table");
-        std::fill_n(slots.begin()+start,f,Slot{b,f,start});
+        std::fill_n(slots.begin()+start,f,Slot{static_cast<std::uint16_t>(f),
+                    static_cast<std::uint16_t>(start),static_cast<unsigned char>(b)});
         start+=f; previous=int(b);
     }
     constexpr U low=1u<<23;
@@ -223,6 +225,10 @@ S context(V data,std::size_t n) {
 struct NumberText {
     char text[32];
     V format(I value,unsigned scale) {
+        if(!scale && value>=0 && value<10){
+            text[0]=char('0'+value);
+            return V(text,1);
+        }
         char* start=text;
         if(value<0)*start++='-';
         auto result=std::to_chars(start,text+sizeof text,value<0?-value:value);
@@ -343,10 +349,12 @@ S restore(U rows,const std::array<V,5>& views,std::size_t n,int cross=-1,bool ex
     }
     check(total<=max_block,"oversized columns");
     Predictor t{2}, l{1}, s{0};
-    std::array<Predictor,256> times{},sustains{};
+    // Ordinary columns do not need the per-lane predictor tables.
+    const unsigned contexts=cross<0?0u:extended?256u:16u;
+    std::vector<Predictor> times(contexts),sustains(contexts);
     unsigned prior=0;
-    if(cross>=0)for(unsigned j=0;j<(extended?256u:16u);++j){times[j].order=1+(cross&1);sustains[j].order=(cross>>1)&1;}
-    S out; out.reserve(n); I section=0;
+    for(unsigned j=0;j<contexts;++j){times[j].order=1+(cross&1);sustains[j].order=(cross>>1)&1;}
+    S out(n,'\0'); std::size_t written=0; I section=0;
     for(U i=0;i<rows;++i) {
         section=add(section,signed_var(c[0].var()));
         check(section>=0 && U(section)<=0xffffffffu,"invalid section");
@@ -362,12 +370,26 @@ S restore(U rows,const std::array<V,5>& views,std::size_t n,int cross=-1,bool ex
         auto time=(cross<0?t:times[ctx]).decode(c[1],stamp);
         auto sustain=(cross<0?s:sustains[ctx]).decode(c[3],hold);
         const auto size=4+time.size()+lane.size()+sustain.size()+tail.size();
-        check(size<=max_note && out.size()+8+size<=n,"restored length exceeds bound");
-        put32(out,U(section)); put32(out,size);
-        out+='[';out+=time;out+=',';out+=lane;out+=',';out+=sustain;out+=tail;out+=']';
+        // Check the whole unit record before writing into the fixed output.
+        check(size<=max_note && 8+size<=n-written,"restored length exceeds bound");
+        auto dest=out.data()+written;
+        for(unsigned j=0;j<4;++j){
+            dest[j]=char((U(section)>>(8*j))&255);
+            dest[4+j]=char((size>>(8*j))&255);
+        }
+        dest+=8;
+        *dest++='[';
+        dest=std::copy(time.begin(),time.end(),dest);
+        *dest++=',';
+        dest=std::copy(lane.begin(),lane.end(),dest);
+        *dest++=',';
+        dest=std::copy(sustain.begin(),sustain.end(),dest);
+        dest=std::copy(tail.begin(),tail.end(),dest);
+        *dest=']';
+        written+=8+size;
     }
     for(auto& stream:c) check(stream.done(),"trailing column data");
-    check(out.size()==n,"restored size mismatch"); return out;
+    check(written==n,"restored size mismatch"); return out;
 }
 S restore_filtered(V data,std::size_t n) {
     Cursor c{data}; U rows=c.little(4); std::array<U,5> sizes{};
@@ -451,6 +473,7 @@ S binary_numeric(V data,U rows,bool patched=false) {
     V scales=style==2?c.take(static_cast<std::size_t>((rows+1)/2)):V{};
     check(style!=2 || rows%2==0 || static_cast<unsigned char>(scales.back())<16,"nonzero scale padding");
     S out;I previous=0,gap=0;
+    out.reserve(static_cast<std::size_t>(rows)*3);
     for(U base=0;base<rows;base+=128) {
         auto n=std::min<U>(128,rows-base);unsigned width=c.byte();
         check(width<=((method==0 || method==3)?64u:method==1?63u:8u),"invalid binary width");

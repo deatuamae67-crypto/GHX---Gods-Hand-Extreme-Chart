@@ -16,6 +16,7 @@ The normal pack command targets GHX1 revision 2 with a 2 MiB raw block size. For
 
 - Compare stored bytes, direct Zstandard and predictive columns. Small blocks also compete with DEFLATE and raw LZMA2. Highly compressible direct streams can bypass the column search.
 - For less predictable data, try a compact directory with independently coded fields. Short columns compete across fixed-width and byte-plane representations with four prediction orders. Short timestamp streams can also isolate exceptional residuals. Long columns use timestamp deltas and lane or sustain XOR. The binary search is capped at 2 MiB and 131,072 rows. It retains a close Zstandard winner to limit reconstruction cost.
+- For compact columns, compare byte rANS on short streams and on larger streams whose best packet still exceeds one eighth of the input. Also try DEFLATE on sparse streams between 1/128 and 1/8 of the input size after Zstandard. Cap these additional trials at 256 KiB. Without Python Zstandard, DEFLATE is the primary compressor across the full supported column range. The existing nested decoder IDs and wire layout stay unchanged.
 - Count all framing before selection. Prefer direct bytes if the column packet saves at most 2% of its own size, rounded down to whole bytes. Decode the winner and check its exact ordered bytes. The two writers can choose different streams across library versions.
 - The automatic path emits only existing outer IDs 0, 1, 4, 7, 8, 21 and 24. The historical exhaustive experiments, sequential GHCM and strict GHXS transports remain separate. They can beat the playable format on size. Renaming one of those files does not convert it to GHX1.
 
@@ -23,9 +24,23 @@ The normal pack command targets GHX1 revision 2 with a 2 MiB raw block size. For
 
 Keep a single `ghx::TemporalReader` alive for the song. Default opening recomputes bounds from all records. The first query or explicit prefetch populates the LRU cache. Each retained block can store minimum and maximum start times, maximum end time and byte offsets for groups of up to 128 records. A prefix maximum over endpoints supports binary search even with crossing sustains. Only groups whose minimum times are ordered can stop at the upper time bound. Each matching occurrence still goes through its own ordered callback.
 
-Concurrent native queries, cache clearing and prefetch synchronize shared reader and cache changes. Visitors run outside the cache lock. The cache budget includes group storage and decimal digit capacities. If summaries do not fit, the same exact query scans the cached block. Disabling the cache also disables the summaries. This adds zero bytes to the archive. Full validation remains linear. A query may need to scan every group, particularly with disordered timestamps or long overlapping holds. The normal 10-million-note processing budget can be raised explicitly for trusted inputs. These tests do not establish feasibility at quintillion scale.
+Concurrent requests for the same block share the result of one in-flight load. The cache retains an owning reference to the immutable validated bytes, avoiding a second per-note copy. Visitors run outside the cache lock. Exact integer sustain addition has a short path for nonnegative operands of up to 18 digits each. Other values use the general decimal path. The cache budget includes group storage and decimal digit capacities. If summaries do not fit, the same exact query scans the cached block. Disabling the cache also disables the summaries. This adds zero bytes to the archive. Full validation remains linear. A query may need to scan every group, particularly with disordered timestamps or long overlapping holds. The normal 10-million-note processing budget can be raised explicitly for trusted inputs. These tests do not establish feasibility at quintillion scale.
 
-## Measurements
+## Current measurements
+
+The native comparison below uses the automatic pack command at commit `74f92fb` and after the column and reader changes. Each build read its own output. These are medians from seven runs per input, alternating which build went first. The Linux C++17 binaries were compiled with GCC `-O3` on a shared machine. Each synthetic input has 300,000 individual notes. See the [fixture recipe](#reproduce-the-synthetic-inputs) below.
+
+| Input | Archive bytes, before → after | Verified open (ms) | First query (ms) | Warm query (µs) | Charged cache bytes |
+|---|---:|---:|---:|---:|---:|
+| Irregular | 557,847 → 552,821 | 143.23 → 97.12 | 52.87 → 37.65 | 24.92 → 11.38 | 4,096,402 → 2,261,405 |
+| Chords | 184,619 → 178,946 | 116.27 → 94.86 | 45.14 → 32.45 | 16.94 → 11.63 | 4,097,254 → 2,262,260 |
+| Regular | 693 → 693 | 143.03 → 71.00 | 148.47 → 69.11 | 81.11 → 57.90 | 10,330,581 → 6,452,604 |
+
+The complete record scan took 63.44 → 61.39 ms for irregular input, 58.18 → 57.96 ms for chords and 75.75 → 36.00 ms for regular input. The first two scan differences are small relative to run-to-run variation. There were 122, 80 and 1,374 matching notes respectively across 32 windows in both builds. Opening, first query and the median of the next 31 queries were timed separately. Cache charges exclude decoder scratch space and other process memory.
+
+For the 14 small chart exports the total fell from 17,311 to 17,255 bytes. Additional compression trials can cost encoding time. Results depend on the input and system load. The earlier series below used different runs and should only be compared within that series.
+
+## Initial automatic release
 
 Local Linux C++17 build with GCC `-O3`, using commit `f4ab8f3` for the baseline reader and writer. Sizes below include the entire archive. The comparison uses the previous indexed `balanced` with compressed manifests and 1 MiB blocks, and the automatic defaults. The small-chart corpus is 14 chart exports, 5,018 notes and 271,983 JSON bytes.
 
@@ -80,7 +95,7 @@ for kind in ("noisy", "chords", "speed-varied"):
         json.dump({"song": song}, f, separators=(",", ":"))
 ```
 
-After building the [native library](../native/README.md), compile the same benchmark source against each checkout's own headers and static library. On Linux run the following commands at the repository root.
+After building the [native library](../native/README.md), compile the same benchmark source against each checkout's own headers and static library. On Linux run the following commands at each repository root with its own `ghx-native` on the path. For the current comparison repeat with `chords.json` and `noisy.json` and fresh output names.
 
 ```sh
 ghx-native pack speed-varied.json regular.ghx

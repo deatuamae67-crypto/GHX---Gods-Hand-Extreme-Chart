@@ -1,6 +1,7 @@
 #include "ghx/temporal.hpp"
 #include "ghx/codec.hpp"
 #include <algorithm>
+#include <charconv>
 #include <future>
 #include <list>
 #include <map>
@@ -28,6 +29,16 @@ struct Time {
     int sign=0;
     std::int64_t point=0;
     std::string digits;
+    // Already validated decimal digits without leading zeroes.
+    static Time whole(V digits,bool negative=false) {
+        if(digits=="0")return {};
+        Time value;
+        value.point=static_cast<std::int64_t>(digits.size());
+        value.sign=negative?-1:1;
+        while(digits.back()=='0')digits.remove_suffix(1);
+        value.digits.assign(digits);
+        return value;
+    }
     static Time parse(V s) {
         check(!s.empty() && s.size()<=max_note,"invalid timestamp length");
         Time t; std::size_t p=0; bool neg=s[p]=='-';
@@ -36,6 +47,7 @@ struct Time {
         auto start=p;
         while(p<s.size() && digit(s[p])) ++p;
         check(p-start==1 || s[start]!='0',"invalid leading zero");
+        if(p==s.size())return whole(s.substr(start),neg);
         t.point=static_cast<std::int64_t>(p-start);
         t.digits.assign(s.substr(start,p-start));
         if(p<s.size() && s[p]=='.') {
@@ -119,6 +131,14 @@ Time endpoint(const Time& a,const Time& b) {
     return t;
 }
 struct Interval { Time start,end; };
+// Two unsigned operands of at most 18 digits sum to at most 19 digits.
+// Longer tokens, negatives, exponents and fractions retain exact decimal math.
+bool short_integer(V text,U& value) {
+    if(text.empty() || text.size()>18 || (text.size()>1 && text.front()=='0'))return false;
+    auto stop=text.data()+text.size();
+    auto result=std::from_chars(text.data(),stop,value);
+    return result.ec==std::errc{} && result.ptr==stop;
+}
 Interval interval(V json) {
     std::size_t p=0;
     while(p<json.size() && space(json[p])) ++p;
@@ -131,17 +151,27 @@ Interval interval(V json) {
         while(p<json.size() && space(json[p])) ++p;
         return value;
     };
-    auto t=Time::parse(token());
+    auto stamp=token();
     check(p<json.size() && json[p++]==',',"invalid note separator");
     token(); // lane already structurally validated
     check(p<json.size() && json[p++]==',',"invalid note separator");
-    auto sustain=Time::parse(token());
+    auto duration=token();
+    if(duration=="0"){
+        auto t=Time::parse(stamp);
+        return {t,t};
+    }
+    U start,hold;
+    if(short_integer(stamp,start) && short_integer(duration,hold)){
+        char sum[20];
+        auto result=std::to_chars(sum,sum+sizeof sum,start+hold);
+        check(result.ec==std::errc{},"invalid integer endpoint");
+        return {Time::whole(stamp),Time::whole(V(sum,static_cast<std::size_t>(result.ptr-sum)))};
+    }
+    auto t=Time::parse(stamp);
+    auto sustain=Time::parse(duration);
     return {t,endpoint(t,sustain)};
 }
 bool equal(const Time& a,const Time& b) { return !(a<b) && !(b<a); }
-void put32(std::string& s,U n) {
-    for(unsigned i=0;i<4;++i) s.push_back(char((n>>(8*i))&255));
-}
 U get32(V s,std::size_t p) {
     check(p<=s.size() && 4<=s.size()-p,"invalid cached record");
     U n=0; for(unsigned i=0;i<4;++i) n|=U(static_cast<unsigned char>(s[p+i]))<<(8*i);
@@ -154,7 +184,7 @@ struct RangeGroup {
     Time low,high,end;
 };
 struct DecodedBlock {
-    std::string bytes;
+    std::shared_ptr<const std::string> bytes;
     U rows=0;
     bool ordered=true;
     std::vector<RangeGroup> groups;
@@ -167,7 +197,7 @@ struct DecodedBlock {
         result.reserve(count);
         if(result.capacity()>budget/sizeof(RangeGroup))return 0;
         std::size_t charge=result.capacity()*sizeof(RangeGroup),p=0;
-        V raw(bytes);
+        V raw(*bytes);
         for(std::size_t i=0;i<count;++i){
             RangeGroup group{p,0,i,{},{},{}};
             for(std::size_t j=0;j<width && p<raw.size();++j){
@@ -198,12 +228,10 @@ struct DecodedBlock {
 };
 using Block=std::shared_ptr<DecodedBlock>;
 Block read_block(Reader& reader,std::size_t id,U budget) {
+    auto verified=reader.validated_block(id,budget);
     auto out=std::make_shared<DecodedBlock>();
-    out->rows=reader.visit_block(id,[&](const NoteRecord& n) {
-        auto& bytes=out->bytes;
-        check(bytes.size()+8+n.json.size()<=max_block,"cached block too large");
-        put32(bytes,n.section); put32(bytes,n.json.size()); bytes.append(n.json);
-    },budget);
+    out->bytes=std::move(verified.bytes);
+    out->rows=verified.count;
     return out;
 }
 }
@@ -413,7 +441,7 @@ struct TemporalReader::Impl {
     std::size_t prepare(const Block& data) const {
         // Charge retained string capacity, cache entry and conservative
         // bookkeeping allowance. In-flight allocations are transient.
-        auto charge=data->bytes.capacity()+sizeof(DecodedBlock)+sizeof(Cached)+128;
+        auto charge=data->bytes->capacity()+sizeof(std::string)+sizeof(DecodedBlock)+sizeof(Cached)+128;
         if(charge>options.cache_bytes)return 0;
         return charge+data->summarize(options.cache_bytes-charge);
     }
@@ -455,7 +483,7 @@ struct TemporalReader::Impl {
                 std::lock_guard<std::mutex> cursor(reader_mutex);
                 data=read_block(reader,id,options.max_notes);
             }
-            check_cached(id,data->bytes);
+            check_cached(id,*data->bytes);
             const auto charge=prepare(data);
             std::lock_guard<std::mutex> lock(mutex);
             insert(id,data,charge);
@@ -494,7 +522,7 @@ U TemporalReader::query(V start,V stop,const NoteVisitor& visitor,U budget,Query
         // A visitor can evict entries or issue another query. Retain the
         // block, including its summaries, throughout the outer traversal.
         auto block=impl_->get(id);
-        V bytes(block->bytes);
+        V bytes(*block->bytes);
         auto scan=[&](std::size_t p,std::size_t stop,bool all){
             while(p<stop) {
                 auto section=get32(bytes,p),n=get32(bytes,p+4); p+=8;

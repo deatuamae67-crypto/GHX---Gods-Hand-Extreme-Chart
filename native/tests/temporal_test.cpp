@@ -18,6 +18,8 @@ int main(int argc,char** argv) {
             ghx::StreamingOptions options;
             options.trust_embedded_index=true;
             ghx::TemporalReader reader(argv[2],options);
+            ghx::Reader raw(argv[2]);
+            reject([&]{raw.validated_block(2);});
             auto first=std::async(std::launch::async,[&]{
                 reject([&]{reader.prefetch("100","101");});
             });
@@ -81,6 +83,18 @@ int main(int argc,char** argv) {
             return 0;
         }
         check(argc>=2 && argc<=4,"expected fixture and optional indexed/paged fixtures");
+        // A validated view owns the original record bytes even after
+        // the decoder window is replaced and the file is closed.
+        auto retained=[&]{
+            ghx::Reader raw(argv[1]);
+            reject([&]{raw.validated_block(0,2);});
+            auto first=raw.validated_block(0,3);
+            auto second=raw.validated_block(1,3);
+            check(first.count==3 && second.count==3,"validated block count");
+            check(*first.bytes!=*second.bytes,"aliased block contents");
+            return first;
+        }();
+        check(retained.bytes->substr(8,8)=="[20,0,0]","lost decoded record ownership");
         ghx::StreamingOptions options;
         options.cache_bytes=8192; options.index_bytes=8192; options.workers=2;
         ghx::TemporalReader reader(argv[1],options);

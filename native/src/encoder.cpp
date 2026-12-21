@@ -660,7 +660,14 @@ EncodedBlock auto_column(V data) {
     };
     if(data.size()>=16){
         offer(7,zstd(data,9));
-        if(data.size()<=(16u<<10))offer(1,deflate_bytes(data,6));
+        // Low-cardinality byte streams and sparse, repeated time deltas
+        // can favor different entropy coders. Bound both extra trials.
+        if(data.size()<=(16u<<10) ||
+           (data.size()<=(256u<<10) && best.payload.size()>data.size()/128 &&
+            best.payload.size()<data.size()/8))offer(1,deflate_bytes(data,6));
+        if(data.size()<=(256u<<10) &&
+           (data.size()<=(16u<<10) || best.payload.size()>data.size()/8))
+            offer(9,rans(data));
         if(data.size()>=96 && data.size()<=(16u<<10) && best.payload.size()>data.size()/32)
             offer(21,raw_lzma(data,6,0,0,0));
     }

@@ -777,6 +777,12 @@ U Reader::visit_block(std::size_t index,const NoteVisitor& visitor,U budget) {
     if(revision_>=3 && indexed())compare_temporal_bounds(block_bounds(index),temporal_bounds(*bytes));
     return found;
 }
+Reader::ValidatedBlock Reader::validated_block(std::size_t index,U budget) {
+    // With no visitor the decode window cannot be replaced by re-entry.
+    // Return its owning reference only after all frame and record checks.
+    auto count=visit_block(index,{},budget);
+    return {decoded_window_,count};
+}
 U Reader::visit_all(const NoteVisitor& visitor,U budget) {
     check(!trusted_directory_,"full validation requires authenticated directories");
     check(total_<=budget,"declared note count exceeds budget");
