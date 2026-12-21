@@ -1,6 +1,8 @@
 # GHX native runtime
 
-The C++17 CLI and library read, write, edit and validate GHX1 archives. [Automatic packing](../docs/AUTOMATIC.md) is the default. Keep a `TemporalReader` open for repeated playback queries. It indexes groups of up to 128 consecutive records in the decoded block cache, subject to the existing memory budget.
+The C++17 CLI and library read, write, edit and validate GHX1 archives. [Automatic packing](../docs/AUTOMATIC.md) is the default. Keep a `TemporalReader` open for repeated playback queries. It indexes groups of up to 128 consecutive records in the decoded block cache, subject to the existing memory budget. Verified revision 2 opening keeps a prefix of decoded blocks in that cache so the first window can reuse them. A zero-byte cache disables retention.
+
+Flat archives can use the [GHXD preset manifest](../docs/AUTOMATIC.md#metadata-compatibility). The current native and Python readers also accept GHXE and GHXZ. For older readers run `python ghx.py metadata input.ghx compatible.ghx` with the current tooling.
 
 ## Build
 

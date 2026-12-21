@@ -218,6 +218,59 @@ Node parse(V data,std::size_t node_budget=4000000) {
     }
     return LexicalParser(data,node_budget).parse();
 }
+// Repeated flat section headers can dominate small charts. Validate each
+// distinct scalar-only skeleton once, charge every occurrence and retain
+// only its sectionNotes presence. The original JSON stays intact for export.
+Node flat_manifest(V data,std::size_t budget,std::vector<bool>& sections) {
+    constexpr V prefix=R"({"chart":{"song":{)";
+    constexpr V key=R"("notes":[)";
+    const auto at=data.find(key);
+    if(data.size()>(1u<<20) || data.substr(0,prefix.size())!=prefix ||
+       at==V::npos || at<prefix.size() || (at!=prefix.size() && data[at-1]!=',') ||
+       data.substr(prefix.size(),at-prefix.size()).find_first_of("{}[]\\")!=V::npos)
+        return parse(data,budget);
+    const auto begin=at+key.size();
+    std::size_t p=begin,left=budget;
+    std::vector<bool> layout;
+    struct Shape { V text; std::size_t nodes; bool present; };
+    std::vector<Shape> seen;
+    while(p<data.size() && data[p]=='{'){
+        const auto end=data.find('}',p);
+        if(end==V::npos || end-p>4096)break;
+        const auto text=data.substr(p,end+1-p);
+        auto it=std::find_if(seen.begin(),seen.end(),[&](const auto& shape){return shape.text==text;});
+        if(it==seen.end()){
+            if(seen.size()>=8 || std::count(text.begin(),text.end(),'"')%2 || text.find_first_of("{\\",1)!=V::npos)break;
+            const auto section=parse(text,left);
+            bool present=false;
+            for(const auto& item:section.object){
+                if(item.first=="sectionNotes"){
+                    check(item.second.type==Node::Array && item.second.array.empty(),"invalid section skeleton");
+                    present=true;
+                }else if(item.second.type==Node::Array || item.second.type==Node::Object)
+                    return parse(data,budget);
+            }
+            seen.push_back({text,1+section.object.size(),present});
+            it=seen.end()-1;
+        }
+        check(it->nodes<=left,"manifest exceeds node budget");
+        left-=it->nodes;
+        layout.push_back(it->present);
+        p=end+1;
+        if(p<data.size() && data[p]==']' && layout.size()>seen.size()){
+            std::string envelope(data.substr(0,begin));
+            envelope.append(data.substr(p));
+            auto root=parse(envelope,left);
+            const auto& notes=root.at("chart").at("song").at("notes");
+            check(notes.type==Node::Array && notes.array.empty(),"invalid chart sections");
+            sections=std::move(layout);
+            return root;
+        }
+        if(p==data.size() || data[p]!=',')break;
+        ++p;
+    }
+    return parse(data,budget);
+}
 U unsigned_number(const Node& n) {
     check(n.type==Node::Number && !n.text.empty() && n.text.front()!='-', "expected unsigned integer");
     U x=0; auto r=std::from_chars(n.text.data(),n.text.data()+n.text.size(),x);
@@ -355,7 +408,7 @@ Reader::Reader(const std::filesystem::path& path,bool trust_directory,U logical_
     wire_revision_=revision_=static_cast<unsigned>(revision);
     seek(file_,size-52); auto footer=read(file_,52);
     auto tag=V(footer).substr(0,4);
-    check(revision_>=3?tag==(revision_==8?"GHP8":revision_==7?"GHP7":revision_==6?"GHP6":revision_==5?"GHP5":revision_==4?"GHP4":"GHP3"):(tag=="GHXE" || tag=="GHXZ"),"invalid GHX footer");
+    check(revision_>=3?tag==(revision_==8?"GHP8":revision_==7?"GHP7":revision_==6?"GHP6":revision_==5?"GHP5":revision_==4?"GHP4":"GHP3"):(tag=="GHXE" || tag=="GHXZ" || tag=="GHXD"),"invalid GHX footer");
     manifest_offset_=le(footer,4,8); U length=le(footer,12,8);
     check(manifest_offset_>=8 && manifest_offset_<=size-52 && length>0 &&
           length<=limits::manifest_bytes()+(revision_>=3?9u:0u) && length==size-52-manifest_offset_,"invalid manifest bounds");
@@ -370,7 +423,8 @@ Reader::Reader(const std::filesystem::path& path,bool trust_directory,U logical_
         root_compressed=mode==1;
         if(!root_compressed)manifest_.erase(0,9);
     }
-    if(tag=="GHXZ" || root_compressed) {
+    const bool preset=tag=="GHXD";
+    if(tag=="GHXZ" || preset || root_compressed) {
         auto prefix=root_compressed?9u:4u;
         check(manifest_.size()>prefix,"truncated compressed manifest");
         auto n=le(manifest_,root_compressed?1:0,root_compressed?8:4);
@@ -380,6 +434,7 @@ Reader::Reader(const std::filesystem::path& path,bool trust_directory,U logical_
         check(inflateInit(&z)==Z_OK,"manifest zlib init failed");
         // zlib's uInt and total_out may be 32-bit; use chunked accounting.
         std::size_t input=prefix,output=0;
+        bool installed=false;
         int r=Z_OK;
         while(r==Z_OK) {
             if(!z.avail_in && input<manifest_.size()) {
@@ -394,14 +449,21 @@ Reader::Reader(const std::filesystem::path& path,bool trust_directory,U logical_
             auto before=z.avail_in;
             r=inflate(&z,Z_NO_FLUSH);
             auto made=k-z.avail_out;output+=made;
+            if(r==Z_NEED_DICT && preset && !installed){
+                r=inflateSetDictionary(&z,reinterpret_cast<const Bytef*>(manifest_dictionary.data()),
+                                       static_cast<uInt>(manifest_dictionary.size()));
+                installed=r==Z_OK;
+                continue;
+            }
             if(r==Z_OK && !made && before==z.avail_in)break;
         }
-        bool ok=r==Z_STREAM_END && z.avail_in==0 && input==manifest_.size() && output==n;
+        bool ok=r==Z_STREAM_END && installed==preset && z.avail_in==0 && input==manifest_.size() && output==n;
         inflateEnd(&z);
         check(ok,"invalid compressed manifest");
         raw.resize(std::size_t(n));manifest_=std::move(raw);
     }
-    auto root=parse(manifest_,limits::manifest_nodes());
+    auto root=revision_<=2 ? flat_manifest(manifest_,limits::manifest_nodes(),section_notes_)
+                           : parse(manifest_,limits::manifest_nodes());
     if(wire_revision_==8){
         auto base=unsigned_number(root.at("base_revision"));auto width=unsigned_number(root.at("directory_groups"));
         check(base>=4 && base<=7 && (width==16 || width==64 || width==256),"invalid grouped layout");
@@ -747,55 +809,72 @@ Reader::Frame Reader::read_frame(std::size_t index,U budget) {
     return Frame{h.codec,h.count,h.raw_size,std::move(h.checksum),std::move(packed)};
 }
 U Reader::visit_block(std::size_t index,const NoteVisitor& visitor,U budget) {
+    U previous=0;
+    return visit_ordered_block(index,visitor,budget,previous);
+}
+U Reader::visit_ordered_block(std::size_t index,const NoteVisitor& visitor,U budget,U& previous_section) {
     auto frame=read_frame(index,budget);
     auto codec=frame.codec;auto count=frame.count;auto raw=frame.raw_size;
     auto& packed=frame.packed;auto& checksum=frame.checksum;
     // Cache only identical compressed bytes with the same codec and extent.
     // Keep a local owning reference so a reentrant visitor cannot invalidate data.
     auto bytes=decoded_window_;
+    std::size_t integer_rows=0;
     if(!bytes || codec!=decoded_codec_ || raw!=decoded_size_ || packed!=decoded_packed_){
-        auto expanded=codec==27?decode_trained(packed,static_cast<std::size_t>(raw),models_):decode_block(codec,packed,static_cast<std::size_t>(raw));
+        auto expanded=codec==27 ? decode_trained(packed,static_cast<std::size_t>(raw),models_)
+            : detail::decode_for_reader(codec,packed,static_cast<std::size_t>(raw),integer_rows);
         bytes=std::make_shared<const std::string>(std::move(expanded));
     }
     hash(*bytes,checksum);
     decoded_codec_=codec;decoded_size_=static_cast<std::size_t>(raw);
     decoded_packed_=std::move(packed);decoded_window_=bytes;
-    V data(*bytes); std::size_t pos=0; U found=0,previous=0;
+    if(integer_rows){
+        // The decoder consumed and framed each triple and checked the exact
+        // output extent. Verify the cross-block constraints even if no
+        // visitor needs a second pass over the already checked row bytes.
+        check(integer_rows==count && count<=budget && previous_section==0 && section_has_notes(0),
+              "integer block count, section or ordering mismatch");
+        if(!visitor && revision_<=2)return count;
+    }
+    V data(*bytes); std::size_t pos=0; U found=0,previous=previous_section;
     while(pos<data.size()) {
         check(data.size()-pos>=8,"truncated note record");
         U section=le(data,pos,4), n=le(data,pos+4,4); pos+=8;
-        check(section<sections() && section_has_notes(section) &&
-              (!found || section>=previous) && n>0 && n<=max_note && n<=data.size()-pos,
-              "invalid note record");
+        // The same check covers transitions both within and between blocks.
+        check(section>=previous && n>0 && n<=max_note && n<=data.size()-pos,"invalid note record");
+        if(!found || section!=previous)check(section_has_notes(section),"invalid note section");
         check(++found<=count && found<=budget,"actual note count exceeds declaration");
         auto note=data.substr(pos,static_cast<std::size_t>(n)); pos+=static_cast<std::size_t>(n);
-        validate_note_json(note);
+        // Exact integer triples are already shape-checked as they are
+        // formatted. Every stored or literal note still needs the parser.
+        if(!integer_rows)validate_note_json(note);
         if(visitor) visitor(NoteRecord{static_cast<std::uint32_t>(section),note});
         previous=section;
     }
     check(found==count,"actual block count differs from declaration");
     if(revision_>=3 && indexed())compare_temporal_bounds(block_bounds(index),temporal_bounds(*bytes));
+    previous_section=previous;
     return found;
 }
 Reader::ValidatedBlock Reader::validated_block(std::size_t index,U budget) {
+    U previous=0;
+    return validated_block_in_order(index,budget,previous);
+}
+Reader::ValidatedBlock Reader::validated_block_in_order(std::size_t index,U budget,U& previous) {
     // With no visitor the decode window cannot be replaced by re-entry.
     // Return its owning reference only after all frame and record checks.
-    auto count=visit_block(index,{},budget);
+    auto count=visit_ordered_block(index,{},budget,previous);
     return {decoded_window_,count};
 }
 U Reader::visit_all(const NoteVisitor& visitor,U budget) {
     check(!trusted_directory_,"full validation requires authenticated directories");
     check(total_<=budget,"declared note count exceeds budget");
     validate_sections();
-    U count=0,previous=0; bool first=true;
-    for(std::size_t i=0;i<blocks();++i) {
-        visit_block(i,[&](const NoteRecord& note) {
-            check((first || note.section>=previous) && count<total_ && count<budget,
-                  "global note count or ordering mismatch");
-            ++count; first=false; previous=note.section;
-            if(visitor) visitor(note);
-        },budget-count);
-    }
+    // Frame and row counts must both fit the remaining global total.
+    // Forward the caller's visitor directly, including an empty visitor.
+    U count=0,previous=0;
+    for(std::size_t i=0;i<blocks();++i)
+        count+=visit_ordered_block(i,visitor,total_-count,previous);
     check(count==total_,"actual global count differs from declaration"); return count;
 }
 U Reader::visit_all_parallel(const NoteVisitor& visitor,U budget,unsigned workers,std::size_t byte_budget) {

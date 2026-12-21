@@ -17,6 +17,14 @@ ghx-native validate song.ghx
 
 See the [native build](native/README.md) and [automatic selection and measurements](docs/AUTOMATIC.md). Keep a native `TemporalReader` open across queries to reuse its validated blocks and in-memory range index.
 
+Automatic packing can now use a shared metadata dictionary (`GHXD`). Older readers that understand only `GHXE` and `GHXZ` need a compatibility copy. Run the updated Python tool to change only the manifest and preserve every note block byte for byte.
+
+```sh
+python ghx.py metadata song.ghx compatible.ghx
+```
+
+The target reader must support the archive's block codecs. See [metadata compatibility](docs/AUTOMATIC.md#metadata-compatibility) for the exact wire contract.
+
 ## Quick start (Python 3.10+; optional Zstandard dependency)
 
 ```sh

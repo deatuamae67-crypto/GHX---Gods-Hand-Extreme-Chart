@@ -10,8 +10,8 @@ The initial interchange model is a Psych-style JSON object containing song.notes
 
 - File header: ASCII GHX1, followed by u32 container revision (1 or 2; revision 2 adds an embedded temporal index, see below).
 - Zero or more independently coded blocks, in original note order.
-- Manifest: UTF-8 JSON.
-- Fixed 52-byte footer: ASCII GHXE, u64 manifest offset, u64 manifest length, 32-byte SHA-256 of manifest bytes. No bytes follow the footer.
+- Store the UTF-8 JSON manifest directly (GHXE), in an ordinary zlib envelope (GHXZ) or in the preset zlib envelope (GHXD).
+- The fixed 52-byte footer contains the four-byte ASCII envelope tag, the u64 manifest offset, the u64 stored length and the 32-byte SHA-256 of the stored bytes. No bytes follow the footer.
 
 Block header (52 bytes): ASCII BLK1, u8 codec, three zero reserved bytes, u32 record count, u32 uncompressed byte count, u32 stored byte count, 32-byte SHA-256 of the uncompressed block. The payload immediately follows.
 
@@ -140,7 +140,13 @@ See [residual plane entropy models](ENTROPY.md). Both container revisions suppor
 
 ## Codec 19 and optional compressed manifest (v0.15)
 
-See [cross-field prediction and manifest envelope](CROSS.md). The optional GHXZ footer marker changes manifest storage only; container revisions 1 and 2, physical block offsets and note records are unchanged. Older readers require plain GHXE and compatible note codecs.
+The [GHXZ envelope](CROSS.md) changes only the manifest storage for revisions 1 and 2. Physical block offsets and note records are unchanged.
+
+### GHXD preset envelope
+
+For revisions 1 and 2 the alternative GHXD tag selects the [fixed 352-byte dictionary](AUTOMATIC.md#metadata-compatibility). The stored payload is a u32 little-endian expanded length followed by exactly one zlib stream with FDICT set. Its DICTID is the big-endian Adler-32 `e8a87169`. Reject an absent or different dictionary ID, a dictionary-bearing GHXZ stream, a size mismatch or trailing bytes. Verify the SHA-256 of the stored payload before expansion. Apply the same stored and expanded byte budgets as for GHXZ.
+
+Older readers can use a copy produced by `python ghx.py metadata source.ghx compatible.ghx` with the updated tools. Use `--plain` to force GHXE. Both conversions retain the original block codecs.
 
 
 ## v0.17 manifest resource policy

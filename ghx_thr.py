@@ -330,7 +330,7 @@ def import_thr(source,destination,part=0,profile="auto",block_size=None,indexed=
                 if indexed:meta["temporal"]=temporal
                 manifest=ghx.encode_json(meta).encode()
                 require(len(manifest)<=ghx.manifest_budget(),"GHX manifest exceeds limit")
-                ghx.write_manifest(out,manifest,compressed_manifest)
+                ghx.write_manifest(out,manifest,compressed_manifest,dictionary=profile=="auto")
             require(validate_ghx.validate(path,max_notes)["actual_notes"]==total,"GHX validation failed")
             from ghx_edit import raw_block
             actual=hashlib.sha256()

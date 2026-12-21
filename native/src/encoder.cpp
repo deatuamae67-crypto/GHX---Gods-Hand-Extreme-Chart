@@ -422,8 +422,8 @@ std::vector<S> binary_candidates(const std::vector<V>& tokens,bool patched=false
     std::vector<S> result;
     const bool large=field && tokens.size()>4096;
     for(unsigned order=0;order<4;++order) {
-        // Long columns need only timestamp deltas and lane/hold XOR.
-        if(large && order!=(field==1?1u:3u))continue;
+        // Also try absolute holds. XOR can turn an isolated hold into two exceptions.
+        if(large && order!=(field==1?1u:3u) && !(field==3 && order==0))continue;
         std::vector<U> residuals;I prev=0,gap=0;
         for(auto v:values) {
             residuals.push_back(order==3?(U(v)^U(prev)):zig(v-(order==0?0:order==1?prev:prev+gap)));
@@ -665,8 +665,12 @@ EncodedBlock auto_column(V data) {
         if(data.size()<=(16u<<10) ||
            (data.size()<=(256u<<10) && best.payload.size()>data.size()/128 &&
             best.payload.size()<data.size()/8))offer(1,deflate_bytes(data,6));
+        if(data.size()>(16u<<10) && data.size()<=(256u<<10) &&
+           best.payload.size()>data.size()/128 && best.payload.size()<data.size()/8)
+            offer(2,bzip(data,9));
         if(data.size()<=(256u<<10) &&
-           (data.size()<=(16u<<10) || best.payload.size()>data.size()/8))
+           (data.size()<=(16u<<10) || best.payload.size()>data.size()/8 ||
+            (best.payload.size()>9 && data.find_first_not_of(data[0])==V::npos)))
             offer(9,rans(data));
         if(data.size()>=96 && data.size()<=(16u<<10) && best.payload.size()>data.size()/32)
             offer(21,raw_lzma(data,6,0,0,0));
@@ -800,9 +804,9 @@ PredictorChoice predictor_choose(V data){
     };
     offer(1,deflate_bytes(data,9));offer(2,bzip(data,9));offer(3,xz(data,6));return best;
 }
-S dictionary_records(V raw){
+S dictionary_records(V raw,bool quick=false){
     S best;
-    for(unsigned mode=0;mode<2;++mode){
+    for(unsigned mode=0;mode<(quick?1u:2u);++mode){
         std::map<S,U> ids;std::vector<S> entries;std::vector<U> sequence;S sections;
         std::size_t pos=0,charge=8;bool fits=true;
         while(pos<raw.size()){
@@ -813,6 +817,7 @@ S dictionary_records(V raw){
             auto it=ids.find(key);
             U id=0;
             if(it==ids.end()){
+                if(quick && entries.size()>=256)return {};
                 if(4+key.size()>max_block-charge){fits=false;break;}
                 charge+=4+key.size();id=entries.size();ids.emplace(key,id);entries.push_back(std::move(key));
             }else id=it->second;
@@ -836,7 +841,8 @@ S dictionary_records(V raw){
             S payload;payload.push_back(char(mode));payload.push_back(char(codec));le(payload,body.size());payload.append(bytes);
             if(best.empty() || payload.size()<best.size())best=std::move(payload);
         };
-        offer(0,body);offer(1,deflate_bytes(body,9));offer(21,compact_lzma(body));
+        offer(0,body);offer(1,deflate_bytes(body,9));
+        if(!quick)offer(21,compact_lzma(body));
     }
     return best;
 }
@@ -1026,6 +1032,12 @@ static EncodedBlock automatic_block(V raw) {
             }
         }
     }
+    // A symbol per physical record, including identical ones. Only try the
+    // joint dictionary on highly redundant blocks, with a bounded alphabet.
+    if(raw.size()>=(32u<<10) && raw.size()<=(2u<<20) &&
+       (direct.payload.size()<=raw.size()/512 ||
+        (!columns.payload.empty() && columns.payload.size()<=raw.size()/512)))
+        offer(direct,35,dictionary_records(raw,true));
     if(!columns.payload.empty() && columns.payload.size()+columns.payload.size()/50<direct.payload.size()){
         if(decode_block(columns.codec,columns.payload,raw.size())==raw)return columns;
     }

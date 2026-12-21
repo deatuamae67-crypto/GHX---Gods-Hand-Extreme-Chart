@@ -147,6 +147,31 @@ def main():
                 assert run(mode,indexed,lo,hi)==expected,(mode,lo,hi)
                 assert run(mode,indexed,lo,hi,"--trusted-index")==expected,(mode,lo,hi,"fast")
                 assert run(mode,path,lo,hi,"--trusted-index")==expected,(mode,lo,hi,"legacy fallback")
+        # Authenticated revision 2 fixtures with correct time bounds.
+        # Reject a section decrease inside short and summarized blocks, at
+        # a group boundary, and between two individually ordered blocks.
+        order_path=Path(tmp)/"sections.ghx"
+        def section_archive(blocks):
+            records=[]
+            for ids in blocks:
+                data=encode_rows([(s,b"[7,2,0]") for s in ids])
+                records.append((0,data,data,len(ids)))
+            raw=archive(records)
+            _,off,size,_=ghx.FOOTER.unpack(raw[-ghx.FOOTER.size:])
+            meta=json.loads(raw[off:off+size])
+            meta["temporal"]=[["7","7","7"] for _ in blocks]
+            encoded=ghx.encode_json(meta).encode()
+            order_path.write_bytes(ghx.HEADER.pack(b"GHX1",2)+raw[ghx.HEADER.size:off]+encoded+
+                                   ghx.FOOTER.pack(b"GHXE",off,len(encoded),ghx.digest(encoded)))
+        section_archive([[0,0],[0]*128+[1,1],[1]])
+        assert json.loads(run("validate",order_path))["actual_notes"]==133
+        assert run("range",order_path,"100","101")==b""
+        for blocks in ([[0,1,0]],[[0]*128+[1,0]],[[1]*128+[0]],[[0,1],[0,1]]):
+            section_archive(blocks)
+            run("records",order_path,ok=False)
+            run("validate",order_path,ok=False)
+            run("range",order_path,"100","101",ok=False)
+        print("verified intra-block and inter-block section order OK",flush=True)
         # A bad hash in an unrelated block is rejected by verified opening,
         # but trusted opening may skip it. The fast mode is not certification.
         raw=indexed.read_bytes()

@@ -146,12 +146,15 @@ std::vector<Result> recover_window(V raw,U rows,const std::vector<S>& frames,con
 }
 // Keep only a smaller compressed envelope; avoid compressBound-sized
 // allocations and platform-dependent 32-bit zlib aggregate counters.
-S compress_manifest(V raw,unsigned prefix=4) {
+S compress_manifest(V raw,unsigned prefix=4,bool dictionary=false) {
     if(raw.size()<=prefix || (prefix==4 && raw.size()>0xffffffffULL))return {};
     S result;le(result,raw.size(),prefix);
     z_stream z{};
     check(deflateInit(&z,9)==Z_OK,"manifest compression init failed");
     struct Cleanup {z_stream* z;~Cleanup(){deflateEnd(z);}} guard{&z};
+    if(dictionary)check(deflateSetDictionary(&z,
+        reinterpret_cast<const Bytef*>(manifest_dictionary.data()),
+        static_cast<uInt>(manifest_dictionary.size()))==Z_OK,"manifest dictionary setup failed");
     std::array<unsigned char,65536> output{};
     std::size_t pos=0;
     for(;;) {
@@ -851,7 +854,14 @@ U Writer::finish(V skeleton) {
         S footer="GHXE";
         if(p.options.compressed_manifest) {
             auto candidate=compress_manifest(meta);
-            if(!candidate.empty()) {meta=std::move(candidate);footer="GHXZ";}
+            if(!candidate.empty())footer="GHXZ";
+            if(p.options.profile==CompressionProfile::automatic && meta.size()<=(1u<<20)){
+                auto preset=compress_manifest(meta,4,true);
+                if(!preset.empty() && (candidate.empty() || preset.size()<candidate.size())){
+                    candidate=std::move(preset);footer="GHXD";
+                }
+            }
+            if(!candidate.empty())meta=std::move(candidate);
         }
         auto offset=p.position;p.write(meta);
         le(footer,offset,8);le(footer,meta.size(),8);footer+=hash(meta);

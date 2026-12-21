@@ -15,18 +15,88 @@ Validate the archive with `ghx-native validate song.ghx` and compare the notes a
 The normal pack command targets GHX1 revision 2 with a 2 MiB raw block size. For an exceptional decimal outside the exact index bounds, ordinary flat CLI packing falls back to revision 1. This preserves the note and permits sequential reading. Explicit `--indexed` requires representable bounds and fails cleanly if unavailable. Advanced native paged layouts such as `--page-rows` retain their original opt-in `--indexed` flag. Exact temporal bounds include positive sustain endpoints. Every physical block retains its SHA-256 digest. The writer compares plain and DEFLATE-compressed manifest sizes including the length prefix. The result remains seekable and editable. Existing profile arguments are accepted for older scripts, comparisons and explicit layout control.
 
 - Compare stored bytes, direct Zstandard and predictive columns. Small blocks also compete with DEFLATE and raw LZMA2. Highly compressible direct streams can bypass the column search.
-- For less predictable data, try a compact directory with independently coded fields. Short columns compete across fixed-width and byte-plane representations with four prediction orders. Short timestamp streams can also isolate exceptional residuals. Long columns use timestamp deltas and lane or sustain XOR. The binary search is capped at 2 MiB and 131,072 rows. It retains a close Zstandard winner to limit reconstruction cost.
-- For compact columns, compare byte rANS on short streams and on larger streams whose best packet still exceeds one eighth of the input. Also try DEFLATE on sparse streams between 1/128 and 1/8 of the input size after Zstandard. Cap these additional trials at 256 KiB. Without Python Zstandard, DEFLATE is the primary compressor across the full supported column range. The existing nested decoder IDs and wire layout stay unchanged.
+- For less predictable data, try a compact directory with independently coded fields. Short columns compete across fixed-width and byte-plane representations with four prediction orders. Short timestamp streams can also isolate exceptional residuals. Long columns use timestamp deltas and lane XOR. Holds can use either raw scaled values or XOR, so an isolated sustain can cost just one nonzero residual. The binary search is capped at 2 MiB and 131,072 rows. It retains a close Zstandard winner to limit reconstruction cost.
+- For compact columns, compare byte rANS on short streams and on larger streams whose best packet still exceeds one eighth of the input. Try DEFLATE on sparse streams between 1/128 and 1/8 of the input size after Zstandard. Also test bzip2 on longer sparse streams and rANS on constant columns. Cap these additional trials at 256 KiB. Without Python Zstandard, DEFLATE is the primary compressor across the full supported column range. The existing nested decoder IDs and wire layout stay unchanged.
 - Count all framing before selection. Prefer direct bytes if the column packet saves at most 2% of its own size, rounded down to whole bytes. Decode the winner and check its exact ordered bytes. The two writers can choose different streams across library versions.
-- The automatic path emits only existing outer IDs 0, 1, 4, 7, 8, 21 and 24. The historical exhaustive experiments, sequential GHCM and strict GHXS transports remain separate. They can beat the playable format on size. Renaming one of those files does not convert it to GHX1.
+- For 32 KiB to 2 MiB blocks with a candidate at most 1/512 of the raw size, also try the existing joint record dictionary (ID 35) with up to 256 entries and DEFLATE. Each original row stores an individual ordered index, at least one bit even for a single distinct value, before ordinary compression. No record can count more than once.
+- The automatic path emits only existing outer IDs 0, 1, 4, 7, 8, 21, 24 and 35. The historical exhaustive experiments, sequential GHCM and strict GHXS transports remain separate. They can beat the playable format on size. Renaming one of those files does not convert it to GHX1.
+
+## Metadata compatibility
+
+The default flat writer compares the complete stored manifest sizes of plain GHXE, ordinary zlib GHXZ and, for manifests up to 1 MiB, preset zlib GHXD. GHXD wins only on a strict size improvement. Historical named profiles retain their previous envelopes. The GHX1 revision, index, checksums and block offsets are unchanged. Paged root envelopes are unaffected.
+
+GHXD is a new four-byte footer tag for revisions 1 and 2. Like GHXZ, its payload begins with a little-endian 32-bit expanded length. One complete zlib stream follows, with FDICT set. Its DICTID is the big-endian Adler-32 `e8a87169` of the 352 ASCII bytes below, excluding the line ending. The footer SHA-256 covers the entire stored payload. The preset is part of the format and must stay byte-identical across implementations.
+
+```json
+{"chart":{"song":{"song":"","bpm":120,"speed":1,"player1":"","player2":"","gfVersion":"","stage":"","needsVoices":true,"notes":[{"sectionNotes":[],"mustHitSection":false,"gfSection":false,"altAnim":false,"changeBPM":false,"bpm":120,"sectionBeats":4,"lengthInSteps":16,"typeOfSection":0}],"events":[]}},"blocks":[8],"notes":0,"temporal":[["0","0","0"]]}
+```
+
+Both readers and the independent validator enforce stored and expanded limits, exact stream termination and the appropriate dictionary flag. Native parsing can share validation of identical flat section headers while charging the original JSON node count for every occurrence. The complete JSON is retained for export. Unsupported shapes use the normal parser.
+
+Older readers reject GHXD. Use the updated tools to make a GHXE/GHXZ copy, or add `--plain` to force GHXE. This operation validates both files and copies the original note blocks unchanged. The receiving reader still needs the block codecs used by the chart.
+
+```sh
+python ghx.py inspect song.ghx
+python ghx.py metadata song.ghx compatible.ghx
+python validate_ghx.py compatible.ghx
+```
 
 ## Repeated time queries
 
-Keep a single `ghx::TemporalReader` alive for the song. Default opening recomputes bounds from all records. The first query or explicit prefetch populates the LRU cache. Each retained block can store minimum and maximum start times, maximum end time and byte offsets for groups of up to 128 records. A prefix maximum over endpoints supports binary search even with crossing sustains. Only groups whose minimum times are ordered can stop at the upper time bound. Each matching occurrence still goes through its own ordered callback.
+Keep a single `ghx::TemporalReader` alive for the song. Default opening recomputes bounds from all records. For revision 2, opening also retains the verified prefix that fits in the LRU cache. The first block that would displace that prefix stops retention. The rest of the archive is still checked. Trusted opening skips this warm-up. Queries and prefetch populate missing entries. Each retained block can store minimum and maximum start times, maximum end time and byte offsets for groups of up to 128 records. A prefix maximum over endpoints supports binary search even with crossing sustains. Only groups whose minimum times are ordered can stop at the upper time bound. Each matching occurrence still goes through its own ordered callback.
 
 Concurrent requests for the same block share the result of one in-flight load. The cache retains an owning reference to the immutable validated bytes, avoiding a second per-note copy. Visitors run outside the cache lock. Exact integer sustain addition has a short path for nonnegative operands of up to 18 digits each. Other values use the general decimal path. The cache budget includes group storage and decimal digit capacities. If summaries do not fit, the same exact query scans the cached block. Disabling the cache also disables the summaries. This adds zero bytes to the archive. Full validation remains linear. A query may need to scan every group, particularly with disordered timestamps or long overlapping holds. The normal 10-million-note processing budget can be raised explicitly for trusted inputs. These tests do not establish feasibility at quintillion scale.
 
-## Current measurements
+## Comparing automatic playback with historical profiles
+
+Use two fresh worktrees on Linux with the [native dependencies](../native/README.md#build) installed. Run these commands from the updated repository root. Compile **this revision's benchmark source twice** so that both binaries understand the optional window argument. Only the linked library and its headers change between builds.
+
+```sh
+old=$(mktemp -d)
+git worktree add --detach "$old" 5d756a6
+for tree in "$old" "$PWD"; do
+    cmake -S "$tree/native" -B "$tree/build/native" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF
+    cmake --build "$tree/build/native" --target ghx-native
+    g++ -std=c++17 -O3 -I"$tree/native/include" "$PWD/native/tests/window_benchmark.cpp" \
+        "$tree/build/native/libghx_native.a" -lz -lzstd -lbz2 -llzma -lcrypto -pthread \
+        -o "$tree/build/native/current-window-benchmark"
+done
+"$old/build/native/ghx-native" pack chart.json fast.ghx --profile fast --indexed --compressed-manifest --block-size 2097152
+"$old/build/native/ghx-native" pack chart.json absolute.ghx --profile absolute --indexed --compressed-manifest --block-size 2097152
+build/native/ghx-native pack chart.json auto.ghx
+python ghx.py verify auto.ghx --against chart.json
+"$old/build/native/current-window-benchmark" fast.ghx 0
+build/native/current-window-benchmark auto.ghx 0
+```
+
+Use the start of a nonempty 100 ms window in place of 0. Check that the first and combined match counts agree. Each benchmark process reports the median of seven fresh readers, including the end-to-end time from verified opening through the first query. Subsequent windows reuse each reader. These are application-level opens with the OS file cache available. A full record scan and an indexed open measure different work. Neither includes packing.
+
+### Measured results
+
+Linux, GCC 14.2, C++17 and `-O3` on a shared machine. Both builds read their own archives. We alternated launch order across five benchmark processes per build and chart. The first window started at the floor of the first physical note's timestamp. Both builds returned the same counts, including 450,088 occurrences across all first windows. The table sums file sizes and per-chart medians of the five reported times. Each process timed seven fresh readers. The first-window column includes full verification.
+
+| Input | Fast bytes | Absolute bytes | Auto bytes | Fast to first window (ms) | Auto to first window (ms) | Fast scan (ms) | Auto scan (ms) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 14 exports, 5,018 notes | 45,767 | 16,632 | 14,998 | 7.24 | 3.70 | 3.74 | 2.35 |
+| 3 synthetic charts, 2,048 notes each | 25,775 | 5,412 | 5,238 | 2.80 | 0.75 | 0.75 | 0.45 |
+| 300,000 chord notes | 1,213,237 | 165,077 | 162,799 | 113.43 | 59.09 | 43.42 | 42.68 |
+| 300,000 irregular notes | 1,824,089 | 532,048 | 531,772 | 131.59 | 74.55 | 60.26 | 53.02 |
+| 300,000 identical notes | 32,599 | 512 | 457 | 96.54 | 30.94 | 16.64 | 14.30 |
+| 300,000 mixed notes | 55,650 | 899 | 845 | 277.14 | 106.54 | 19.77 | 17.17 |
+| 300,000 regular notes | 1,002,661 | 637 | 636 | 129.42 | 41.69 | 32.82 | 23.91 |
+| **22 charts, 1,511,162 notes** | **4,199,778** | **721,217** | **716,745** | **758.17** | **317.26** | **177.39** | **153.89** |
+
+Automatic was smaller than absolute and reached the first window sooner than fast on each chart in this run. The file size margin ranged down to one byte. Full scans were faster on 21 charts. The Godshand Infernal export took 0.402 ms per scan versus 0.376 ms for fast. Timings vary with load, particularly for sub-millisecond scans. The bounded search can miss a stronger exhaustive candidate. Packing can take longer than fast. These observations apply to the measured charts and builds.
+
+The [fixture recipe](#reproduce-the-synthetic-inputs) covers the large irregular, chord and regular cases. The identical case stores `[100,2,0]` 300,000 times. The mixed case stores 75,000 sets of four individual arrays in this order, preserving the displayed decimal spellings.
+
+```json
+[[100,2,0],[100,1,1.2,"Hurt Note"],[4.013,1,10],[-0.0012,0,1E+1]]
+```
+
+Both use the same outer song metadata as the regular example. These highly repetitive inputs illustrate an extreme case and cannot predict compression on unrelated charts.
+
+## Earlier measurements
 
 The native comparison below uses the automatic pack command at commit `74f92fb` and after the column and reader changes. Each build read its own output. These are medians from seven runs per input, alternating which build went first. The Linux C++17 binaries were compiled with GCC `-O3` on a shared machine. Each synthetic input has 300,000 individual notes. See the [fixture recipe](#reproduce-the-synthetic-inputs) below.
 
@@ -104,4 +174,4 @@ g++ -std=c++17 -O3 -Inative/include native/tests/window_benchmark.cpp build/nati
 ./window-benchmark regular.ghx
 ```
 
-The benchmark uses starts in `[350000 + 1000i, 350100 + 1000i)` for i from 0 to 31, in chart time units. The cache remains live for all windows. Reopening a CLI process for every query discards it.
+Without the optional start argument the benchmark uses starts in `[350000 + 1000i, 350100 + 1000i)` for i from 0 to 31, in chart time units. The cache remains live for all windows. Reopening a CLI process for every query discards it.

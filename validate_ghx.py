@@ -10,6 +10,15 @@ import struct
 import zlib
 from ghx_limits import manifest_budget
 
+# Frozen GHXD v1 preset. ASCII, concatenated with no separators or NUL.
+MANIFEST_DICTIONARY = (
+    b'{"chart":{"song":{"song":"","bpm":120,"speed":1,'
+    b'"player1":"","player2":"","gfVersion":"","stage":"","needsVoices":true,'
+    b'"notes":[{"sectionNotes":[],"mustHitSection":false,"gfSection":false,"altAnim":false,'
+    b'"changeBPM":false,"bpm":120,"sectionBeats":4,"lengthInSteps":16,"typeOfSection":0}],'
+    b'"events":[]}},"blocks":[8],"notes":0,"temporal":[["0","0","0"]]}'
+)
+
 
 def require(condition, message):
     if not condition:
@@ -957,17 +966,26 @@ def validate(path, max_notes=10_000_000, *, reuse_decoded_blocks=True):
         require(size >= 60, "truncated archive")
         f.seek(size - 52)
         tag, offset, length, checksum = struct.unpack("<4sQQ32s", read_exact(f, 52))
-        require(tag in (b"GHXE",b"GHXZ") and 8 <= offset and 0 < length <= manifest_budget()
+        require(tag in (b"GHXE",b"GHXZ",b"GHXD") and 8 <= offset and 0 < length <= manifest_budget()
                 and offset + length + 52 == size, "bad footer")
         f.seek(offset)
         metadata = read_exact(f, length)
         require(hashlib.sha256(metadata).digest() == checksum, "manifest hash mismatch")
-        if tag==b"GHXZ":
+        if tag in (b"GHXZ",b"GHXD"):
             require(len(metadata)>4,"truncated compressed manifest")
             expanded=int.from_bytes(metadata[:4],"little")
             require(0<expanded<=manifest_budget(),"invalid expanded manifest size")
-            stream=zlib.decompressobj()
-            metadata=stream.decompress(metadata[4:],expanded+1)
+            preset = tag == b"GHXD"
+            require(len(metadata) >= 6 and bool(metadata[5] & 0x20) == preset,
+                    "invalid manifest dictionary flag")
+            if preset:
+                require(len(metadata) >= 10 and int.from_bytes(metadata[6:10],"big") ==
+                        zlib.adler32(MANIFEST_DICTIONARY),"invalid manifest dictionary ID")
+            stream = zlib.decompressobj(zdict=MANIFEST_DICTIONARY) if preset else zlib.decompressobj()
+            try:
+                metadata=stream.decompress(metadata[4:],expanded+1)
+            except zlib.error as exc:
+                raise ValueError("invalid manifest zlib stream") from exc
             require(len(metadata)==expanded and stream.eof and
                     not stream.unused_data and not stream.unconsumed_tail,"invalid compressed manifest")
         manifest = load_json(metadata)

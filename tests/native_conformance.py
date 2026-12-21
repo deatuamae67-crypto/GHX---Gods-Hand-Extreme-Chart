@@ -197,6 +197,103 @@ def main():
                 path.write_bytes(archive([(24,record_bytes,bad,count)]))
                 run("validate",path,ok=False)
         print("native codec 24 forced archive and malformed extent OK",flush=True)
+        # Force three one-byte planes. Exercise all predictors, negative
+        # deltas, the partial final chunk and fallback for a bad late width.
+        for order in range(4):
+            count=257
+            header=bytearray()
+            ghx_columns.put(header,count)
+            body=bytearray()
+            for field in range(5):
+                mode=int(1<=field<=3)
+                col=bytearray(count)
+                if mode:
+                    col=bytearray((0,0,(order+field)%4,2,1))
+                    for start in range(0,count,128):
+                        col.append(1)
+                        col.extend((i*37+field)%256 for i in range(start,min(start+128,count)))
+                header.extend((mode,0))
+                ghx_columns.put(header,len(col))
+                ghx_columns.put(header,len(col))
+                body.extend(col)
+            payload=ghx_binary.compact_directory(bytes(header+body))
+            tokens=[]
+            for field in (1,2,3):
+                values=[]
+                prev=gap=0
+                for i in range(count):
+                    residual=(i*37+field)%256
+                    predictor=(order+field)%4
+                    value=(prev^residual if predictor==3 else
+                           (0,prev,prev+gap)[predictor]+ghx_columns.unsign(residual))
+                    values.append(value)
+                    gap=value-prev
+                    prev=value
+                tokens.append(values)
+            raw=bytearray()
+            for row in zip(*tokens):
+                note=b"[%d,%d,%d]"%row
+                raw.extend(ghx.RECORD.pack(0,len(note))+note)
+            assert ghx.decompress(24,payload,len(raw))==raw
+            path.write_bytes(archive([(24,raw,payload,count)]))
+            assert run("records",path)==raw
+            bad=bytearray(payload)
+            bad[-count-2]=2
+            path.write_bytes(archive([(24,raw,bytes(bad),count)]))
+            run("validate",path,ok=False)
+        print("native fused integer planes and fallback checks passed",flush=True)
+        # Only triples built entirely from bounded integers can use the
+        # decoder's shape guarantee. A late literal still requires parsing.
+        def filtered_block(last):
+            note=b"[7,2,0]"
+            raw=(ghx.RECORD.pack(0,len(note))+note)*128+ghx.RECORD.pack(0,len(last))+last
+            columns=ghx_columns.transform(raw)
+            return (4,raw,struct.pack("<I",len(columns))+zlib.compress(columns),129)
+        integer=filtered_block(b"[8,2,1]")
+        path.write_bytes(archive([integer]))
+        assert json.loads(run("validate",path))["actual_notes"]==129
+        # Even with correct hashes, a false count, a missing section or a
+        # descending section across the block boundary must fail verification.
+        higher=ghx.RECORD.pack(1,7)+b"[7,2,0]"
+        for wrong in (archive([(*integer[:3],128)]),archive([(*integer[:3],130)]),
+                      archive([integer],section_count=0),archive([(0,higher,higher,1),integer])):
+            path.write_bytes(wrong)
+            run("validate",path,ok=False)
+            run("records",path,ok=False)
+        for last in (b"[7,2,0]",b"[1.5,2,3]",b"[-1000000000000000000,-1000000000000000000,-1000000000000000000]"):
+            other=filtered_block(last)
+            path.write_bytes(archive([integer,other]))
+            assert run("records",path)==integer[1]+other[1]
+        for last in (b"[true,1,0]",b"[1,0.5,0]",b"[7,2,invalid]"):
+            path.write_bytes(archive([integer,filtered_block(last)]))
+            run("validate",path,ok=False)
+        # Mixed ordinary timestamps, bit-packed lanes and scaled holds.
+        # The final chunk has one occurrence and seven padding bits.
+        count=129
+        header=bytearray()
+        ghx_columns.put(header,count)
+        timestamps=b"\0\x02"+b"\0\0"*(count-1)
+        packed=b"\0\0\0\0\x7d"+b"\x02"+b"\xaa"*32+b"\x01\0"
+        lanes=b"\0\0\x03\0\1"+b"\x01"+b"\xff"*16+b"\x01\x01"
+        columns=[bytes(count),timestamps,lanes,packed,bytes(count)]
+        for i,col in enumerate(columns):
+            header.extend((int(i in (2,3)),0))
+            ghx_columns.put(header,len(col))
+            ghx_columns.put(header,len(col))
+        def compact_body():
+            return ghx_binary.compact_directory(bytes(header)+b"".join(columns))
+        raw=bytearray()
+        for i in range(count):
+            note=b"[%d,%d,%d]"%(i+1,1-i%2,125 if i<128 else 0)
+            raw.extend(ghx.RECORD.pack(0,len(note))+note)
+        payload=compact_body()
+        assert ghx.decompress(24,payload,len(raw))==raw
+        path.write_bytes(archive([(24,raw,payload,count)]))
+        assert run("records",path)==raw
+        columns[3]=packed[:-1]+b"\x80"
+        path.write_bytes(archive([(24,raw,compact_body(),count)]))
+        run("validate",path,ok=False)
+        print("integer triples, late literals, scale factors and padding OK",flush=True)
         # Large finite JSON number spellings must not depend on the
         # installed RapidJSON version's binary64 magnitude limits.
         extreme=b"9"*400
