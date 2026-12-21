@@ -87,6 +87,10 @@ public:
         std::uint64_t count;
     };
     ValidatedBlock validated_block(std::size_t index,std::uint64_t budget = default_note_budget);
+    // Also enforce section ordering across successive blocks. Initialize
+    // previous_section to zero and keep it across calls in physical order.
+    ValidatedBlock validated_block_in_order(std::size_t index,std::uint64_t budget,
+                                            std::uint64_t& previous_section);
     // Verify every block and the global count/order. Streaming callbacks are
     // not transactional: a later error can invalidate the whole operation.
     std::uint64_t visit_all(const NoteVisitor& visitor = {},
@@ -104,6 +108,8 @@ private:
         std::string checksum,packed;
     };
     Frame read_frame(std::size_t index,std::uint64_t budget);
+    std::uint64_t visit_ordered_block(std::size_t index,const NoteVisitor& visitor,
+                                      std::uint64_t budget,std::uint64_t& previous_section);
     std::ifstream file_;
     unsigned revision_ = 1,wire_revision_=1;
     std::vector<std::array<std::string,3>> temporal_;

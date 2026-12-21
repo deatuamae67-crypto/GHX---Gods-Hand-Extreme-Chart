@@ -192,7 +192,6 @@ struct RangeGroup {
 struct DecodedBlock {
     std::shared_ptr<const std::string> bytes;
     U rows=0;
-    U last_section=0;
     bool ordered=true;
     std::vector<RangeGroup> groups;
 
@@ -212,7 +211,6 @@ struct DecodedBlock {
             U low=std::numeric_limits<U>::max(),high=0,end=0;
             bool decimal=false;
             for(std::size_t j=0;j<width && p<raw.size();++j){
-                last_section=get32(raw,p);
                 auto size=get32(raw,p+4);p+=8;
                 check(size<=raw.size()-p,"invalid cached record length");
                 auto fields=timing_tokens(raw.substr(p,static_cast<std::size_t>(size)));
@@ -255,8 +253,9 @@ struct DecodedBlock {
     }
 };
 using Block=std::shared_ptr<DecodedBlock>;
-Block read_block(Reader& reader,std::size_t id,U budget) {
-    auto verified=reader.validated_block(id,budget);
+Block read_block(Reader& reader,std::size_t id,U budget,U* previous=nullptr) {
+    auto verified=previous ? reader.validated_block_in_order(id,budget,*previous)
+                           : reader.validated_block(id,budget);
     auto out=std::make_shared<DecodedBlock>();
     out->bytes=std::move(verified.bytes);
     out->rows=verified.count;
@@ -337,12 +336,9 @@ struct TemporalReader::Impl {
             }
             if(!fast && warm) {
                 // Keep a bounded prefix of the verified blocks for playback.
-                // Reader checks all records within the block. Check block
-                // boundaries, totals and exact index bounds before publishing.
-                auto data=read_block(reader,i,o.max_notes-total);
-                const V bytes(*data->bytes);
-                check(data->rows && data->rows<=reader.declared_notes()-total &&
-                      (first || get32(bytes,0)>=previous),"invalid global record ordering or count");
+                // Carry the last verified section into the next block. Reader
+                // checks every row before returning its immutable bytes.
+                auto data=read_block(reader,i,reader.declared_notes()-total,&previous);
                 const auto cost=prepare(data);
                 Bounds actual;
                 if(!data->groups.empty()){
@@ -352,9 +348,8 @@ struct TemporalReader::Impl {
                         if(empty || actual.end<group.end)actual.end=group.end;
                         empty=false;
                     }
-                    previous=data->last_section;
                 }else{
-                    actual=scan_bounds(bytes,previous);
+                    actual=scan_bounds(*data->bytes);
                 }
                 check(same(actual,b),"embedded temporal index mismatch");
                 b=std::move(actual);
@@ -451,11 +446,10 @@ struct TemporalReader::Impl {
     static bool same(const Bounds& a,const Bounds& b) {
         return equal(a.min,b.min) && equal(a.max,b.max) && equal(a.end,b.end);
     }
-    static Bounds scan_bounds(V bytes,U& last) {
+    static Bounds scan_bounds(V bytes) {
         Bounds actual; bool empty=true;
         std::size_t p=0;
         while(p<bytes.size()) {
-            last=get32(bytes,p);
             auto n=get32(bytes,p+4); p+=8;
             check(n<=bytes.size()-p,"invalid cached note");
             extend(actual,interval(bytes.substr(p,static_cast<std::size_t>(n))),empty);
@@ -466,8 +460,7 @@ struct TemporalReader::Impl {
     }
     void check_cached(std::size_t id,V bytes) const {
         if(verified || paged) return; // Reader verifies every visited paged block's bounds
-        U last=0;
-        check(same(scan_bounds(bytes,last),bounds[id]),"embedded temporal index mismatch");
+        check(same(scan_bounds(bytes),bounds[id]),"embedded temporal index mismatch");
     }
     bool paged_candidate(std::size_t id,const Time& begin,const Time& end,QueryMode mode) {
         if(!reader.indexed())return true;

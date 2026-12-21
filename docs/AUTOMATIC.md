@@ -49,20 +49,52 @@ Concurrent requests for the same block share the result of one in-flight load. T
 
 ## Comparing automatic playback with historical profiles
 
-For a baseline, build commit `5d756a6` and give the older profiles identical indexing, compressed metadata and block targets. Compile the current [window benchmark](../native/tests/window_benchmark.cpp) against each build separately. Use fresh output names and the same JSON input.
+Use two fresh worktrees on Linux with the [native dependencies](../native/README.md#build) installed. Run these commands from the updated repository root. Compile **this revision's benchmark source twice** so that both binaries understand the optional window argument. Only the linked library and its headers change between builds.
 
 ```sh
-old/ghx-native pack chart.json fast.ghx --profile fast --indexed --compressed-manifest --block-size 2097152
-old/ghx-native pack chart.json absolute.ghx --profile absolute --indexed --compressed-manifest --block-size 2097152
-new/ghx-native pack chart.json auto.ghx
+old=$(mktemp -d)
+git worktree add --detach "$old" 5d756a6
+for tree in "$old" "$PWD"; do
+    cmake -S "$tree/native" -B "$tree/build/native" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF
+    cmake --build "$tree/build/native" --target ghx-native
+    g++ -std=c++17 -O3 -I"$tree/native/include" "$PWD/native/tests/window_benchmark.cpp" \
+        "$tree/build/native/libghx_native.a" -lz -lzstd -lbz2 -llzma -lcrypto -pthread \
+        -o "$tree/build/native/current-window-benchmark"
+done
+"$old/build/native/ghx-native" pack chart.json fast.ghx --profile fast --indexed --compressed-manifest --block-size 2097152
+"$old/build/native/ghx-native" pack chart.json absolute.ghx --profile absolute --indexed --compressed-manifest --block-size 2097152
+build/native/ghx-native pack chart.json auto.ghx
 python ghx.py verify auto.ghx --against chart.json
-old/window-benchmark fast.ghx 0
-new/window-benchmark auto.ghx 0
+"$old/build/native/current-window-benchmark" fast.ghx 0
+build/native/current-window-benchmark auto.ghx 0
 ```
 
 Use the start of a nonempty 100 ms window in place of 0. Check that the first and combined match counts agree. Each benchmark process reports the median of seven fresh readers, including the end-to-end time from verified opening through the first query. Subsequent windows reuse each reader. These are application-level opens with the OS file cache available. A full record scan and an indexed open measure different work. Neither includes packing.
 
-Across 14 small chart exports with 5,018 notes, the complete archives took 45,767 bytes with historical fast, 16,632 bytes with historical absolute and 14,998 bytes with automatic. These results are specific to the sample. The bounded search can miss a stronger exhaustive candidate, and pack time can exceed fast. Always compare both complete sizes and timings on the target charts.
+### Measured results
+
+Linux, GCC 14.2, C++17 and `-O3` on a shared machine. Both builds read their own archives. We alternated launch order across five benchmark processes per build and chart. The first window started at the floor of the first physical note's timestamp. Both builds returned the same counts, including 450,088 occurrences across all first windows. The table sums file sizes and per-chart medians of the five reported times. Each process timed seven fresh readers. The first-window column includes full verification.
+
+| Input | Fast bytes | Absolute bytes | Auto bytes | Fast to first window (ms) | Auto to first window (ms) | Fast scan (ms) | Auto scan (ms) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 14 exports, 5,018 notes | 45,767 | 16,632 | 14,998 | 7.24 | 3.70 | 3.74 | 2.35 |
+| 3 synthetic charts, 2,048 notes each | 25,775 | 5,412 | 5,238 | 2.80 | 0.75 | 0.75 | 0.45 |
+| 300,000 chord notes | 1,213,237 | 165,077 | 162,799 | 113.43 | 59.09 | 43.42 | 42.68 |
+| 300,000 irregular notes | 1,824,089 | 532,048 | 531,772 | 131.59 | 74.55 | 60.26 | 53.02 |
+| 300,000 identical notes | 32,599 | 512 | 457 | 96.54 | 30.94 | 16.64 | 14.30 |
+| 300,000 mixed notes | 55,650 | 899 | 845 | 277.14 | 106.54 | 19.77 | 17.17 |
+| 300,000 regular notes | 1,002,661 | 637 | 636 | 129.42 | 41.69 | 32.82 | 23.91 |
+| **22 charts, 1,511,162 notes** | **4,199,778** | **721,217** | **716,745** | **758.17** | **317.26** | **177.39** | **153.89** |
+
+Automatic was smaller than absolute and reached the first window sooner than fast on each chart in this run. The file size margin ranged down to one byte. Full scans were faster on 21 charts. The Godshand Infernal export took 0.402 ms per scan versus 0.376 ms for fast. Timings vary with load, particularly for sub-millisecond scans. The bounded search can miss a stronger exhaustive candidate. Packing can take longer than fast. These observations apply to the measured charts and builds.
+
+The [fixture recipe](#reproduce-the-synthetic-inputs) covers the large irregular, chord and regular cases. The identical case stores `[100,2,0]` 300,000 times. The mixed case stores 75,000 sets of four individual arrays in this order, preserving the displayed decimal spellings.
+
+```json
+[[100,2,0],[100,1,1.2,"Hurt Note"],[4.013,1,10],[-0.0012,0,1E+1]]
+```
+
+Both use the same outer song metadata as the regular example. These highly repetitive inputs illustrate an extreme case and cannot predict compression on unrelated charts.
 
 ## Earlier measurements
 

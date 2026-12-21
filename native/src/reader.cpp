@@ -809,55 +809,72 @@ Reader::Frame Reader::read_frame(std::size_t index,U budget) {
     return Frame{h.codec,h.count,h.raw_size,std::move(h.checksum),std::move(packed)};
 }
 U Reader::visit_block(std::size_t index,const NoteVisitor& visitor,U budget) {
+    U previous=0;
+    return visit_ordered_block(index,visitor,budget,previous);
+}
+U Reader::visit_ordered_block(std::size_t index,const NoteVisitor& visitor,U budget,U& previous_section) {
     auto frame=read_frame(index,budget);
     auto codec=frame.codec;auto count=frame.count;auto raw=frame.raw_size;
     auto& packed=frame.packed;auto& checksum=frame.checksum;
     // Cache only identical compressed bytes with the same codec and extent.
     // Keep a local owning reference so a reentrant visitor cannot invalidate data.
     auto bytes=decoded_window_;
+    std::size_t integer_rows=0;
     if(!bytes || codec!=decoded_codec_ || raw!=decoded_size_ || packed!=decoded_packed_){
-        auto expanded=codec==27?decode_trained(packed,static_cast<std::size_t>(raw),models_):decode_block(codec,packed,static_cast<std::size_t>(raw));
+        auto expanded=codec==27 ? decode_trained(packed,static_cast<std::size_t>(raw),models_)
+            : detail::decode_for_reader(codec,packed,static_cast<std::size_t>(raw),integer_rows);
         bytes=std::make_shared<const std::string>(std::move(expanded));
     }
     hash(*bytes,checksum);
     decoded_codec_=codec;decoded_size_=static_cast<std::size_t>(raw);
     decoded_packed_=std::move(packed);decoded_window_=bytes;
-    V data(*bytes); std::size_t pos=0; U found=0,previous=0;
+    if(integer_rows){
+        // The decoder consumed and framed each triple and checked the exact
+        // output extent. Verify the cross-block constraints even if no
+        // visitor needs a second pass over the already checked row bytes.
+        check(integer_rows==count && count<=budget && previous_section==0 && section_has_notes(0),
+              "integer block count, section or ordering mismatch");
+        if(!visitor && revision_<=2)return count;
+    }
+    V data(*bytes); std::size_t pos=0; U found=0,previous=previous_section;
     while(pos<data.size()) {
         check(data.size()-pos>=8,"truncated note record");
         U section=le(data,pos,4), n=le(data,pos+4,4); pos+=8;
-        check(section<sections() && section_has_notes(section) &&
-              (!found || section>=previous) && n>0 && n<=max_note && n<=data.size()-pos,
-              "invalid note record");
+        // The same check covers transitions both within and between blocks.
+        check(section>=previous && n>0 && n<=max_note && n<=data.size()-pos,"invalid note record");
+        if(!found || section!=previous)check(section_has_notes(section),"invalid note section");
         check(++found<=count && found<=budget,"actual note count exceeds declaration");
         auto note=data.substr(pos,static_cast<std::size_t>(n)); pos+=static_cast<std::size_t>(n);
-        validate_note_json(note);
+        // Exact integer triples are already shape-checked as they are
+        // formatted. Every stored or literal note still needs the parser.
+        if(!integer_rows)validate_note_json(note);
         if(visitor) visitor(NoteRecord{static_cast<std::uint32_t>(section),note});
         previous=section;
     }
     check(found==count,"actual block count differs from declaration");
     if(revision_>=3 && indexed())compare_temporal_bounds(block_bounds(index),temporal_bounds(*bytes));
+    previous_section=previous;
     return found;
 }
 Reader::ValidatedBlock Reader::validated_block(std::size_t index,U budget) {
+    U previous=0;
+    return validated_block_in_order(index,budget,previous);
+}
+Reader::ValidatedBlock Reader::validated_block_in_order(std::size_t index,U budget,U& previous) {
     // With no visitor the decode window cannot be replaced by re-entry.
     // Return its owning reference only after all frame and record checks.
-    auto count=visit_block(index,{},budget);
+    auto count=visit_ordered_block(index,{},budget,previous);
     return {decoded_window_,count};
 }
 U Reader::visit_all(const NoteVisitor& visitor,U budget) {
     check(!trusted_directory_,"full validation requires authenticated directories");
     check(total_<=budget,"declared note count exceeds budget");
     validate_sections();
-    U count=0,previous=0; bool first=true;
-    for(std::size_t i=0;i<blocks();++i) {
-        visit_block(i,[&](const NoteRecord& note) {
-            check((first || note.section>=previous) && count<total_ && count<budget,
-                  "global note count or ordering mismatch");
-            ++count; first=false; previous=note.section;
-            if(visitor) visitor(note);
-        },budget-count);
-    }
+    // Frame and row counts must both fit the remaining global total.
+    // Forward the caller's visitor directly, including an empty visitor.
+    U count=0,previous=0;
+    for(std::size_t i=0;i<blocks();++i)
+        count+=visit_ordered_block(i,visitor,total_-count,previous);
     check(count==total_,"actual global count differs from declaration"); return count;
 }
 U Reader::visit_all_parallel(const NoteVisitor& visitor,U budget,unsigned workers,std::size_t byte_budget) {

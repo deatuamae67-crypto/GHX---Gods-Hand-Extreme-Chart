@@ -4,6 +4,7 @@
 #include "raw_lzma.hpp"
 #include "context_model.hpp"
 #include "ghx/codec.hpp"
+#include "note_shape.hpp"
 #include "ghx/binary_entropy_research.hpp"
 #include "ieee.hpp"
 #include <algorithm>
@@ -301,6 +302,18 @@ S record_dictionary(V data,std::size_t expected){
         auto key=cur.take(static_cast<std::size_t>(len));check(unique.insert(key).second,"duplicate dictionary entry");
         entries.push_back(key);
     }
+    if(!mode){
+        // Joint entries already have exactly the space for a serialized
+        // record. Swap the length and section once, after all key checks.
+        unique.clear();
+        for(auto& key:entries){
+            auto record=body.data()+(key.data()-body.data())-4;
+            std::copy_n(key.data(),4,record);
+            const auto size=key.size()-4;
+            for(unsigned j=0;j<4;++j)record[4+j]=char((size>>(8*j))&255);
+            key=V(record,key.size()+4);
+        }
+    }
     V sections=mode==1?cur.take(static_cast<std::size_t>(rows*4)):V{};
     unsigned w=1;while((U(1)<<w)<distinct)++w;
     auto ids=cur.take(static_cast<std::size_t>((rows*w+7)/8));check(cur.done(),"trailing dictionary bytes");
@@ -311,10 +324,12 @@ S record_dictionary(V data,std::size_t expected){
         check(id<distinct && id<=next,"invalid dictionary identifier");
         if(id==next)++next;
         auto key=entries[static_cast<std::size_t>(id)];
-        auto sec=mode==0?key.substr(0,4):sections.substr(static_cast<std::size_t>(4*i),4);
-        auto note=mode==0?key.substr(4):key;
-        check(out.size()<=expected && 8+note.size()<=expected-out.size(),"dictionary output limit");
-        out.append(sec);put32(out,note.size());out.append(note);
+        check(key.size()+(mode?8:0)<=expected-out.size(),"dictionary output limit");
+        if(mode){
+            out.append(sections.substr(static_cast<std::size_t>(4*i),4));
+            put32(out,key.size());
+        }
+        out.append(key);
     }
     check(!acc && codes.done() && next==distinct && out.size()==expected,"dictionary extent, padding or usage mismatch");
     return out;
@@ -345,7 +360,134 @@ S predictor_columns(V data,std::size_t n){
     check(out.size()==n && section.done() && tail.done() && time.cur.done() && lane.cur.done() && sustain.cur.done(),"predictor extent mismatch");
     return out;
 }
-S restore(U rows,const std::array<V,5>& views,std::size_t n,int cross=-1,bool extended=false) {
+// Common triples with integer deltas and no suffix can be reconstructed
+// without writing temporary string columns and parsing them a second time.
+// An unsupported scale, method or chunk falls back to the full decoder.
+struct IntegerField {
+    Cursor stream{};
+    unsigned order=0,method=0,width=0,bits=0,used=0;
+    I previous=0,gap=0,factor=1,limit=1000000000000000000LL;
+    bool binary=false;
+    bool init(V data,unsigned prediction,bool transformed){
+        stream={data};
+        binary=transformed;
+        order=prediction;
+        if(!binary)return !data.empty() && data[0]==0;
+        if(stream.byte()!=0 || stream.byte()!=0)return false;
+        order=stream.byte();
+        method=stream.byte();
+        const auto scale_factor=stream.var();
+        if(order>3 || (method!=0 && method!=2) || !scale_factor || scale_factor>U(limit))return false;
+        factor=static_cast<I>(scale_factor);
+        limit/=factor;
+        return true;
+    }
+    bool byte_plane(std::size_t rows) const {
+        if(!binary || method!=2 || factor!=1 ||
+           stream.data.size()-stream.pos!=rows+(rows+127)/128)return false;
+        for(auto p=stream.pos;p<stream.data.size();p+=129)
+            if(stream.data[p]!=1)return false;
+        return true;
+    }
+    I next_byte(std::size_t row){
+        // The entire extent and each chunk width were checked before the
+        // loop. With at most max_block/8 steps, even accumulating signed
+        // second differences of a byte stays below 10^15 in magnitude.
+        auto b=static_cast<unsigned char>(stream.data[stream.pos+1+row+row/128]);
+        I value=order==3 ? (previous^I(b)) :
+            signed_var(b)+(order==0?0:order==1?previous:previous+gap);
+        gap=value-previous;
+        previous=value;
+        return value;
+    }
+    bool next(std::size_t row,I& number){
+        U residual;
+        if(!binary){
+            if(stream.byte()!=0)return false;
+            residual=stream.var();
+        }else{
+            if(row%128==0){
+                check(bits==0,"nonzero integer plane padding");
+                used=0;
+                width=stream.byte();
+                if(method==2)width*=8;
+                if(width>8)return false;
+            }
+            if(width==8)residual=stream.byte();
+            else{
+                if(used<width){bits|=stream.byte()<<used;used+=8;}
+                residual=bits&((1u<<width)-1);
+                bits>>=width;used-=width;
+            }
+        }
+        // XOR starts at zero and consumes at most one byte per residual.
+        I value=order==3 ? (previous^I(residual)) :
+            add(order==0?0:order==1?previous:previous+gap,signed_var(residual));
+        check(value>=-limit && value<=limit,"integer coefficient out of bounds");
+        gap=value-previous;
+        previous=value;
+        number=value*factor;
+        return true;
+    }
+};
+template<bool byte_planes>
+S integer_rows(std::array<IntegerField,3>& fields,std::size_t rows,std::size_t expected,U expanded){
+    // One scratch record of slack allows direct formatting even on a
+    // malformed final extent. Three signed integers need at most 64 bytes.
+    S out(expected+64,'\0');
+    std::size_t offset=0;
+    for(std::size_t row=0;row<rows;++row){
+        check(expected-offset>=8,"short integer record header");
+        auto note=out.data()+offset+8;
+        auto dest=note;
+        *dest++='[';
+        for(auto& field:fields){
+            I value;
+            if constexpr(byte_planes)value=field.next_byte(row);
+            else if(!field.next(row,value))return {};
+            auto begin=dest;
+            if(value>=0 && value<10)*dest++=char('0'+value);
+            else{
+                auto number=std::to_chars(dest,note+64,value);
+                check(number.ec==std::errc{},"integer spelling overflow");
+                dest=number.ptr;
+            }
+            // In the full decoder each binary token becomes a literal
+            // with a tag and a one-byte length. Preserve that same cap.
+            if(field.binary)expanded+=2+static_cast<std::size_t>(dest-begin);
+            *dest++=',';
+        }
+        dest[-1]=']';
+        const auto size=static_cast<std::size_t>(dest-note);
+        check(size+8<=expected-offset && expanded<=max_block,"integer record extent");
+        // Section zero, a one-byte length and three high zero bytes.
+        out[offset+4]=static_cast<char>(size);
+        offset+=8+size;
+    }
+    if constexpr(!byte_planes){
+        for(const auto& field:fields)
+            check(field.stream.done() && !field.bits,"trailing integer data or padding");
+    }
+    check(offset==expected,"integer output extent");
+    out.resize(expected);
+    return out;
+}
+S integer_triples(const std::array<V,5>& columns,std::size_t rows,std::size_t expected,
+                  std::array<bool,3> binary={}) {
+    if(rows<128 || columns[0].size()!=rows || columns[4].size()!=rows ||
+       columns[0].find_first_not_of('\0')!=V::npos || columns[4].find_first_not_of('\0')!=V::npos)
+        return {};
+    std::array<IntegerField,3> fields{};
+    U expanded=24+2*rows;
+    for(unsigned i=0;i<3;++i){
+        if(!fields[i].init(columns[i+1],2-i,binary[i]))return {};
+        if(!binary[i])expanded+=columns[i+1].size();
+    }
+    if(std::all_of(fields.begin(),fields.end(),[&](const auto& f){return f.byte_plane(rows);}))
+        return integer_rows<true>(fields,rows,expected,expanded);
+    return integer_rows<false>(fields,rows,expected,expanded);
+}
+S restore(U rows,const std::array<V,5>& views,std::size_t n,int cross=-1,bool extended=false,std::size_t* integers=nullptr) {
     check(rows>0 && rows<=n/8,"invalid row count");
     std::array<Cursor,5> c{};
     U total=24;
@@ -353,6 +495,13 @@ S restore(U rows,const std::array<V,5>& views,std::size_t n,int cross=-1,bool ex
         check(views[i].size()>=rows,"short column"); c[i]={views[i]}; total+=views[i].size();
     }
     check(total<=max_block,"oversized columns");
+    if(cross<0){
+        auto direct=integer_triples(views,static_cast<std::size_t>(rows),n);
+        if(!direct.empty()){
+            if(integers)*integers=static_cast<std::size_t>(rows);
+            return direct;
+        }
+    }
     Predictor t{2}, l{1}, s{0};
     // Ordinary columns do not need the per-lane predictor tables.
     const unsigned contexts=cross<0?0u:extended?256u:16u;
@@ -396,12 +545,12 @@ S restore(U rows,const std::array<V,5>& views,std::size_t n,int cross=-1,bool ex
     for(auto& stream:c) check(stream.done(),"trailing column data");
     check(written==n,"restored size mismatch"); return out;
 }
-S restore_filtered(V data,std::size_t n) {
+S restore_filtered(V data,std::size_t n,std::size_t& integers) {
     Cursor c{data}; U rows=c.little(4); std::array<U,5> sizes{};
     for(auto& size:sizes) size=c.little(4);
     std::array<V,5> views{};
     for(unsigned i=0;i<5;++i) views[i]=c.take(std::size_t(sizes[i]));
-    check(c.done(),"trailing filtered data"); return restore(rows,views,n);
+    check(c.done(),"trailing filtered data"); return restore(rows,views,n,-1,false,&integers);
 }
 S dictionary(V data,U rows,std::size_t n) {
     Cursor c{data}; U count=c.var();
@@ -627,67 +776,7 @@ S preset_rans(V data,std::size_t n) {
     }
     check(c.done() && state==low,"invalid preset termination");return out;
 }
-// Fuse the common one-byte integer planes with row reconstruction. A
-// different header or width falls back to the full binary numeric decoder.
-// Every lane, timestamp and hold still consumes its own residual.
-S integer_planes(const std::array<S,5>& columns,std::size_t rows,std::size_t expected) {
-    if(rows<128 || columns[0].size()!=rows || columns[4].size()!=rows ||
-       columns[0].find_first_not_of('\0')!=S::npos || columns[4].find_first_not_of('\0')!=S::npos)
-        return {};
-    struct Plane {
-        V bytes;
-        unsigned order=0;
-        I previous=0,gap=0;
-        I next(){
-            const unsigned b=static_cast<unsigned char>(bytes.front());
-            bytes.remove_prefix(1);
-            // At most max_block/8 steps, with signed deltas in [-128,127].
-            // Even second differences stay below 10^15 in magnitude.
-            I value=order==3 ? (previous^I(b)) :
-                signed_var(b)+(order==0?0:order==1?previous:previous+gap);
-            gap=value-previous;
-            previous=value;
-            return value;
-        }
-    };
-    std::array<Plane,3> planes{};
-    for(unsigned i=0;i<3;++i){
-        V data=columns[i+1];
-        if(data.size()!=5+rows+(rows+127)/128 || data[0] || data[1] ||
-           static_cast<unsigned char>(data[2])>3 || data[3]!=2 || data[4]!=1)return {};
-        planes[i].order=static_cast<unsigned char>(data[2]);
-        planes[i].bytes=data.substr(5);
-    }
-    S out(expected,'\0');
-    std::size_t offset=0;
-    for(std::size_t i=0;i<rows;++i){
-        if(i%128==0)for(auto& plane:planes){
-            if(plane.bytes.front()!=1)return {};
-            plane.bytes.remove_prefix(1);
-        }
-        char note[64];
-        auto dest=note;
-        *dest++='[';
-        for(auto& plane:planes){
-            auto number=std::to_chars(dest,note+sizeof note,plane.next());
-            check(number.ec==std::errc{},"integer plane spelling overflow");
-            dest=number.ptr;
-            *dest++=',';
-        }
-        dest[-1]=']';
-        const auto size=static_cast<std::size_t>(dest-note);
-        check(size+8<=expected-offset,"integer plane record extent");
-        // Section zero, a one-byte length and three high zero bytes.
-        out[offset+4]=static_cast<char>(size);
-        std::copy(note,dest,out.data()+offset+8);
-        offset+=8+size;
-    }
-    // With empty tails and section zero, the ordinary expanded columns
-    // use exactly 24 + expected - 4*rows bytes, within the same bound.
-    check(offset==expected,"integer plane output extent");
-    return out;
-}
-S binary_columns(V data,std::size_t n,unsigned max_mode=1,bool high=false,bool compact=false,bool patched=false,bool compact_header=false,bool preset=false) {
+S binary_columns(V data,std::size_t n,std::size_t& integers,unsigned max_mode=1,bool high=false,bool compact=false,bool patched=false,bool compact_header=false,bool preset=false) {
     Cursor c{data};U rows=c.var();
     check(rows>0 && rows<=n/8,"invalid binary row count");
     struct Entry {unsigned mode,codec;U length,stored;};
@@ -714,9 +803,10 @@ S binary_columns(V data,std::size_t n,unsigned max_mode=1,bool high=false,bool c
     std::array<S,5> columns;std::array<V,5> views;U total=24;
     // Buffer the transformed streams together only for the bounded
     // five-column shape. Other streams expand one at a time as before.
-    bool planes=rows>=128 && entries[0].length==rows && entries[4].length==rows;
-    for(unsigned i=1;i<=3;++i)
-        planes=planes && entries[i].mode==1 && entries[i].length==5+rows+(rows+127)/128;
+    U size=0;
+    for(const auto& e:entries)size+=e.length;
+    bool planes=rows>=128 && size<=max_block && entries[0].length==rows && entries[4].length==rows;
+    for(unsigned i=1;i<=3;++i)planes=planes && entries[i].mode<=1;
     auto expand=[&](unsigned i){
         auto mode=entries[i].mode;
         auto& raw=columns[i];
@@ -730,12 +820,14 @@ S binary_columns(V data,std::size_t n,unsigned max_mode=1,bool high=false,bool c
         auto e=entries[i];
         auto payload=c.take(static_cast<std::size_t>(e.stored));
         columns[i]=e.codec==20?high_context(payload,static_cast<std::size_t>(e.length)):e.codec==21?raw_lzma(payload,static_cast<std::size_t>(e.length)):e.codec==26?preset_rans(payload,static_cast<std::size_t>(e.length)):decode_block(e.codec,payload,static_cast<std::size_t>(e.length));
-        if(!planes)expand(i);
+        if(planes)views[i]=columns[i];
+        else expand(i);
     }
     check(c.done(),"trailing binary directory");
     if(planes){
-        auto direct=integer_planes(columns,static_cast<std::size_t>(rows),n);
-        if(!direct.empty())return direct;
+        auto direct=integer_triples(views,static_cast<std::size_t>(rows),n,
+            {entries[1].mode==1,entries[2].mode==1,entries[3].mode==1});
+        if(!direct.empty()){integers=static_cast<std::size_t>(rows);return direct;}
         for(unsigned i=0;i<5;++i)expand(i);
     }
     return restore(rows,views,n);
@@ -788,29 +880,36 @@ std::string decode_trained(V data,std::size_t expected,const ModelBank& models) 
     check(c.done(),"trailing trained payload");return restore(rows,views,expected);
 }
 std::string decode_block(unsigned codec,V data,std::size_t expected) {
+    std::size_t integers=0;
+    return detail::decode_for_reader(codec,data,expected,integers);
+}
+std::string detail::decode_for_reader(unsigned codec,V data,std::size_t expected,std::size_t& integers) {
+    // The marker is local to this decode. A compressed child or a stored
+    // header cannot certify the shape of the outer records.
+    integers=0;
     check(expected>0 && expected<=max_block && !data.empty() && data.size()<=max_block,"invalid block bounds");
     switch(codec) {
         case 0: case 1: case 2: case 3: case 7: return standard(codec,data,expected);
         case 9: return rans(data,expected);
-        case 12: return context(data,expected);
+        case 12: return ghx::context(data,expected);
         case 13: return arithmetic(data,expected);
-        case 16: return binary_columns(data,expected);
-        case 17: return binary_columns(data,expected,2);
-        case 18: return binary_columns(data,expected,3);
+        case 16: return binary_columns(data,expected,integers);
+        case 17: return binary_columns(data,expected,integers,2);
+        case 18: return binary_columns(data,expected,integers,3);
         case 19: return cross_columns(data,expected);
-        case 20: return binary_columns(data,expected,3,true);
+        case 20: return binary_columns(data,expected,integers,3,true);
         case 21: {
             Cursor c{data};auto mode=c.byte();
             if(mode==0)return raw_lzma(c.take(data.size()-c.pos),expected);
             check(mode==1,"invalid raw LZMA2 mode");
             auto size=c.little(4);check(size>=24 && size<=max_block,"invalid filtered LZMA2 size");
-            return restore_filtered(raw_lzma(c.take(data.size()-c.pos),std::size_t(size)),expected);
+            return restore_filtered(raw_lzma(c.take(data.size()-c.pos),std::size_t(size)),expected,integers);
         }
-        case 22: return binary_columns(data,expected,3,true,true);
-        case 23: return binary_columns(data,expected,3,true,true,true);
-        case 24: return binary_columns(data,expected,3,true,true,true,true);
+        case 22: return binary_columns(data,expected,integers,3,true,true);
+        case 23: return binary_columns(data,expected,integers,3,true,true,true);
+        case 24: return binary_columns(data,expected,integers,3,true,true,true,true);
         case 25: return cross_columns(data,expected,true);
-        case 26: return binary_columns(data,expected,3,true,true,true,true,true);
+        case 26: return binary_columns(data,expected,integers,3,true,true,true,true,true);
         case 30: return predictor_columns(data,expected);
         case 35: return record_dictionary(data,expected);
         case 40: return research::decode_binary_entropy(data,expected);
@@ -819,7 +918,7 @@ std::string decode_block(unsigned codec,V data,std::size_t expected) {
             Cursor c{data}; auto size=c.little(4);
             check(size>=24 && size<=max_block,"invalid filtered size");
             unsigned base=codec<=6?codec-3:codec-1;
-            return restore_filtered(decode_block(base,c.take(data.size()-c.pos),std::size_t(size)),expected);
+            return restore_filtered(decode_block(base,c.take(data.size()-c.pos),std::size_t(size)),expected,integers);
         }
         default: throw std::runtime_error("unknown codec");
     }
