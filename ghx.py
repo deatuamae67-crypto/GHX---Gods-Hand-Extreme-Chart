@@ -306,6 +306,16 @@ def _automatic(raw):
                     best = shorter(best, 21, compact(data, preset=6 | lzma.PRESET_EXTREME))
         return best
 
+    def refine_time(data, codec, packed):
+        # Try the slower search only on the winner of the timestamp transforms.
+        if codec == 7 and 16 << 10 < len(data) <= 512 << 10 and 1024 <= len(packed) < len(data) // 3:
+            codec, packed = shorter((codec, packed), 7, zstandard(data, 19))
+            if len(data) >= 64 << 10 and len(packed) >= 4096:
+                candidate = compact(data, preset=6 | lzma.PRESET_EXTREME)
+                if len(candidate) + len(candidate) // 20 < len(packed):
+                    return 21, candidate
+        return codec, packed
+
     def shorter(best, codec, payload):
         return (codec, payload) if best is None or len(payload) < len(best[1]) else best
 
@@ -339,10 +349,14 @@ def _automatic(raw):
                     best = shorter(best, 21, b"\1" + prefix + compact(data, preset=3))
                 rows = ghx_columns.HEAD.unpack_from(data)[0]
                 if len(raw) <= AUTO_BLOCK and rows <= 131072 and len(best[1]) > 96:
-                    directory = ghx_binary.encode(raw, data, column, patched=True, quick=True)
+                    directory = ghx_binary.encode(raw, data, column, patched=True, quick=True,
+                                                  refine_time=refine_time)
                     binary = ghx_binary.compact_directory(directory)
                     if rows <= 4096 or best[0] == 21 or len(binary) + len(binary) // 20 < len(best[1]):
                         best = shorter(best, 24, binary)
+            if (best[0] == 8 and 16 << 10 < len(data) <= 1 << 20 and
+                    512 <= len(best[1]) < len(data) // 8):
+                best = shorter(best, 8, prefix + zstandard(data, 19))
 
     if (32 << 10 <= len(raw) <= AUTO_BLOCK and
             (len(direct[1]) <= len(raw) // 512 or (best and len(best[1]) <= len(raw) // 512))):

@@ -296,8 +296,8 @@ def main():
             payload = ghx.ghx_record_dictionary.OUTER.pack(mode, 0, len(body)) + body
             path.write_bytes(archive([(35, raw, payload, 2)]))
             run("validate", path, ok=False)
-        # Only triples built entirely from bounded integers can use the
-        # decoder's shape guarantee. A late literal still requires parsing.
+        # Only section-zero triples built entirely from bounded integers
+        # can skip the frame scan. A late literal still requires parsing.
         def filtered_block(last):
             note=b"[7,2,0]"
             raw=(ghx.RECORD.pack(0,len(note))+note)*128+ghx.RECORD.pack(0,len(last))+last
@@ -321,6 +321,35 @@ def main():
         for last in (b"[true,1,0]",b"[1,0.5,0]",b"[7,2,invalid]"):
             path.write_bytes(archive([integer,filtered_block(last)]))
             run("validate",path,ok=False)
+        # Expanded binary timestamps are generated numeric tokens. They
+        # cannot certify the lane, duration, suffix or section transitions.
+        def decimal_block(last, section=1):
+            tap = b"[7.25,2,0,null]"
+            raw = (ghx.RECORD.pack(1,len(tap))+tap)*128 + ghx.RECORD.pack(section,len(last))+last
+            numeric = next(ghx_binary.numeric_candidates([b"7.25"]*129))
+            payload = ghx_binary.compact_directory(forced(raw,numeric))
+            assert ghx.decompress(24,payload,len(raw)) == raw
+            return (24,raw,payload,129)
+        decimal = decimal_block(b"[7.25,-2,1.50,0]")
+        path.write_bytes(archive([decimal,decimal]))
+        assert run("records",path) == decimal[1]*2
+        for last in (b"[7.25,true,0]",b"[7.25,0.0,0]",b"[7.25,0,true]",b"[7.25,0,0,nullx]"):
+            path.write_bytes(archive([decimal_block(last)]))
+            run("validate",path,ok=False)
+        for wrong in (archive([decimal],section_count=1),
+                      archive([decimal_block(b"[7.25,2,0,null]",0)]),
+                      archive([(*decimal[:3],128)]),archive([(*decimal[:3],130)])):
+            path.write_bytes(wrong)
+            run("validate",path,ok=False)
+            run("records",path,ok=False)
+        # A compact directory with ordinary timestamp literals has no
+        # guarantee, even if a different column is binary.
+        invalid = filtered_block(b"[true,2,0]")[1]
+        def store(data):
+            return 0,data
+        packet = ghx_binary.encode(invalid,ghx_columns.transform(invalid),store)
+        path.write_bytes(archive([(24,invalid,ghx_binary.compact_directory(packet),129)]))
+        run("validate",path,ok=False)
         # Mixed ordinary timestamps, bit-packed lanes and scaled holds.
         # The final chunk has one occurrence and seven padding bits.
         count=129

@@ -319,7 +319,7 @@ std::vector<EditOperation> LexicalParser::edits(){
     }
     expect(']');expect('}');space();check(pos==data.size(),"trailing edit data");return result;
 }
-// Compact triples with an optional plain ASCII type. Escapes, Unicode,
+// Compact triples with an optional null, single digit or plain ASCII type. Escapes, Unicode,
 // extended metadata and unusual numbers keep the full JSON parser.
 bool compact_note(V data) {
     if(data.size()<7 || data.size()>64 || data.front()!='[' || data.back()!=']')return false;
@@ -353,6 +353,8 @@ bool compact_note(V data) {
         }
     }
     if(p==data.size()-1)return true;
+    if(data.substr(p)==",null]" ||
+       (data.size()-p==3 && data[p]==',' && data[p+1]>='0' && data[p+1]<='9'))return true;
     if(data.size()-p<4 || data[p]!=',' || data[p+1]!='"' || data[data.size()-2]!='"')return false;
     for(p+=2;p<data.size()-2;++p){
         const auto c=static_cast<unsigned char>(data[p]);
@@ -819,20 +821,20 @@ U Reader::visit_ordered_block(std::size_t index,const NoteVisitor& visitor,U bud
     // Cache only identical compressed bytes with the same codec and extent.
     // Keep a local owning reference so a reentrant visitor cannot invalidate data.
     auto bytes=decoded_window_;
-    std::size_t integer_rows=0;
+    detail::DecodedShape shape;
     if(!bytes || codec!=decoded_codec_ || raw!=decoded_size_ || packed!=decoded_packed_){
         auto expanded=codec==27 ? decode_trained(packed,static_cast<std::size_t>(raw),models_)
-            : detail::decode_for_reader(codec,packed,static_cast<std::size_t>(raw),integer_rows);
+            : detail::decode_for_reader(codec,packed,static_cast<std::size_t>(raw),shape);
         bytes=std::make_shared<const std::string>(std::move(expanded));
     }
     hash(*bytes,checksum);
     decoded_codec_=codec;decoded_size_=static_cast<std::size_t>(raw);
     decoded_packed_=std::move(packed);decoded_window_=bytes;
-    if(integer_rows){
+    if(shape.integer_rows){
         // The decoder consumed and framed each triple and checked the exact
         // output extent. Verify the cross-block constraints even if no
         // visitor needs a second pass over the already checked row bytes.
-        check(integer_rows==count && count<=budget && previous_section==0 && section_has_notes(0),
+        check(shape.integer_rows==count && count<=budget && previous_section==0 && section_has_notes(0),
               "integer block count, section or ordering mismatch");
         if(!visitor && revision_<=2)return count;
     }
@@ -852,7 +854,7 @@ U Reader::visit_ordered_block(std::size_t index,const NoteVisitor& visitor,U bud
             auto& prior=checked[n%checked.size()];
             // Framing above rejects n==0. Keep empty slots explicit here too.
             if(prior.empty() || prior!=note){validate_note_json(note);prior=note;}
-        }else if(!integer_rows)validate_note_json(note);
+        }else if(!shape.generated_json)validate_note_json(note);
         if(visitor) visitor(NoteRecord{static_cast<std::uint32_t>(section),note});
         previous=section;
     }

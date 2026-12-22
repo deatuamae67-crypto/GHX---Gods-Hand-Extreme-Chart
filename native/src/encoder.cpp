@@ -724,6 +724,7 @@ S binary_encode(V raw,V filtered,unsigned max_mode=1,bool high=false,bool compac
         auto best=choose_high(data,CompressionProfile::absolute,true);
         unsigned mode=0;U length=n;
         if(i>=1 && i<=3) {
+            V selected=data;
             auto candidates=binary_candidates(tokens[i-1],patched,quick?i:0);
             std::stable_sort(candidates.begin(),candidates.end(),[](const S& a,const S& b){return a.size()<b.size();});
             // Test the four smallest transformed streams and a byte-plane candidate.
@@ -734,7 +735,19 @@ S binary_encode(V raw,V filtered,unsigned max_mode=1,bool high=false,bool compac
                 plane=plane||is_plane;patch_seen=patch_seen||is_patch;
                 auto packed=choose_high(candidate,CompressionProfile::maximum,false);
                 if(packed.payload.size()<best.payload.size()) {
-                    mode=1;length=candidate.size();best=std::move(packed);
+                    mode=1;length=candidate.size();best=std::move(packed);selected=candidate;
+                }
+            }
+            // Refine only the winning timestamp stream, while its backing
+            // candidate is still alive. Charge LZMA2 a decode cost margin.
+            if(quick && i==1 && best.codec==7 && length>(16u<<10) && length<=(512u<<10) &&
+               best.payload.size()>=1024 && best.payload.size()<length/3){
+                auto packed=zstd(selected,19);
+                if(!packed.empty() && packed.size()<best.payload.size())best.payload=std::move(packed);
+                if(length>=(64u<<10) && best.payload.size()>=4096){
+                    auto compacted=raw_lzma(selected,6u|LZMA_PRESET_EXTREME,0,0,0);
+                    if(!compacted.empty() && compacted.size()+compacted.size()/20<best.payload.size())
+                        best={21,std::move(compacted)};
                 }
             }
         }
@@ -1047,6 +1060,9 @@ static EncodedBlock automatic_block(V raw) {
                         offer(columns,24,std::move(binary));
                 }
             }
+            if(columns.codec==8 && data.size()>(16u<<10) && data.size()<=(1u<<20) &&
+               columns.payload.size()>=512 && columns.payload.size()<data.size()/8)
+                frame(8,zstd(data,19));
         }
     }
     // A symbol per physical record, including identical ones. Only try the

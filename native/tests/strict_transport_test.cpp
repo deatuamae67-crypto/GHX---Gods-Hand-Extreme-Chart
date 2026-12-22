@@ -23,6 +23,9 @@ int main(int argc, char** argv) {
         if (argc == 2 && std::string_view(argv[1]) == "triplets") {
             if (!ghx::detail::validate_shape("[0,0,0]") || !ghx::detail::validate_shape("[-1.2,-3,0.05]") ||
                 !ghx::detail::validate_shape("[1e3,1,1e-2]") ||
+                !ghx::detail::validate_shape("[120.00000000001,0,0,null]") ||
+                !ghx::detail::validate_shape("[8,1,0,9]") ||
+                ghx::detail::validate_shape("[8,1,0,10]") ||
                 !ghx::detail::validate_shape(R"([-1.2E+03,0,1e-2,"Hurt Note"])") ||
                 !ghx::detail::validate_shape(R"([1,0,2,""])") ||
                 ghx::detail::validate_shape(R"([1,0,2,"\u0041"])") ||
@@ -32,6 +35,7 @@ int main(int argc, char** argv) {
                            "[1,2,3,true]", "[1,0,3,{\"key\":[]}]"})
                 ghx::validate_note_json(v);
             for (auto v : {"[]", "[1,2,3,]", "[0,2,-]", "[1,1,0.]", "[1,2,]", "[1,2,3]x]",
+                           "[1,2,3,nullx]", "[1,2,3,nul]", "[1,2,3,01]", "[1,2,3,0x]",
                            "[01,0,0]", "[-00,0,0]", "[.2,0,1]", "[0,1.0,0]", "[1,1e2,0]",
                            "[0,0,1e]", "[0,0,1e+]", "[0,0,1e-]", "[0,0,1E--2]", "[2,0e0,1]",
                            "[1,2,3,\"]", "[1,2,3,\"a\"b\"]", "[1,2,3,\"a\nb\"]",

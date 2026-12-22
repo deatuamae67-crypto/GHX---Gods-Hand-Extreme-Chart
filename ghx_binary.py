@@ -208,7 +208,8 @@ def expand_numeric(data,count,patched=False):
     return bytes(out)
 
 
-def encode(raw,filtered,choose,ieee_candidates=None,entropy_candidates=None,patched=False,*,quick=False):
+def encode(raw,filtered,choose,ieee_candidates=None,entropy_candidates=None,patched=False,*,quick=False,
+           refine_time=None):
     count,*sizes=c.HEAD.unpack_from(filtered)
     tokens=[[] for _ in range(3)]
     p=0
@@ -248,6 +249,8 @@ def encode(raw,filtered,choose,ieee_candidates=None,entropy_candidates=None,patc
                 for candidate in entropy_candidates(tokens[i-1]):
                     if len(candidate)<len(best[3]):best=(3,0,candidate,candidate)
         mode,codec,data,packed=best
+        if i==1 and refine_time is not None:
+            codec,packed=refine_time(data,codec,packed)
         head.extend((mode,codec));c.put(head,len(data));c.put(head,len(packed))
         body.extend(packed)
     return bytes(head+body)
