@@ -134,6 +134,43 @@ class AutomaticTests(unittest.TestCase):
             self.assertEqual(ghx_binary.expand_numeric(candidate, len(tokens), True),
                              b"".join(bytes([13, len(t)]) + t for t in tokens))
 
+    @unittest.skipIf(ghx.zstd is None, "optional Zstandard module")
+    def test_refine_decimal_taps_with_bounded_search(self):
+        rng = random.Random(437)
+        raw = bytearray()
+        stamp = 0
+        for i in range(15000):
+            if i % 3 == 0:
+                stamp += rng.randrange(50, 150)
+            stamp += 1
+            note = b"[%d.%06d,%d,0,null]" % (
+                stamp // 1000, (stamp % 1000) * 1000 + i % 21, i % 4)
+            raw.extend(ghx.RECORD.pack(0, len(note)) + note)
+        raw = bytes(raw)
+        # Record the high-effort input sizes without fixing a library-specific
+        # compressed size or forcing a particular winner.
+        original = ghx.zstd.ZstdCompressor
+        sizes = []
+
+        def compressor(*args, **kwargs):
+            encoder = original(*args, **kwargs)
+            if kwargs.get("level") != 19:
+                return encoder
+
+            class RecordingEncoder:
+                def compress(self, data):
+                    sizes.append(len(data))
+                    return encoder.compress(data)
+
+            return RecordingEncoder()
+
+        with patch.object(ghx.zstd, "ZstdCompressor", side_effect=compressor):
+            codec, packet = ghx.compress(raw)
+        self.assertIn(len(sizes), (1, 2))
+        self.assertTrue(all(16 << 10 < n <= 1 << 20 for n in sizes))
+        self.assertEqual(ghx.decompress(codec, packet, len(raw)), raw)
+        self.assertEqual(validate_ghx.decode(codec, packet, len(raw)), raw)
+
     def test_large_block_without_zstandard(self):
         raw = bytearray()
         for i in range(20000):

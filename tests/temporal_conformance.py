@@ -74,6 +74,24 @@ def main():
                 if stamp<hi and (stamp>=lo or stamp+hold>lo):
                     overlap.append(row)
             assert run("overlap",wide,str(lo),str(hi))==encode_rows(overlap)
+        # Mix short integers, fixed-point taps, sustains and exponent fallback
+        # in one group. Include equal values with different scales, a partial
+        # group and fractions on either side of integer window boundaries.
+        decimals=Path(tmp)/"decimals.ghx"
+        indexed_decimals=Path(tmp)/"indexed-decimals.ghx"
+        series=[b"[9.99999999999999999999,0,0,null]",b"[10.0,1,0,0]",
+                b"[0.01,2,0]",b"[0.010,3,0]",b"[10,4,0]",b"[11.00001,5,0]"]
+        mixed=[b"[-0.001,2,0]",b"[0.02e3,1,0]",b"[3,0,18]",b"[7.25,1,2.9]",
+               b"[0.001e-2,0,0]",b"[0.00000000000000000000000000000001,2,0]"]
+        taps=[(0,n) for n in series*22+(mixed+series)*11+[b"[99.9,0,0,null]"]]
+        write(decimals,[taps])
+        ghx.add_index(decimals,indexed_decimals)
+        for lo,hi in [("0","1"),("9","10"),("10","11"),("11","20"),("20","21"),
+                      ("99","100"),("0.010","0.0101"),("9.99999999999999999999","10.0")]:
+            expected=[row for row in taps if Decimal(lo)<=timestamp(row[1])<Decimal(hi)]
+            assert run("range",indexed_decimals,lo,hi)==encode_rows(expected)
+        assert run("overlap",indexed_decimals,20,21)==encode_rows(
+            [row for row in taps if row[1] in (mixed[1],mixed[2])])
         rows=[row for group in groups for row in group]
         for fixture in (path, indexed_fixture, paged_fixture):
             requested = [11, 0, 3, 2, 1, 2, 6]

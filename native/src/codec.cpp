@@ -233,15 +233,18 @@ S context(V data,std::size_t n) {
 // Temporary storage is owned by the caller until a complete record has
 // been appended. Coefficients have at most 19 digits and scales at most 12.
 struct NumberText {
-    char text[32];
+    // Reserve room for the literal tag and its one-byte length. Even the
+    // longest bounded coefficient and its decimal point fit in 32 bytes.
+    char storage[2+32];
     V format(I value,unsigned scale) {
+        auto text=storage+2;
         if(!scale && value>=0 && value<10){
             text[0]=char('0'+value);
             return V(text,1);
         }
         char* start=text;
         if(value<0)*start++='-';
-        auto result=std::to_chars(start,text+sizeof text,value<0?-value:value);
+        auto result=std::to_chars(start,storage+sizeof storage,value<0?-value:value);
         check(result.ec==std::errc{},"numeric spelling overflow");
         char* end=result.ptr;
         if(scale){
@@ -257,6 +260,12 @@ struct NumberText {
             ++end;
         }
         return V(text,static_cast<std::size_t>(end-text));
+    }
+    V literal(I value,unsigned scale) {
+        auto token=format(value,scale);
+        storage[0]=13;
+        storage[1]=static_cast<char>(token.size());
+        return V(storage,2+token.size());
     }
 };
 struct Predictor {
@@ -635,7 +644,11 @@ S binary_numeric(V data,U rows,bool patched=false) {
     V scales=style==2?c.take(static_cast<std::size_t>((rows+1)/2)):V{};
     check(style!=2 || rows%2==0 || static_cast<unsigned char>(scales.back())<16,"nonzero scale padding");
     S out;I previous=0,gap=0;
-    out.reserve(static_cast<std::size_t>(rows)*3);
+    // Long decimal columns otherwise repeatedly copy the expanded prefix.
+    // Limit the speculative part of the reservation to the auto block target.
+    const auto minimum=static_cast<std::size_t>(rows)*3;
+    const auto estimate=static_cast<std::size_t>(rows)*(scale+10);
+    out.reserve(scale?std::max(minimum,std::min<std::size_t>(estimate,2u<<20)):minimum);
     for(U base=0;base<rows;base+=128) {
         auto n=std::min<U>(128,rows-base);unsigned width=c.byte();
         check(width<=((method==0 || method==3)?64u:method==1?63u:8u),"invalid binary width");
@@ -686,9 +699,9 @@ S binary_numeric(V data,U rows,bool patched=false) {
                 check(value%10==0,"inexact original scale");value/=10;
             }
             NumberText buffer;
-            auto token=buffer.format(value,s);
-            check(out.size()+2+token.size()<=max_block,"expanded numeric column exceeds limit");
-            out.push_back(13);put_var(out,token.size());out+=token;
+            auto literal=buffer.literal(value,s);
+            check(out.size()+literal.size()<=max_block,"expanded numeric column exceeds limit");
+            out+=literal;
         }
         check(!acc,"nonzero binary padding");
     }

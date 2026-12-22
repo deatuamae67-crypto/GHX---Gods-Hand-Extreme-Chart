@@ -319,7 +319,7 @@ std::vector<EditOperation> LexicalParser::edits(){
     }
     expect(']');expect('}');space();check(pos==data.size(),"trailing edit data");return result;
 }
-// Compact triples with an optional plain ASCII type. Escapes, Unicode,
+// Compact triples with an optional null, single digit or plain ASCII type. Escapes, Unicode,
 // extended metadata and unusual numbers keep the full JSON parser.
 bool compact_note(V data) {
     if(data.size()<7 || data.size()>64 || data.front()!='[' || data.back()!=']')return false;
@@ -353,6 +353,8 @@ bool compact_note(V data) {
         }
     }
     if(p==data.size()-1)return true;
+    if(data.substr(p)==",null]" ||
+       (data.size()-p==3 && data[p]==',' && data[p+1]>='0' && data[p+1]<='9'))return true;
     if(data.size()-p<4 || data[p]!=',' || data[p+1]!='"' || data[data.size()-2]!='"')return false;
     for(p+=2;p<data.size()-2;++p){
         const auto c=static_cast<unsigned char>(data[p]);

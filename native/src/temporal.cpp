@@ -139,6 +139,16 @@ bool short_integer(V text,U& value) {
     auto result=std::from_chars(text.data(),stop,value);
     return result.ec==std::errc{} && result.ptr==stop;
 }
+// For validated, nonnegative fixed-point stamps, the integer part is enough
+// to test membership in a half-open interval with integer endpoints.
+bool fixed_floor(V text,U& value) {
+    if(text.empty() || text.size()>32)return false;
+    const auto start=text.data(),stop=start+text.size();
+    const auto result=std::from_chars(start,stop,value);
+    if(result.ec!=std::errc{} || result.ptr-start>18)return false;
+    if(result.ptr==stop)return true;
+    return *result.ptr=='.' && result.ptr+1<stop && std::all_of(result.ptr+1,stop,digit);
+}
 std::pair<V,V> timing_tokens(V json) {
     std::size_t p=0;
     while(p<json.size() && space(json[p])) ++p;
@@ -205,6 +215,10 @@ struct DecodedBlock {
         // Accumulate short whole numbers without building three decimal
         // strings per row. Mixed groups merge both kinds of extrema.
         U low=std::numeric_limits<U>::max(),high=0,end=0;
+        // For equal integer parts, the fractional digits sort numerically.
+        // Trailing zeroes may split ties, which normalize in Time::parse.
+        using Tap=std::pair<U,V>;
+        Tap first{},last{};
         bool decimal=false;
         for(std::size_t j=0;j<width && p<raw.size();++j){
             if(j && j%RangeGroup::step==0)
@@ -220,10 +234,23 @@ struct DecodedBlock {
                 end=std::max(end,stamp+hold); // each operand has at most 18 digits
                 continue;
             }
+            if(fields.second=="0" && fixed_floor(fields.first,stamp)){
+                const Tap tap{stamp,fields.first};
+                if(first.second.empty() || tap<first)first=tap;
+                if(last.second.empty() || last<tap)last=tap;
+                continue;
+            }
             auto t=interval(fields.first,fields.second);
             if(!decimal || t.start<group.low)group.low=t.start;
             if(!decimal || group.high<t.start)group.high=t.start;
             if(!decimal || group.end<t.end)group.end=t.end;
+            decimal=true;
+        }
+        if(!first.second.empty()){
+            auto a=Time::parse(first.second),b=Time::parse(last.second);
+            if(!decimal || a<group.low)group.low=std::move(a);
+            if(!decimal || group.high<b)group.high=b;
+            if(!decimal || group.end<b)group.end=std::move(b);
             decimal=true;
         }
         if(low!=std::numeric_limits<U>::max()){
@@ -707,7 +734,7 @@ U TemporalReader::query(V start,V stop,const NoteVisitor& visitor,U budget,Query
                     // validation. A starts query needs only the first number.
                     V token=json.substr(1,json.find(',')-1);
                     U stamp;
-                    if(integers && short_integer(token,stamp)){
+                    if(integers && fixed_floor(token,stamp)){
                         if(stamp<left || stamp>=right)continue;
                     }else{
                         auto t=Time::parse(timing_tokens(json).first);
