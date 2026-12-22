@@ -44,17 +44,30 @@ Both native tools used GCC 14.2, C++17 and `-O3` on a shared Linux host. The bui
 
 | Measurement | Previous | New |
 |---|---:|---:|
-| CLI pack including process startup (s) | 7.82 | 8.92 |
-| Verified open through first 100 ms window (ms) | 293.43 | 143.20 |
-| Full record scan with no visitor (ms) | 211.84 | 108.55 |
-| Warm window query, sum of chart medians (µs) | 1074.48 | 286.56 |
-| Resident lookup by ordinal (ns per note) | 40.59 | 39.28 |
+| CLI pack including process startup (s) | 7.72 | 8.88 |
+| Verified open through first 100 ms window (ms) | 293.33 | 134.74 |
+| Full record scan with no visitor (ms) | 220.36 | 100.32 |
+| Warm window query, sum of chart medians (µs) | 1079.45 | 286.34 |
+| Resident lookup by ordinal (ns per note) | 40.74 | 38.83 |
 
 Each window process samples seven fresh readers. The first window starts at the floor of the first physical timestamp. The next 31 start one second apart on the same reader. Both builds counted 184 first-window matches and 6,178 across all windows. The ordinal process times seven batches of 100,000 pseudorandom requests after verified open. Its visitor consumes only the JSON length. [Constant-time lookup](AUTOMATIC.md#looking-up-individual-notes) requires the ordinal directory and resident data with summaries. Validation still processes the full archive.
 
-The largest gain came from `corrosion.json` (194,314 notes), where a common fourth field of `null` now passes compact validation. Its first window went from 170.79 to 46.61 ms. Stronger compression has a cost. On `Taimuresu......json`, size fell from 11,272 to 10,254 bytes while the scan went from 6.95 to 7.76 ms.
+The largest opening gain came from `corrosion.json` (194,314 notes), where most notes have a fourth field of `null`. Its first window went from 169.63 to 41.29 ms. Stronger compression has a cost. On `kuwura-seru-hard.json`, size fell from 23,847 to 19,307 bytes while the scan went from 4.55 to 5.81 ms.
 
-In a separate five-round check, all 22 earlier fixtures produced byte-identical archives (714,849 bytes). For the five large synthetic charts, total open through first window moved from 117.60 to 118.50 ms and scans from 82.67 to 80.55 ms. Sub-millisecond differences in these totals are too small to establish a trend.
+In a separate seven-round check, all 22 earlier fixtures produced byte-identical archives (714,849 bytes). For the five large synthetic charts, total open through first window moved from 117.51 to 123.14 ms and scans from 82.88 to 85.36 ms.
+
+## Historical profiles and block sizes
+
+Separate runs used the new reader on both sides, with the [existing profile comparison settings](AUTOMATIC.md#comparing-automatic-playback-with-historical-profiles). For the same 139 charts, `fast` used 3,429,034 bytes against 311,009 for automatic. In three alternating rounds the total verified open through first window was 120.14 ms for fast and 136.84 ms for automatic. Warm window medians summed to 0.287 and 0.286 ms respectively.
+
+The two largest charts were also encoded with `absolute`. This small comparison used five alternating runs per file. The times include verified opening and the first window.
+
+| Chart | Absolute bytes | Auto bytes | Absolute ms | Auto ms |
+|---|---:|---:|---:|---:|
+| corrosion.json | 18,579 | 25,518 | 69.82 | 43.87 |
+| illusory-hard-1.json | 10,504 | 11,327 | 18.57 | 17.24 |
+
+The default automatic file for `illusory-hard-1.json` reached 0.990 bits per note across 91,510 records. Separately, a block sweep with the existing `--optimize-blocks` option from 1 MiB to 2.5 MiB in steps of 128 KiB selected a target of 2,228,224 bytes for `corrosion.json`. Its archive then used 24,116 bytes, or 0.993 bits per note. The sweep does extra packing work and is excluded from all default figures. These measurements include all framing and metadata after compression. Each original note still has an individual record.
 
 ## Reproduce
 

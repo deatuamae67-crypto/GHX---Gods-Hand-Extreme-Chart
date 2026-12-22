@@ -53,6 +53,8 @@ An exact comparison of two adjacent complete groups can reuse their temporal ext
 
 The native reader recognizes an exact fourth field of `null` or a single digit in compact notes. Other extended values still pass through the general parser. For taps with zero duration and short nonnegative fixed-point timestamps, a group can retain just the lowest and highest tokens until final decimal normalization. For integer window endpoints, `a <= t < b` is equivalent to `a <= floor(t) < b`. This shortcut applies only to starts queries. Exponents, negatives, long tokens and fractional window endpoints keep the general exact comparison.
 
+For ordinary predictive columns the native decoder can establish the JSON shape during reconstruction. It checks every numeric coefficient, requires an integer lane and accepts only empty, `,null` or `,0` suffixes on this path. A timestamp reconstructed by the binary fixed-point decoder also has a known numeric spelling. Any unverified literal or other suffix restores JSON validation for the entire block. The indication exists only inside one outer decode. The reader still checks hashes, record framing, counts, section membership and ordering. The existing section-zero integer path can check framing during reconstruction.
+
 ## Looking up individual notes
 
 Ordinals count physical records from zero, across sections and blocks. Their order is independent of timestamps. Fetch several ordinals in one verified open, including duplicates, with the native CLI.

@@ -270,9 +270,11 @@ struct NumberText {
 };
 struct Predictor {
     unsigned order; std::array<I,13> last{},gap{};
+    bool has_literal=false,has_fraction=false;
     V decode(Cursor& c,NumberText& buffer) {
         unsigned scale=c.byte();
-        if(scale==13) return c.blob();
+        if(scale==13){has_literal=true;return c.blob();}
+        has_fraction|=scale!=0;
         check(scale<=12,"invalid numeric scale");
         I prediction=order==0?0:order==1?last[scale]:last[scale]+gap[scale];
         I value=add(prediction,signed_var(c.var()));
@@ -504,7 +506,8 @@ S integer_triples(const std::array<V,5>& columns,std::size_t rows,std::size_t ex
         return integer_rows<true>(fields,rows,expected,expanded);
     return integer_rows<false>(fields,rows,expected,expanded);
 }
-S restore(U rows,const std::array<V,5>& views,std::size_t n,int cross=-1,bool extended=false,std::size_t* integers=nullptr) {
+S restore(U rows,const std::array<V,5>& views,std::size_t n,int cross=-1,bool extended=false,
+          detail::DecodedShape* shape=nullptr,bool binary_time=false) {
     check(rows>0 && rows<=n/8,"invalid row count");
     std::array<Cursor,5> c{};
     U total=24;
@@ -515,7 +518,7 @@ S restore(U rows,const std::array<V,5>& views,std::size_t n,int cross=-1,bool ex
     if(cross<0){
         auto direct=integer_triples(views,static_cast<std::size_t>(rows),n);
         if(!direct.empty()){
-            if(integers)*integers=static_cast<std::size_t>(rows);
+            if(shape)*shape={static_cast<std::size_t>(rows),true};
             return direct;
         }
     }
@@ -526,11 +529,13 @@ S restore(U rows,const std::array<V,5>& views,std::size_t n,int cross=-1,bool ex
     unsigned prior=0;
     for(unsigned j=0;j<contexts;++j){times[j].order=1+(cross&1);sustains[j].order=(cross>>1)&1;}
     S out(n,'\0'); std::size_t written=0; I section=0;
+    bool plain_tail=true;
     for(U i=0;i<rows;++i) {
         section=add(section,signed_var(c[0].var()));
         check(section>=0 && U(section)<=0xffffffffu,"invalid section");
         auto tail=c[4].blob();
         check(tail.empty() || tail.front()==',',"invalid suffix");
+        plain_tail=plain_tail && (tail.empty() || tail==",null" || tail==",0");
         NumberText stamp,key,hold;
         auto lane=l.decode(c[2],key);
         unsigned ctx=0;
@@ -560,14 +565,21 @@ S restore(U rows,const std::array<V,5>& views,std::size_t n,int cross=-1,bool ex
         written+=8+size;
     }
     for(auto& stream:c) check(stream.done(),"trailing column data");
-    check(written==n,"restored size mismatch"); return out;
+    check(written==n,"restored size mismatch");
+    // All nonliteral fields came from range-checked coefficients. A packed
+    // timestamp column also creates its own literals in binary_numeric().
+    // One unproven field anywhere sends the whole block to JSON validation.
+    if(shape && cross<0)
+        shape->generated_json=plain_tail && !l.has_literal && !l.has_fraction &&
+                              !s.has_literal && (!t.has_literal || binary_time);
+    return out;
 }
-S restore_filtered(V data,std::size_t n,std::size_t& integers) {
+S restore_filtered(V data,std::size_t n,detail::DecodedShape& shape) {
     Cursor c{data}; U rows=c.little(4); std::array<U,5> sizes{};
     for(auto& size:sizes) size=c.little(4);
     std::array<V,5> views{};
     for(unsigned i=0;i<5;++i) views[i]=c.take(std::size_t(sizes[i]));
-    check(c.done(),"trailing filtered data"); return restore(rows,views,n,-1,false,&integers);
+    check(c.done(),"trailing filtered data"); return restore(rows,views,n,-1,false,&shape);
 }
 S dictionary(V data,U rows,std::size_t n) {
     Cursor c{data}; U count=c.var();
@@ -796,7 +808,7 @@ S preset_rans(V data,std::size_t n) {
     }
     check(c.done() && state==low,"invalid preset termination");return out;
 }
-S binary_columns(V data,std::size_t n,std::size_t& integers,unsigned max_mode=1,bool high=false,bool compact=false,bool patched=false,bool compact_header=false,bool preset=false) {
+S binary_columns(V data,std::size_t n,detail::DecodedShape& shape,unsigned max_mode=1,bool high=false,bool compact=false,bool patched=false,bool compact_header=false,bool preset=false) {
     Cursor c{data};U rows=c.var();
     check(rows>0 && rows<=n/8,"invalid binary row count");
     struct Entry {unsigned mode,codec;U length,stored;};
@@ -847,12 +859,14 @@ S binary_columns(V data,std::size_t n,std::size_t& integers,unsigned max_mode=1,
     if(planes){
         auto direct=integer_triples(views,static_cast<std::size_t>(rows),n,
             {entries[1].mode==1,entries[2].mode==1,entries[3].mode==1});
-        if(!direct.empty()){integers=static_cast<std::size_t>(rows);return direct;}
+        if(!direct.empty()){shape={static_cast<std::size_t>(rows),true};return direct;}
         // Declining the integer fast path is not a format rejection.
         // The general packed decoder handles all widths from 0 to 64.
         for(unsigned i=0;i<5;++i)expand(i);
     }
-    return restore(rows,views,n);
+    // Only mode 1 runs the checked integer/fixed-point expander. Mode 0
+    // may carry arbitrary literal bytes even when another field is packed.
+    return restore(rows,views,n,-1,false,&shape,entries[1].mode==1);
 }
 S cross_columns(V data,std::size_t n,bool extended=false) {
     Cursor c{data};unsigned mode=c.byte();U rows=c.var(),total=24;
@@ -902,36 +916,36 @@ std::string decode_trained(V data,std::size_t expected,const ModelBank& models) 
     check(c.done(),"trailing trained payload");return restore(rows,views,expected);
 }
 std::string decode_block(unsigned codec,V data,std::size_t expected) {
-    std::size_t integers=0;
-    return detail::decode_for_reader(codec,data,expected,integers);
+    detail::DecodedShape shape;
+    return detail::decode_for_reader(codec,data,expected,shape);
 }
-std::string detail::decode_for_reader(unsigned codec,V data,std::size_t expected,std::size_t& integers) {
+std::string detail::decode_for_reader(unsigned codec,V data,std::size_t expected,detail::DecodedShape& shape) {
     // The marker is local to this decode. A compressed child or a stored
     // header cannot certify the shape of the outer records.
-    integers=0;
+    shape={};
     check(expected>0 && expected<=max_block && !data.empty() && data.size()<=max_block,"invalid block bounds");
     switch(codec) {
         case 0: case 1: case 2: case 3: case 7: return standard(codec,data,expected);
         case 9: return rans(data,expected);
         case 12: return ghx::context(data,expected);
         case 13: return arithmetic(data,expected);
-        case 16: return binary_columns(data,expected,integers);
-        case 17: return binary_columns(data,expected,integers,2);
-        case 18: return binary_columns(data,expected,integers,3);
+        case 16: return binary_columns(data,expected,shape);
+        case 17: return binary_columns(data,expected,shape,2);
+        case 18: return binary_columns(data,expected,shape,3);
         case 19: return cross_columns(data,expected);
-        case 20: return binary_columns(data,expected,integers,3,true);
+        case 20: return binary_columns(data,expected,shape,3,true);
         case 21: {
             Cursor c{data};auto mode=c.byte();
             if(mode==0)return raw_lzma(c.take(data.size()-c.pos),expected);
             check(mode==1,"invalid raw LZMA2 mode");
             auto size=c.little(4);check(size>=24 && size<=max_block,"invalid filtered LZMA2 size");
-            return restore_filtered(raw_lzma(c.take(data.size()-c.pos),std::size_t(size)),expected,integers);
+            return restore_filtered(raw_lzma(c.take(data.size()-c.pos),std::size_t(size)),expected,shape);
         }
-        case 22: return binary_columns(data,expected,integers,3,true,true);
-        case 23: return binary_columns(data,expected,integers,3,true,true,true);
-        case 24: return binary_columns(data,expected,integers,3,true,true,true,true);
+        case 22: return binary_columns(data,expected,shape,3,true,true);
+        case 23: return binary_columns(data,expected,shape,3,true,true,true);
+        case 24: return binary_columns(data,expected,shape,3,true,true,true,true);
         case 25: return cross_columns(data,expected,true);
-        case 26: return binary_columns(data,expected,integers,3,true,true,true,true,true);
+        case 26: return binary_columns(data,expected,shape,3,true,true,true,true,true);
         case 30: return predictor_columns(data,expected);
         case 35: return record_dictionary(data,expected);
         case 40: return research::decode_binary_entropy(data,expected);
@@ -940,7 +954,7 @@ std::string detail::decode_for_reader(unsigned codec,V data,std::size_t expected
             Cursor c{data}; auto size=c.little(4);
             check(size>=24 && size<=max_block,"invalid filtered size");
             unsigned base=codec<=6?codec-3:codec-1;
-            return restore_filtered(decode_block(base,c.take(data.size()-c.pos),std::size_t(size)),expected,integers);
+            return restore_filtered(decode_block(base,c.take(data.size()-c.pos),std::size_t(size)),expected,shape);
         }
         default: throw std::runtime_error("unknown codec");
     }
