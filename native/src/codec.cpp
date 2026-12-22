@@ -383,10 +383,12 @@ struct IntegerField {
         return true;
     }
     bool byte_plane(std::size_t rows) const {
-        if(!binary || method!=2 || factor!=1 ||
+        if(!binary || factor!=1 ||
            stream.data.size()-stream.pos!=rows+(rows+127)/128)return false;
+        // init accepts only packed bits (0) and byte planes (2).
+        const char marker=method==2?1:8;
         for(auto p=stream.pos;p<stream.data.size();p+=129)
-            if(stream.data[p]!=1)return false;
+            if(stream.data[p]!=marker)return false;
         return true;
     }
     I next_byte(std::size_t row){
@@ -411,16 +413,19 @@ struct IntegerField {
                 used=0;
                 width=stream.byte();
                 if(method==2)width*=8;
-                if(width>8)return false;
+                // Packed little-endian whole bytes can include a wide
+                // starting timestamp. Wider byte planes are transposed.
+                if(width>8 && (method==2 || width>32 || width%8))return false;
             }
             if(width==8)residual=stream.byte();
+            else if(width>8)residual=stream.little(width/8);
             else{
                 if(used<width){bits|=stream.byte()<<used;used+=8;}
                 residual=bits&((1u<<width)-1);
                 bits>>=width;used-=width;
             }
         }
-        // XOR starts at zero and consumes at most one byte per residual.
+        // Binary XOR starts at zero and consumes at most 32 bits here.
         I value=order==3 ? (previous^I(residual)) :
             add(order==0?0:order==1?previous:previous+gap,signed_var(residual));
         check(value>=-limit && value<=limit,"integer coefficient out of bounds");

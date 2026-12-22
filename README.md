@@ -15,7 +15,7 @@ ghx-native pack song.json song.ghx
 ghx-native validate song.ghx
 ```
 
-See the [native build](native/README.md) and [automatic selection and measurements](docs/AUTOMATIC.md). Keep a native `TemporalReader` open across queries to reuse its validated blocks and in-memory range index.
+See the [native build](native/README.md) and [automatic selection and measurements](docs/AUTOMATIC.md). Keep a native `TemporalReader` open across queries to reuse its validated blocks and in-memory range index. Use [`visit_note` or `ghx-native note`](docs/AUTOMATIC.md#looking-up-individual-notes) for zero-based physical positions. After verification, a resident block with summaries supports O(1) lookup by ordinal.
 
 Automatic packing can now use a shared metadata dictionary (`GHXD`). Older readers that understand only `GHXE` and `GHXZ` need a compatibility copy. Run the updated Python tool to change only the manifest and preserve every note block byte for byte.
 

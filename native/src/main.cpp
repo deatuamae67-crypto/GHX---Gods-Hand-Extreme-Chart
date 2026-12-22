@@ -8,6 +8,7 @@
 #include <limits>
 #include <sstream>
 #include <stdexcept>
+#include <vector>
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
@@ -103,9 +104,10 @@ void usage() {
               << "       ghx-native validate|records chart.ghx [--max-notes N] [--workers N] [--validation-buffer-mib N]\n"
               << "       ghx-native inspect chart.ghx [--max-notes N]\n"
               << "       ghx-native block chart.ghx INDEX [--max-notes N]\n"
+              << "       ghx-native note chart.ghx ORDINAL [ORDINAL ...] [--max-notes N]\n"
               << "       ghx-native section-page chart.ghx PAGE\n"
               << "       ghx-native range|overlap chart.ghx BEGIN END [--trusted-index] [--max-notes N]\n"
-              << "records/block/range write binary records to stdout; discard output on any error.\n";
+              << "records/block/note/range write binary records to stdout. Discard output on any error.\n";
 }
 }
 int main(int argc,char** argv) {
@@ -574,6 +576,23 @@ int main(int argc,char** argv) {
                 n=ghx::pack_json(argv[2],argv[3],options);
             }
             std::cout << "{\"actual_notes\":" << n << ",\"valid\":true}\n";
+            return 0;
+        }
+        if(command=="note"){
+            std::vector<std::uint64_t> ordinals;
+            ghx::StreamingOptions options;
+            for(int i=3;i<argc;++i){
+                if(std::string_view(argv[i])=="--max-notes" && i+1<argc)options.max_notes=number(argv[++i]);
+                else ordinals.push_back(number(argv[i]));
+            }
+            if(ordinals.empty() || ordinals.size()>options.max_notes)
+                throw std::runtime_error("expected one or more ordinals within the note budget");
+            ghx::TemporalReader reader(argv[2],options);
+            for(auto n:ordinals)if(n>=reader.notes())throw std::runtime_error("note ordinal out of range");
+            binary_stdout();
+            for(auto n:ordinals)reader.visit_note(n,record);
+            std::cout.flush();
+            if(!std::cout)throw std::runtime_error("output failed");
             return 0;
         }
         if(command!="validate" && command!="records" && command!="inspect" && command!="block" && command!="section-page" && command!="range" && command!="overlap") {

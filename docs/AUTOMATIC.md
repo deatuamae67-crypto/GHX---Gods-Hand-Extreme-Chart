@@ -15,8 +15,9 @@ Validate the archive with `ghx-native validate song.ghx` and compare the notes a
 The normal pack command targets GHX1 revision 2 with a 2 MiB raw block size. For an exceptional decimal outside the exact index bounds, ordinary flat CLI packing falls back to revision 1. This preserves the note and permits sequential reading. Explicit `--indexed` requires representable bounds and fails cleanly if unavailable. Advanced native paged layouts such as `--page-rows` retain their original opt-in `--indexed` flag. Exact temporal bounds include positive sustain endpoints. Every physical block retains its SHA-256 digest. The writer compares plain and DEFLATE-compressed manifest sizes including the length prefix. The result remains seekable and editable. Existing profile arguments are accepted for older scripts, comparisons and explicit layout control.
 
 - Compare stored bytes, direct Zstandard and predictive columns. Small blocks also compete with DEFLATE and raw LZMA2. Highly compressible direct streams can bypass the column search.
-- For less predictable data, try a compact directory with independently coded fields. Short columns compete across fixed-width and byte-plane representations with four prediction orders. Short timestamp streams can also isolate exceptional residuals. Long columns use timestamp deltas and lane XOR. Holds can use either raw scaled values or XOR, so an isolated sustain can cost just one nonzero residual. The binary search is capped at 2 MiB and 131,072 rows. It retains a close Zstandard winner to limit reconstruction cost.
+- For less predictable data, try a compact directory with independently coded fields. Short columns compete across fixed-width and byte-plane representations with four prediction orders. Short timestamp streams can also isolate exceptional residuals. Long columns use timestamp deltas and lane XOR. Holds can use either raw scaled values or XOR, so an isolated sustain can cost just one nonzero residual. The binary column search is capped at 2 MiB and 131,072 rows. It retains a close Zstandard winner to limit reconstruction cost.
 - For compact columns, compare byte rANS on short streams and on larger streams whose best packet still exceeds one eighth of the input. Try DEFLATE on sparse streams between 1/128 and 1/8 of the input size after Zstandard. Also test bzip2 on longer sparse streams and rANS on constant columns. Cap these additional trials at 256 KiB. Without Python Zstandard, DEFLATE is the primary compressor across the full supported column range. The existing nested decoder IDs and wire layout stay unchanged.
+- For more than 4,096 rows, try an additional packed stream when the residuals after the first fit in one byte and 8 occurs more often than 1. A one-byte plane has a marker of 1 every 128 rows. A packed eight-bit chunk has a marker of 8. This allows the entropy coder to reuse a frequent symbol. A large initial timestamp gets a wider, byte-aligned first chunk. Both representations already exist in ID 24. When raw LZMA2 wins a short column of 96 bytes through 16 KiB, also compare its extreme preset.
 - Count all framing before selection. Prefer direct bytes if the column packet saves at most 2% of its own size, rounded down to whole bytes. Decode the winner and check its exact ordered bytes. The two writers can choose different streams across library versions.
 - For 32 KiB to 2 MiB blocks with a candidate at most 1/512 of the raw size, also try the existing joint record dictionary (ID 35) with up to 256 entries and DEFLATE. Each original row stores an individual ordered index, at least one bit even for a single distinct value, before ordinary compression. No record can count more than once.
 - The automatic path emits only existing outer IDs 0, 1, 4, 7, 8, 21, 24 and 35. The historical exhaustive experiments, sequential GHCM and strict GHXS transports remain separate. They can beat the playable format on size. Renaming one of those files does not convert it to GHX1.
@@ -47,6 +48,59 @@ Keep a single `ghx::TemporalReader` alive for the song. Default opening recomput
 
 Concurrent requests for the same block share the result of one in-flight load. The cache retains an owning reference to the immutable validated bytes, avoiding a second per-note copy. Visitors run outside the cache lock. Exact integer sustain addition has a short path for nonnegative operands of up to 18 digits each. Other values use the general decimal path. The cache budget includes group storage and decimal digit capacities. If summaries do not fit, the same exact query scans the cached block. Disabling the cache also disables the summaries. This adds zero bytes to the archive. Full validation remains linear. A query may need to scan every group, particularly with disordered timestamps or long overlapping holds. The normal 10-million-note processing budget can be raised explicitly for trusted inputs. These tests do not establish feasibility at quintillion scale.
 
+An exact comparison of two adjacent complete groups can reuse their temporal extrema and relative byte offsets. Count-only queries can use a whole group's verified row count, or reuse the partial count of an identical group in that same query. Ordered callbacks still run once per matching physical record. For dictionary blocks, the reader checks framing, section order and membership for every row and shares JSON validation only across byte-identical notes within the same validated block.
+
+## Looking up individual notes
+
+Ordinals count physical records from zero, across sections and blocks. Their order is independent of timestamps. Fetch several ordinals in one verified open, including duplicates, with the native CLI.
+
+```sh
+ghx-native note song.ghx 7 0 7 2 > selected.bin
+```
+
+The output contains the requested records in request order. Each has a little-endian 32-bit section and 32-bit JSON byte length followed by the exact decoded note array, as in `records`. Discard output on error. Use a single live reader in a player or editor.
+
+```cpp
+ghx::TemporalReader reader("song.ghx");
+if (reader.has_ordinal_index() && reader.notes() > 7) {
+    reader.visit_note(7, [](const ghx::NoteRecord& note) {
+        // Use note.section and note.json here. Copy the view to keep it.
+    });
+}
+```
+
+- Full verification checks all records before publishing this directory. The reader reserves space from the unused part of `StreamingOptions::index_bytes`. Temporal bounds take priority. `stats().ordinal_index_bytes` reports the directory allocation. Empty charts, unverified opens and insufficient budgets leave it unavailable. `visit_note` rejects unavailable lookups, invalid ordinals and empty visitors.
+- An anchor every 128 physical notes selects a starting block. Each block contains at least one note, so the lookup crosses at most 127 block boundaries using in-memory counts. Each block has a direct cache slot. The cache keeps offsets every eight rows inside its 128-row summaries. With the block and its summaries resident, locating the note costs **O(1)** in the total chart length, with at most seven preceding record lengths to read. A short block of at most 128 rows needs no summary and uses at most 127 lengths.
+- A cold lookup can read and validate one entire block. Without enough cache space for summaries, the reader scans the selected block from its start. The limit on decoded block size remains 8 MiB. Copying a note costs time proportional to its length. Record validation and enumeration are linear in the data processed. A flat temporal index also sorts the block bounds in O(B log B) for B blocks. A general time range can still cover the whole chart. The directory adds no on-disk bytes.
+
+To time resident lookups separately, use a revision 2 chart small enough to fit in the default cache. The standalone benchmark checks one callback and one cache hit per request. It reports the median of seven batches of 100,000 deterministic pseudorandom ordinals. The timed visitor consumes the JSON length and does no output.
+
+```sh
+g++ -std=c++17 -O3 -Inative/include native/tests/ordinal_benchmark.cpp build/native/libghx_native.a -lz -lzstd -lbz2 -llzma -lcrypto -pthread -o ordinal-benchmark
+./ordinal-benchmark noisy.ghx
+```
+
+## Automatic before and after the ordinal index
+
+We rebuilt the native CLI and window benchmark at `a9fa226` and with these changes using GCC 14.2, C++17 and `-O3` on shared Linux. We packed the same 22 charts with both automatic writers. The previous native reader accepted every new archive. The independent Python validator and source comparison also passed for every chart. Five files shrank and 17 stayed the same size. Two separate builds of each archive set produced identical bytes on this machine.
+
+Times below sum per-chart medians across five benchmark processes per build with alternating launch order. Each process measured seven fresh opens with the OS cache available. The first 100 ms window starts at the floor of the first physical note's timestamp. The 450,088 first-window matches and the subsequent window counts agreed across builds. The scan column times `Reader::visit_all()` with no visitor. The first-window column includes verified opening and a count-only query. Neither measures rendering or copying every result to an application.
+
+| Input | Archive bytes, before → after | Open to first window (ms) | Record scan (ms) |
+|---|---:|---:|---:|
+| 14 exports | 14,998 → 14,975 | 4.17 → 4.01 | 2.38 → 2.44 |
+| 3 synthetic charts of 2,048 notes | 5,238 → 5,238 | 0.80 → 0.81 | 0.53 → 0.50 |
+| Chords | 162,799 → 162,727 | 67.56 → 65.74 | 46.45 → 47.24 |
+| Irregular | 531,772 → 529,971 | 83.97 → 53.29 | 59.82 → 36.35 |
+| Identical | 457 → 457 | 34.64 → 12.31 | 17.09 → 12.30 |
+| Mixed | 845 → 845 | 112.36 → 15.69 | 18.65 → 13.04 |
+| Regular | 636 → 636 | 49.63 → 49.15 | 29.80 → 29.81 |
+| **22 charts, 1,511,162 notes** | **716,745 → 714,849** | **353.13 → 201.00** | **174.73 → 141.67** |
+
+The five large cases each contain 300,000 records. Their warm ordinal lookups took 112–157 ns per note in the separate batch benchmark above. The ordinal directory used 18,800–18,816 bytes per large chart. Their cached summaries used about 150 kB more than before. The largest time gains came from repeated data. Nine small charts took longer to reach the first window. Thirteen scans took longer, including the chord chart. Timings depend on load. The extra packing trials can also increase encoding time. In a separate run under heavier load the first-window totals were 457.50 and 260.30 ms.
+
+To repeat the comparison, use the two-build method below with `a9fa226` as the older checkout and run the default pack command on both builds. For the [large synthetic examples](#reproduce-the-synthetic-inputs), use the same generator and note arrays as the historical comparison.
+
 ## Comparing automatic playback with historical profiles
 
 Use two fresh worktrees on Linux with the [native dependencies](../native/README.md#build) installed. Run these commands from the updated repository root. Compile **this revision's benchmark source twice** so that both binaries understand the optional window argument. Only the linked library and its headers change between builds.
@@ -71,7 +125,7 @@ build/native/current-window-benchmark auto.ghx 0
 
 Use the start of a nonempty 100 ms window in place of 0. Check that the first and combined match counts agree. Each benchmark process reports the median of seven fresh readers, including the end-to-end time from verified opening through the first query. Subsequent windows reuse each reader. These are application-level opens with the OS file cache available. A full record scan and an indexed open measure different work. Neither includes packing.
 
-### Measured results
+### Historical measurements at a9fa226
 
 Linux, GCC 14.2, C++17 and `-O3` on a shared machine. Both builds read their own archives. We alternated launch order across five benchmark processes per build and chart. The first window started at the floor of the first physical note's timestamp. Both builds returned the same counts, including 450,088 occurrences across all first windows. The table sums file sizes and per-chart medians of the five reported times. Each process timed seven fresh readers. The first-window column includes full verification.
 

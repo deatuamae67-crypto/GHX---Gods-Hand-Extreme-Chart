@@ -131,6 +131,20 @@ def numeric_candidates(tokens,patched=False,*,field=0):
                 if len(out)>LIMIT:break
             else:
                 yield bytes(out)
+        # A packed 8-bit chunk has the same payload as a one-byte
+        # plane. Its marker can reuse a more frequent residual symbol.
+        if large and order != 3 and max(res[1:]) <= 255 and res.count(8) > res.count(1):
+            out = bytearray([scale, style, order, 0])
+            c.put(out, factor)
+            out += extra
+            for i in range(0, len(res), CHUNK):
+                # The first absolute timestamp may require more bytes.
+                width = 8 if i else 8 * max(1, (res[0].bit_length() + 7) // 8)
+                out.append(width)
+                chunk = res[i:i+CHUNK]
+                out.extend(chunk if width == 8 else bits(chunk, width))
+            if len(out) <= LIMIT:
+                yield bytes(out)
 
 
 def expand_numeric(data,count,patched=False):

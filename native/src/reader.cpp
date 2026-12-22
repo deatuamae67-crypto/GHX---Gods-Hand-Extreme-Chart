@@ -837,6 +837,9 @@ U Reader::visit_ordered_block(std::size_t index,const NoteVisitor& visitor,U bud
         if(!visitor && revision_<=2)return count;
     }
     V data(*bytes); std::size_t pos=0; U found=0,previous=previous_section;
+    // Views stay local to this immutable block. A dictionary row can
+    // reuse a successful JSON check only on an exact byte match.
+    std::array<V,16> checked{};
     while(pos<data.size()) {
         check(data.size()-pos>=8,"truncated note record");
         U section=le(data,pos,4), n=le(data,pos+4,4); pos+=8;
@@ -845,9 +848,10 @@ U Reader::visit_ordered_block(std::size_t index,const NoteVisitor& visitor,U bud
         if(!found || section!=previous)check(section_has_notes(section),"invalid note section");
         check(++found<=count && found<=budget,"actual note count exceeds declaration");
         auto note=data.substr(pos,static_cast<std::size_t>(n)); pos+=static_cast<std::size_t>(n);
-        // Exact integer triples are already shape-checked as they are
-        // formatted. Every stored or literal note still needs the parser.
-        if(!integer_rows)validate_note_json(note);
+        if(codec==35){
+            auto& prior=checked[n%checked.size()];
+            if(prior!=note){validate_note_json(note);prior=note;}
+        }else if(!integer_rows)validate_note_json(note);
         if(visitor) visitor(NoteRecord{static_cast<std::uint32_t>(section),note});
         previous=section;
     }

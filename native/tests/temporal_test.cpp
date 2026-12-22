@@ -12,8 +12,27 @@ template<class F> void reject(F f) {
     try { f(); } catch(const std::runtime_error&) { return; }
     throw std::runtime_error("expected rejection");
 }
+void expect_note(ghx::TemporalReader& reader,std::uint64_t id,unsigned section,std::string_view json) {
+    unsigned calls=0;
+    reader.visit_note(id,[&](const ghx::NoteRecord& note){
+        check(note.section==section && note.json==json,"wrong ordinal record");
+        ++calls;
+    });
+    check(calls==1,"wrong ordinal callback count");
+}
 int main(int argc,char** argv) {
     try {
+        if(argc==3 && std::string(argv[1])=="--repeated"){
+            ghx::TemporalReader reader(argv[2]);
+            check(reader.query("0","1")==260,"partial repeated-group count");
+            check(reader.stats().query_records==128+128+7,"unexpected repeated-group scan");
+            reject([&]{reader.query("0","1",{},128);});
+            check(reader.query("9","10",{},260,ghx::QueryMode::overlaps)==260,"repeated holds");
+            unsigned seen=0;
+            check(reader.query("0","1",[&](const auto&){++seen;})==260 && seen==260,
+                  "repeated group lost callbacks");
+            return 0;
+        }
         if(argc==3 && std::string(argv[1])=="--bad-load"){
             ghx::StreamingOptions options;
             options.trust_embedded_index=true;
@@ -40,7 +59,8 @@ int main(int argc,char** argv) {
             for(unsigned worker=0;worker<8;++worker){
                 cold.push_back(std::async(std::launch::async,[&shared,gate,worker]{
                     gate.wait();
-                    if(worker%2)shared.prefetch("500","501");
+                    if(worker%3==0)expect_note(shared,1025,0,"[500.25,2,1.5]");
+                    else if(worker%2)shared.prefetch("500","501");
                     else check(shared.query("500","501")==3,"cold concurrent range mismatch");
                 }));
             }
@@ -55,6 +75,22 @@ int main(int argc,char** argv) {
             check(stats.hits && stats.query_records<=256,"sub-block pruning");
             check(reader.query("500","501",{},4,ghx::QueryMode::overlaps)==4,"cross-group hold");
             reject([&]{reader.query("500","501",{},2);});
+            check(reader.has_ordinal_index() && stats.ordinal_index_bytes,"missing ordinal directory");
+            expect_note(reader,127,0,"[127,7,0]");
+            expect_note(reader,128,0,"[128,0,0]");
+            expect_note(reader,256,0,"[512,0,0]");
+            expect_note(reader,1024,0,"[500.25,2,1.5]");
+            expect_note(reader,1025,0,"[500.25,2,1.5]");
+            check(reader.stats().decoded_blocks==stats.decoded_blocks,"ordinal re-decoded a warm block");
+            reader.visit_note(0,[&](const ghx::NoteRecord& note){
+                reader.clear_cache();
+                expect_note(reader,128,0,"[128,0,0]");
+                check(note.json=="[0,0,2000]","lost ordinal view during nested lookup");
+            });
+            auto prior=reader.stats().query_records;
+            check(reader.query("0","2000")==1026 && reader.stats().query_records==prior,
+                  "complete groups should count without a rescan");
+            reject([&]{reader.query("0","2000",{},1025);});
             bool visited=false;
             check(reader.query("0","2000",[&](const ghx::NoteRecord&){
                 if(!visited){visited=true;reader.clear_cache();}
@@ -68,12 +104,14 @@ int main(int argc,char** argv) {
                   "missing fallback cache entry");
             check(limited.query("500","501")==3 && limited.stats().hits==1 &&
                   limited.stats().query_records==1026,"expected full cached scan without summaries");
+            expect_note(limited,1025,0,"[500.25,2,1.5]");
             std::vector<std::future<void>> tasks;
             for(unsigned worker=0;worker<4;++worker){
                 tasks.push_back(std::async(std::launch::async,[&,worker]{
                     for(int i=0;i<8;++i){
                         if(worker==0)reader.clear_cache();
                         if(worker==1)reader.prefetch("500","501");
+                        if(worker==2)expect_note(reader,512,0,"[256,0,0]");
                         check(reader.query("500","501")==3,"concurrent range mismatch");
                         check(reader.stats().cached_blocks<=1,"duplicate cache entries");
                     }
@@ -112,6 +150,12 @@ int main(int argc,char** argv) {
         auto warm=reader.stats();
         check(reader.query("-100","1000")==12,"warm query mismatch");
         check(reader.stats().decoded_blocks==warm.decoded_blocks,"warm query decoded blocks");
+        expect_note(reader,11,1,"[999,3,0]");
+        expect_note(reader,3,0,"[-0.00,2,0]");
+        expect_note(reader,1,0,"[1.234567890123456789,3,0]");
+        expect_note(reader,2,0,"[1.234567890123456789,3,0]");
+        reject([&]{reader.visit_note(12,[](const auto&){});});
+        reject([&]{reader.visit_note(0,{});});
         check(reader.query("-0.00","0e100")==0,"zero width query mismatch");
         check(reader.query("0","0.1")==2,"signed zero comparison mismatch");
         check(reader.query("-1e-10","0")==1,"negative decimal mismatch");
@@ -126,10 +170,14 @@ int main(int argc,char** argv) {
         uncached.prefetch("-100","1000");
         check(uncached.stats().decoded_blocks==0,"disabled cache prefetched");
         check(uncached.query("-100","1000")==12 && uncached.stats().cached_blocks==0,"disabled cache mismatch");
+        expect_note(uncached,7,1,"[1.234567890123456790,1,0]");
         options.cache_bytes=400;
         ghx::TemporalReader small(argv[1],options);
         check(small.query("-100","1000")==12 && small.stats().cached_bytes<=400,"small cache bound");
         check(small.stats().evictions>0,"LRU eviction was not exercised");
+        expect_note(small,0,0,"[20,0,0]");
+        expect_note(small,11,1,"[999,3,0]");
+        expect_note(small,0,0,"[20,0,0]");
         options.index_bytes=1;
         reject([&]{ghx::TemporalReader tiny(argv[1],options);});
         options.index_bytes=8192; options.max_notes=11;
@@ -159,6 +207,8 @@ int main(int argc,char** argv) {
             check(!fast.fully_verified() && fast.notes()==12 && fast.stats().decoded_blocks==0 && fast.stats().cached_blocks==0,
                   "trusted opening should not decode blocks or certify count");
             check(fast.query("1.234567890123456789","1.234567890123456790")==2,"trusted exact query mismatch");
+            check(!fast.has_ordinal_index(),"unverified ordinal index");
+            reject([&]{fast.visit_note(0,[](const auto&){});});
             ghx::TemporalReader fallback(argv[1],indexed);
             check(fallback.fully_verified(),"legacy archive must fall back to verified scan");
         }
@@ -172,12 +222,15 @@ int main(int argc,char** argv) {
             check(paged.stats().decoded_blocks==2,"paged prefetch failed");
             check(paged.query("1.234567890123456789","1.234567890123456790")==2,"paged precise query failed");
             check(paged.query("-100","1000")==12,"paged full query failed");
+            check(!paged.has_ordinal_index() && !paged.stats().ordinal_index_bytes,"ordinal budget ignored");
+            reject([&]{paged.visit_note(0,[](const auto&){});});
             bounded.index_bytes=8192;
             ghx::TemporalReader summarized(argv[3],bounded);
             check(summarized.stats().page_summaries==2,"page summaries missing");
             check(summarized.query("1000","2000")==0 && summarized.stats().decoded_blocks==0,
                   "summary failed to prune empty query");
             check(summarized.query("-100","1000")==12,"summarized query failed");
+            expect_note(summarized,6,1,"[100,0,0]");
             bounded.trust_embedded_index=true;
             ghx::TemporalReader trusted(argv[3],bounded);
             check(!trusted.fully_verified() && trusted.stats().page_summaries==0 &&
