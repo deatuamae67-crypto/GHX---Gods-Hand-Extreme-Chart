@@ -373,7 +373,11 @@ struct TemporalReader::Impl {
         if(paged) {
             if(o.trust_embedded_index && reader.indexed())total=reader.declared_notes();
             else {
-                reserve_slots(o.index_bytes);
+                // Size the optional page summaries first. The reader checks
+                // page syntax on load. The validation below must still verify
+                // every bound against the records before publishing either index.
+                const auto used=build_page_bounds();
+                reserve_slots(o.index_bytes-used);
                 if(slots.empty())total=reader.visit_all({},o.max_notes);
                 else{
                     reader.validate_sections();
@@ -385,7 +389,6 @@ struct TemporalReader::Impl {
                     check(total==reader.declared_notes(),"actual note count mismatch");
                 }
                 verified=true;
-                auto used=build_page_bounds();
                 finish_ordinals(o.index_bytes-used);
             }
             return;
@@ -469,7 +472,7 @@ struct TemporalReader::Impl {
         }
     }
     std::size_t build_page_bounds() {
-        // Derived only after full validation. No new on-disk bytes.
+        // Provisional until all indexed blocks pass full verification.
         auto pages=reader.directory_pages(),width=reader.directory_page_rows();
         if(!reader.indexed() || !pages || pages>options.index_bytes/sizeof(Bounds))return 0;
         page_bounds.reserve(pages);
@@ -477,7 +480,6 @@ struct TemporalReader::Impl {
             std::vector<Bounds>().swap(page_bounds);return 0;
         }
         auto used=page_bounds.capacity()*sizeof(Bounds);
-        trim_slots(options.index_bytes-used);
         for(std::size_t page=0;page<pages;++page) {
             Bounds b;bool first=true;
             auto start=page*width,count=std::min(width,reader.blocks()-start);
@@ -497,7 +499,6 @@ struct TemporalReader::Impl {
                 remaining-=t->digits.capacity();
             }
             used=options.index_bytes-remaining;
-            trim_slots(remaining);
             page_bounds.push_back(std::move(b));
         }
         stat.page_summaries=page_bounds.size();

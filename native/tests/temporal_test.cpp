@@ -231,6 +231,17 @@ int main(int argc,char** argv) {
                   "summary failed to prune empty query");
             check(summarized.query("-100","1000")==12,"summarized query failed");
             expect_note(summarized,6,1,"[100,0,0]");
+            // A partial page summary can exhaust the remaining budget.
+            // Its temporary storage must not displace a fitting directory.
+            const auto first=summarized.stats().ordinal_index_bytes;
+            for(auto bytes=first;bytes<8192;bytes+=16){
+                bounded.index_bytes=bytes;
+                ghx::TemporalReader partial(argv[3],bounded);
+                if(partial.stats().page_summaries)break;
+                check(partial.has_ordinal_index(),"abandoned page summaries displaced ordinal slots");
+                expect_note(partial,11,1,"[999,3,0]");
+            }
+            bounded.index_bytes=8192;
             bounded.trust_embedded_index=true;
             ghx::TemporalReader trusted(argv[3],bounded);
             check(!trusted.fully_verified() && trusted.stats().page_summaries==0 &&

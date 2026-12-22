@@ -243,10 +243,10 @@ def main():
             run("validate",path,ok=False)
         print("native fused integer planes and fallback checks passed",flush=True)
         # A packed starting chunk can be wider than the rest of the block.
-        # Check both integer paths and the general fallback above 32 bits.
-        for width in (8, 16, 24, 32, 40):
+        # Cover aligned widths through 64 bits and a nonaligned fallback.
+        for width in (8, 16, 24, 32, 40, 48, 56, 64, 37):
             count = 257
-            origin = 1 << (width-2)
+            origin = 1 << min(width-2, 59)
             header = bytearray()
             ghx_columns.put(header, count)
             columns = []
@@ -258,9 +258,11 @@ def main():
                     for start in range(0, count, 128):
                         bits = width if field == 1 and not start else 8
                         col.append(bits)
+                        values = []
                         for row in range(start, min(start + 128, count)):
                             value = (origin if not row else 4) if field == 1 else field
-                            col.extend((2*value).to_bytes(bits//8, "little"))
+                            values.append(2*value)
+                        col.extend(ghx_binary.bits(values, bits))
                 header.extend((mode, 0))
                 ghx_columns.put(header, len(col))
                 ghx_columns.put(header, len(col))
@@ -283,6 +285,17 @@ def main():
         payload = ghx.ghx_record_dictionary.OUTER.pack(0, 0, len(body)) + body
         path.write_bytes(archive([(35, raw, payload, 257)]))
         run("validate", path, ok=False)
+        # A zero-length note is invalid even at a previously unused cache slot.
+        for mode in (0, 1):
+            raw = ghx.RECORD.pack(0, len(valid)) + valid + ghx.RECORD.pack(0, 0)
+            prefix = b"" if mode else bytes(4)
+            body = struct.pack("<II", 2, 2)
+            for note in (valid, b""):
+                body += struct.pack("<I", len(prefix + note)) + prefix + note
+            body += bytes(8 * mode) + b"\x02"
+            payload = ghx.ghx_record_dictionary.OUTER.pack(mode, 0, len(body)) + body
+            path.write_bytes(archive([(35, raw, payload, 2)]))
+            run("validate", path, ok=False)
         # Only triples built entirely from bounded integers can use the
         # decoder's shape guarantee. A late literal still requires parsing.
         def filtered_block(last):

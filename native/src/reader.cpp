@@ -850,7 +850,8 @@ U Reader::visit_ordered_block(std::size_t index,const NoteVisitor& visitor,U bud
         auto note=data.substr(pos,static_cast<std::size_t>(n)); pos+=static_cast<std::size_t>(n);
         if(codec==35){
             auto& prior=checked[n%checked.size()];
-            if(prior!=note){validate_note_json(note);prior=note;}
+            // Framing above rejects n==0. Keep empty slots explicit here too.
+            if(prior.empty() || prior!=note){validate_note_json(note);prior=note;}
         }else if(!integer_rows)validate_note_json(note);
         if(visitor) visitor(NoteRecord{static_cast<std::uint32_t>(section),note});
         previous=section;

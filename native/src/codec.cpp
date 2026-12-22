@@ -54,6 +54,10 @@ struct Cursor {
     bool done() const { return pos==data.size(); }
 };
 I signed_var(U x) { return x&1 ? -I(x>>1)-1 : I(x>>1); }
+I xor_value(I previous,U residual) {
+    const U x=U(previous)^residual;
+    return (x>>63)?-I(~x)-1:I(x);
+}
 void put_var(S& s,U x) {
     while(x>=128) { s.push_back(char((x&127)|128)); x>>=7; }
     s.push_back(char(x));
@@ -415,7 +419,7 @@ struct IntegerField {
                 if(method==2)width*=8;
                 // Packed little-endian whole bytes can include a wide
                 // starting timestamp. Wider byte planes are transposed.
-                if(width>8 && (method==2 || width>32 || width%8))return false;
+                if(width>8 && (method==2 || width>64 || width%8))return false;
             }
             if(width==8)residual=stream.byte();
             else if(width>8)residual=stream.little(width/8);
@@ -425,8 +429,7 @@ struct IntegerField {
                 bits>>=width;used-=width;
             }
         }
-        // Binary XOR starts at zero and consumes at most 32 bits here.
-        I value=order==3 ? (previous^I(residual)) :
+        I value=order==3 ? xor_value(previous,residual) :
             add(order==0?0:order==1?previous:previous+gap,signed_var(residual));
         check(value>=-limit && value<=limit,"integer coefficient out of bounds");
         gap=value-previous;
@@ -666,8 +669,7 @@ S binary_numeric(V data,U rows,bool patched=false) {
             }
             I value;
             if(order==3) {
-                U x=U(previous)^residual;
-                value=(x>>63)?-I(~x)-1:I(x);
+                value=xor_value(previous,residual);
             } else {
                 I prediction=order==0?0:order==1?previous:previous+gap;
                 value=add(prediction,signed_var(residual));
@@ -833,6 +835,8 @@ S binary_columns(V data,std::size_t n,std::size_t& integers,unsigned max_mode=1,
         auto direct=integer_triples(views,static_cast<std::size_t>(rows),n,
             {entries[1].mode==1,entries[2].mode==1,entries[3].mode==1});
         if(!direct.empty()){integers=static_cast<std::size_t>(rows);return direct;}
+        // Declining the integer fast path is not a format rejection.
+        // The general packed decoder handles all widths from 0 to 64.
         for(unsigned i=0;i<5;++i)expand(i);
     }
     return restore(rows,views,n);
