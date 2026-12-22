@@ -11,6 +11,7 @@ import zlib
 from unittest.mock import patch
 
 import ghx
+import ghx_binary
 import ghx_columns
 import ghx_edit
 import ghx_index
@@ -115,6 +116,23 @@ class AutomaticTests(unittest.TestCase):
         self.assertTrue(all(16 <= len(call.args[0]) <= 256 << 10 for call in encode.call_args_list))
         self.assertEqual(ghx.decompress(codec, packet, len(raw)), raw)
         self.assertEqual(validate_ghx.decode(codec, packet, len(raw)), raw)
+
+    def test_byte_aligned_deltas_keep_exact_tokens(self):
+        # A nonzero block origin may need a wider first chunk. Subsequent
+        # chunks include an incomplete tail and common positive deltas.
+        for origin, width in [(1, 8), (500, 16), (1000000, 24), (10**9, 32), (10**15, 56)]:
+            tokens = [str(origin + 4*i + i//9).encode() for i in range(4101)]
+            candidates = list(ghx_binary.numeric_candidates(tokens, patched=True, field=1))
+            wide = candidates[-1]
+            self.assertEqual(wide[:6], bytes([0, 0, 1, 0, 1, width]))
+            self.assertEqual(wide[6 + 16 * width], 8)
+            expanded = b"".join(bytes([13, len(t)]) + t for t in tokens)
+            self.assertEqual(ghx_binary.expand_numeric(wide, len(tokens), True), expanded)
+        # A later large gap cannot be truncated to one byte.
+        tokens[-1] = str(10**16).encode()
+        for candidate in ghx_binary.numeric_candidates(tokens, patched=True, field=1):
+            self.assertEqual(ghx_binary.expand_numeric(candidate, len(tokens), True),
+                             b"".join(bytes([13, len(t)]) + t for t in tokens))
 
     def test_large_block_without_zstandard(self):
         raw = bytearray()

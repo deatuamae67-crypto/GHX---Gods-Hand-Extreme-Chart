@@ -302,6 +302,8 @@ def _automatic(raw):
                 best = shorter(best, 9, ghx_rans.encode(data))
             if 96 <= len(data) <= 16 << 10 and len(best[1]) > len(data) // 32:
                 best = shorter(best, 21, compact(data))
+                if best[0] == 21:
+                    best = shorter(best, 21, compact(data, preset=6 | lzma.PRESET_EXTREME))
         return best
 
     def shorter(best, codec, payload):

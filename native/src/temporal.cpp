@@ -186,8 +186,13 @@ U get32(V s,std::size_t p) {
 // Keep exact bounds for small runs of consecutive records in a decoded
 // cache entry. Both ordered and unsorted queries retain physical order.
 struct RangeGroup {
+    static constexpr std::size_t width=128,step=8;
     std::size_t offset,stop,prefix_end;
     Time low,high,end;
+    // Relative offsets fit in the 8 MiB block limit. The group start is
+    // already known, so only rows 8, 16, ..., 120 need a sample.
+    std::array<std::uint32_t,width/step-1> samples{};
+    bool same_as_previous=false;
 };
 struct DecodedBlock {
     std::shared_ptr<const std::string> bytes;
@@ -195,8 +200,41 @@ struct DecodedBlock {
     bool ordered=true;
     std::vector<RangeGroup> groups;
 
+    static constexpr auto width=RangeGroup::width;
+    static void scan_group(V raw,std::size_t& p,RangeGroup& group) {
+        // Accumulate short whole numbers without building three decimal
+        // strings per row. Mixed groups merge both kinds of extrema.
+        U low=std::numeric_limits<U>::max(),high=0,end=0;
+        bool decimal=false;
+        for(std::size_t j=0;j<width && p<raw.size();++j){
+            if(j && j%RangeGroup::step==0)
+                group.samples[j/RangeGroup::step-1]=static_cast<std::uint32_t>(p-group.offset);
+            auto size=get32(raw,p+4);p+=8;
+            check(size<=raw.size()-p,"invalid cached record length");
+            auto fields=timing_tokens(raw.substr(p,static_cast<std::size_t>(size)));
+            p+=static_cast<std::size_t>(size);
+            U stamp,hold;
+            if(short_integer(fields.first,stamp) && short_integer(fields.second,hold)){
+                low=std::min(low,stamp);
+                high=std::max(high,stamp);
+                end=std::max(end,stamp+hold); // each operand has at most 18 digits
+                continue;
+            }
+            auto t=interval(fields.first,fields.second);
+            if(!decimal || t.start<group.low)group.low=t.start;
+            if(!decimal || group.high<t.start)group.high=t.start;
+            if(!decimal || group.end<t.end)group.end=t.end;
+            decimal=true;
+        }
+        if(low!=std::numeric_limits<U>::max()){
+            auto a=Time::whole(std::to_string(low)),b=Time::whole(std::to_string(high));
+            auto c=Time::whole(std::to_string(end));
+            if(!decimal || a<group.low)group.low=std::move(a);
+            if(!decimal || group.high<b)group.high=std::move(b);
+            if(!decimal || group.end<c)group.end=std::move(c);
+        }
+    }
     std::size_t summarize(std::size_t budget) {
-        constexpr std::size_t width=128;
         const auto count=static_cast<std::size_t>((rows+width-1)/width);
         if(count<2 || count>budget/sizeof(RangeGroup))return 0;
         std::vector<RangeGroup> result;
@@ -206,35 +244,18 @@ struct DecodedBlock {
         V raw(*bytes);
         for(std::size_t i=0;i<count;++i){
             RangeGroup group{p,0,i,{},{},{}};
-            // Accumulate short whole numbers without building three decimal
-            // strings per row. Mixed groups merge both kinds of extrema.
-            U low=std::numeric_limits<U>::max(),high=0,end=0;
-            bool decimal=false;
-            for(std::size_t j=0;j<width && p<raw.size();++j){
-                auto size=get32(raw,p+4);p+=8;
-                check(size<=raw.size()-p,"invalid cached record length");
-                auto fields=timing_tokens(raw.substr(p,static_cast<std::size_t>(size)));
-                p+=static_cast<std::size_t>(size);
-                U stamp,hold;
-                if(short_integer(fields.first,stamp) && short_integer(fields.second,hold)){
-                    low=std::min(low,stamp);
-                    high=std::max(high,stamp);
-                    end=std::max(end,stamp+hold); // each operand has at most 18 digits
-                    continue;
-                }
-                auto t=interval(fields.first,fields.second);
-                if(!decimal || t.start<group.low)group.low=t.start;
-                if(!decimal || group.high<t.start)group.high=t.start;
-                if(!decimal || group.end<t.end)group.end=t.end;
-                decimal=true;
-            }
-            if(low!=std::numeric_limits<U>::max()){
-                auto a=Time::whole(std::to_string(low)),b=Time::whole(std::to_string(high));
-                auto c=Time::whole(std::to_string(end));
-                if(!decimal || a<group.low)group.low=std::move(a);
-                if(!decimal || group.high<b)group.high=std::move(b);
-                if(!decimal || group.end<c)group.end=std::move(c);
-            }
+            // Each full group has exactly 128 framed rows. Equal bytes
+            // allow reusing extrema and relative offsets across groups.
+            const auto prior_size=i?p-result.back().offset:0;
+            if(i && rows-i*width>=width &&
+               raw.substr(p,prior_size)==raw.substr(result.back().offset,prior_size)){
+                group.low=result.back().low;
+                group.high=result.back().high;
+                group.end=result.back().end;
+                group.samples=result.back().samples;
+                group.same_as_previous=true;
+                p+=prior_size;
+            }else scan_group(raw,p,group);
             group.stop=p;
             if(i){
                 if(group.low<result.back().low)ordered=false;
@@ -302,9 +323,48 @@ struct TemporalReader::Impl {
     std::mutex reader_mutex,mutex;
     std::map<std::size_t,std::shared_future<Block>> loading;
     std::list<Cached> cache;
+    // End positions are immutable after verification. Only the cache
+    // iterator is updated, under mutex. A list splice preserves iterators.
+    struct Slot { U end; std::list<Cached>::iterator cached; };
+    std::vector<Slot> slots;
+    std::vector<std::size_t> anchors;
+    static constexpr auto stride=DecodedBlock::width;
     StreamingStats stat;
     U total=0;
     bool verified=false,paged=false;
+    // Time bounds take priority. Keep a direct directory only if both
+    // arrays fit the unused index budget, including allocator capacity.
+    void reserve_slots(std::size_t available) {
+        const auto count=reader.blocks();
+        const auto notes=reader.declared_notes();
+        if(!notes || !count || count>available/sizeof(Slot))return;
+        if(1+(notes-1)/stride>(available-count*sizeof(Slot))/sizeof(std::size_t))return;
+        slots.resize(count,Slot{0,cache.end()});
+        trim_slots(available);
+    }
+    void trim_slots(std::size_t available) {
+        if(slots.capacity()>available/sizeof(Slot))std::vector<Slot>().swap(slots);
+    }
+    void finish_ordinals(std::size_t available) {
+        if(slots.empty())return;
+        auto used=slots.capacity()*sizeof(Slot);
+        const auto count=1+(total-1)/stride;
+        if(count<=(available-used)/sizeof(std::size_t)){
+            anchors.reserve(static_cast<std::size_t>(count));
+            if(anchors.capacity()<=(available-used)/sizeof(std::size_t)){
+                std::size_t id=0;
+                for(U k=0;k<count;++k){
+                    while(slots[id].end<=k*stride)++id;
+                    anchors.push_back(id);
+                }
+                for(auto it=cache.begin();it!=cache.end();++it)slots[it->id].cached=it;
+                stat.ordinal_index_bytes=used+anchors.capacity()*sizeof(std::size_t);
+                return;
+            }
+        }
+        std::vector<std::size_t>().swap(anchors);
+        std::vector<Slot>().swap(slots);
+    }
     Impl(const std::filesystem::path& p,StreamingOptions o):path(p),options(o),reader(p) {
         check(o.workers>=1 && o.workers<=4,"worker count must be 1..4");
         check(reader.declared_notes()<=o.max_notes,"declared note count exceeds index budget");
@@ -313,8 +373,23 @@ struct TemporalReader::Impl {
         if(paged) {
             if(o.trust_embedded_index && reader.indexed())total=reader.declared_notes();
             else {
-                total=reader.visit_all({},o.max_notes);verified=true;
-                build_page_bounds();
+                // Size the optional page summaries first. The reader checks
+                // page syntax on load. The validation below must still verify
+                // every bound against the records before publishing either index.
+                const auto used=build_page_bounds();
+                reserve_slots(o.index_bytes-used);
+                if(slots.empty())total=reader.visit_all({},o.max_notes);
+                else{
+                    reader.validate_sections();
+                    U previous=0;
+                    for(std::size_t i=0;i<count;++i){
+                        total+=reader.validated_block_in_order(i,reader.declared_notes()-total,previous).count;
+                        slots[i].end=total;
+                    }
+                    check(total==reader.declared_notes(),"actual note count mismatch");
+                }
+                verified=true;
+                finish_ordinals(o.index_bytes-used);
             }
             return;
         }
@@ -327,6 +402,7 @@ struct TemporalReader::Impl {
         bool first=true; U previous=0;
         bool fast=o.trust_embedded_index && reader.revision()==2;
         bool warm=reader.revision()==2 && o.cache_bytes!=0;
+        if(!fast)reserve_slots(o.index_bytes-charge);
         for(std::size_t i=0;i<count;++i) {
             Bounds b; bool empty=true;
             if(reader.revision()==2) {
@@ -372,11 +448,14 @@ struct TemporalReader::Impl {
             auto extra=b.min.digits.capacity()+b.max.digits.capacity()+b.end.digits.capacity();
             check(extra<=o.index_bytes-charge,"temporal index exceeds budget");
             charge+=extra; bounds.push_back(std::move(b));
+            trim_slots(o.index_bytes-charge);
+            if(!slots.empty())slots[i].end=total;
         }
         if(fast) total=reader.declared_notes();
         else {
             check(total==reader.declared_notes(),"actual note count mismatch");
             verified=true;
+            finish_ordinals(o.index_bytes-charge);
         }
         order.resize(count); std::iota(order.begin(),order.end(),std::size_t(0));
         std::sort(order.begin(),order.end(),[&](auto a,auto b) {
@@ -392,13 +471,13 @@ struct TemporalReader::Impl {
             else prefix_end.push_back(prefix_end.back());
         }
     }
-    void build_page_bounds() {
-        // Derived only after full validation. No new on-disk bytes.
+    std::size_t build_page_bounds() {
+        // Provisional until all indexed blocks pass full verification.
         auto pages=reader.directory_pages(),width=reader.directory_page_rows();
-        if(!reader.indexed() || !pages || pages>options.index_bytes/sizeof(Bounds))return;
+        if(!reader.indexed() || !pages || pages>options.index_bytes/sizeof(Bounds))return 0;
         page_bounds.reserve(pages);
         if(page_bounds.capacity()>options.index_bytes/sizeof(Bounds)) {
-            std::vector<Bounds>().swap(page_bounds);return;
+            std::vector<Bounds>().swap(page_bounds);return 0;
         }
         auto used=page_bounds.capacity()*sizeof(Bounds);
         for(std::size_t page=0;page<pages;++page) {
@@ -415,7 +494,7 @@ struct TemporalReader::Impl {
             auto remaining=options.index_bytes-used;
             for(const auto* t:{&b.min,&b.max,&b.end}) {
                 if(t->digits.capacity()>remaining) {
-                    std::vector<Bounds>().swap(page_bounds);return;
+                    std::vector<Bounds>().swap(page_bounds);return 0;
                 }
                 remaining-=t->digits.capacity();
             }
@@ -423,6 +502,7 @@ struct TemporalReader::Impl {
             page_bounds.push_back(std::move(b));
         }
         stat.page_summaries=page_bounds.size();
+        return used;
     }
     template<class Visitor>
     void visit_paged_candidates(const Time& begin,const Time& end,QueryMode mode,Visitor visitor) {
@@ -487,6 +567,7 @@ struct TemporalReader::Impl {
         std::sort(ids.begin(),ids.end()); return ids;
     }
     auto find(std::size_t id) {
+        if(!anchors.empty())return slots[id].cached;
         return std::find_if(cache.begin(),cache.end(),[&](const Cached& e){return e.id==id;});
     }
     bool missing(std::size_t id) {
@@ -504,7 +585,9 @@ struct TemporalReader::Impl {
     void insert(std::size_t id,const Block& data,std::size_t charge) {
         if(!charge)return;
         cache.push_front({id,charge,data});
+        if(!anchors.empty())slots[id].cached=cache.begin();
         while(stat.cached_bytes>options.cache_bytes-charge) {
+            if(!anchors.empty())slots[cache.back().id].cached=cache.end();
             stat.cached_bytes-=cache.back().charge; cache.pop_back(); ++stat.evictions;
         }
         stat.cached_bytes+=charge;
@@ -560,12 +643,45 @@ TemporalReader::~TemporalReader()=default;
 bool TemporalReader::fully_verified() const noexcept { return impl_->verified; }
 U TemporalReader::notes() const noexcept { return impl_->total; }
 std::size_t TemporalReader::blocks() const noexcept { return impl_->reader.blocks(); }
+bool TemporalReader::has_ordinal_index() const noexcept { return !impl_->anchors.empty(); }
+void TemporalReader::visit_note(U ordinal,const NoteVisitor& visitor) {
+    check(bool(visitor),"ordinal lookup requires a visitor");
+    check(ordinal<impl_->total,"note ordinal out of range");
+    check(has_ordinal_index(),"ordinal lookup requires full verification and sufficient index budget");
+    // All blocks are nonempty. At most stride-1 block boundaries separate
+    // the anchor from the requested physical note, even for one-row blocks.
+    auto id=impl_->anchors[static_cast<std::size_t>(ordinal/Impl::stride)];
+    while(impl_->slots[id].end<=ordinal)++id;
+    auto row=ordinal-(id?impl_->slots[id-1].end:0);
+    auto block=impl_->get(id);
+    check(row<block->rows,"ordinal block count mismatch");
+    std::size_t p=0;
+    if(!block->groups.empty()){
+        const auto& group=block->groups[static_cast<std::size_t>(row/RangeGroup::width)];
+        const auto sample=static_cast<std::size_t>(row%RangeGroup::width)/RangeGroup::step;
+        p=group.offset+(sample?group.samples[sample-1]:0);
+        row%=RangeGroup::step;
+    }
+    V bytes(*block->bytes);
+    for(;;){
+        auto n=get32(bytes,p+4);
+        check(n<=bytes.size()-p-8,"invalid cached note");
+        if(!row){
+            visitor(NoteRecord{static_cast<std::uint32_t>(get32(bytes,p)),bytes.substr(p+8,static_cast<std::size_t>(n))});
+            return;
+        }
+        p+=8+static_cast<std::size_t>(n);
+        --row;
+    }
+}
 StreamingStats TemporalReader::stats() const noexcept {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     return impl_->stat;
 }
 void TemporalReader::clear_cache() noexcept {
     std::lock_guard<std::mutex> lock(impl_->mutex);
+    if(!impl_->anchors.empty())
+        for(const auto& item:impl_->cache)impl_->slots[item.id].cached=impl_->cache.end();
     impl_->cache.clear(); impl_->stat.cached_bytes=0; impl_->stat.cached_blocks=0;
 }
 U TemporalReader::query(V start,V stop,const NoteVisitor& visitor,U budget,QueryMode mode) {
@@ -611,13 +727,30 @@ U TemporalReader::query(V start,V stop,const NoteVisitor& visitor,U budget,Query
         // Prefix maximum endpoints are monotone even with crossing sustains.
         auto it=std::lower_bound(groups.begin(),groups.end(),begin,
             [&](const RangeGroup& group,const Time& t){return groups[group.prefix_end].end<t;});
+        const auto first_group=it;
+        U prior_matches=0;
         for(;it!=groups.end();++it){
             if(!(it->low<end)){
                 if(block->ordered)break;
                 continue;
             }
             if((mode==QueryMode::overlaps?it->end:it->high)<begin)continue;
-            scan(it->offset,it->stop,!(it->low<begin) && it->high<end);
+            const bool all=!(it->low<begin) && it->high<end;
+            // Only a count can be shared across byte-identical complete
+            // groups. Every visitor still sees each physical occurrence.
+            if(!visitor && !all && it!=first_group && it->same_as_previous){
+                check(prior_matches<=budget-count,"query result exceeds note budget");
+                count+=prior_matches;
+            }else if(all && !visitor){
+                const auto first=static_cast<U>(it-groups.begin())*DecodedBlock::width;
+                const auto rows=std::min<U>(DecodedBlock::width,block->rows-first);
+                check(rows<=budget-count,"query result exceeds note budget");
+                count+=rows;
+            }else{
+                const auto before=count;
+                scan(it->offset,it->stop,all);
+                prior_matches=count-before;
+            }
         }
     };
     if(impl_->paged) {

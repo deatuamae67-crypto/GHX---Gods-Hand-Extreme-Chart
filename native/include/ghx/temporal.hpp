@@ -44,6 +44,7 @@ struct StreamingStats {
     std::size_t cached_bytes=0, cached_blocks=0;
     std::uint64_t query_records=0; // rows scanned by completed range queries after cache lookup
     std::size_t page_summaries=0; // zero if no summary or budget fallback
+    std::size_t ordinal_index_bytes=0; // included in index_bytes, zero if unavailable
 };
 class TemporalReader {
 public:
@@ -56,6 +57,11 @@ public:
     bool fully_verified() const noexcept;
     std::uint64_t notes() const noexcept; // declared count when not fully verified
     std::size_t blocks() const noexcept;
+    // Zero-based physical order, independent of timestamp order. Requires
+    // full validation and spare index_bytes. Throws if unavailable, out of
+    // range or the visitor is empty. A miss can require one block decode.
+    bool has_ordinal_index() const noexcept;
+    void visit_note(std::uint64_t ordinal,const NoteVisitor& visitor);
     // Concurrent queries and prefetch share synchronized cache access.
     // Callbacks run on the calling thread, outside the cache lock.
     // Exact decimal timestamp comparison, [begin,end), archive order.

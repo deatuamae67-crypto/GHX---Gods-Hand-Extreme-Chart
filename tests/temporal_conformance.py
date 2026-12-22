@@ -75,6 +75,30 @@ def main():
                     overlap.append(row)
             assert run("overlap",wide,str(lo),str(hi))==encode_rows(overlap)
         rows=[row for group in groups for row in group]
+        for fixture in (path, indexed_fixture, paged_fixture):
+            requested = [11, 0, 3, 2, 1, 2, 6]
+            assert run("note", fixture, *requested) == encode_rows([rows[i] for i in requested])
+            for invalid in [(), (-1,), (1, 12), (0, "--max-notes", 11), (0, "--trusted-index")]:
+                assert run("note", fixture, *invalid, ok=False) == b""
+        # Cross the maximum number of one-row blocks per anchor. A large
+        # last block starts off the global grid and has a partial tail.
+        many = Path(tmp)/"ordinal.ghx"
+        singles = [(0,b"[%d,0,0]" % (500-i)) for i in range(259)]
+        physical = singles + wide_rows
+        write(many, [[row] for row in singles] + [wide_rows])
+        requested = [127, 128, 255, 256, 258, 259, 383, 386, 387, len(physical)-1, 0]
+        assert run("note", many, *requested) == encode_rows([physical[i] for i in requested])
+        # Complete byte-identical groups followed by a group that differs
+        # at its very last row, and a short tail. Check counts and callbacks.
+        repeated = Path(tmp)/"repeated.ghx"
+        pattern = [(0,b"[0.2,0,10]"), (0,b"[2,3,0]")] * 64
+        same = pattern * 3 + pattern[:-1] + [(0,b"[7,3,0]")] + pattern[:7]
+        write(repeated, [same])
+        subprocess.run([str(args.api_test.resolve()),"--repeated",str(repeated)],check=True,timeout=60)
+        assert run("range", repeated, 0, 8) == encode_rows(same)
+        assert run("range", repeated, 7, 8) == encode_rows([same[511]])
+        assert run("overlap", repeated, 9, 10) == encode_rows([row for row in same if row==pattern[0]])
+        assert run("note", repeated, 127, 255, 511, 518) == encode_rows([same[i] for i in (127,255,511,518)])
         bounds=[("-100","1000"),("0","0.1"),("-0.00","0e100"),
                 ("1.234567890123456789","1.234567890123456790"),
                 ("-1e-10","0"),("10","20"),("1000","2000")]

@@ -54,6 +54,10 @@ struct Cursor {
     bool done() const { return pos==data.size(); }
 };
 I signed_var(U x) { return x&1 ? -I(x>>1)-1 : I(x>>1); }
+I xor_value(I previous,U residual) {
+    const U x=U(previous)^residual;
+    return (x>>63)?-I(~x)-1:I(x);
+}
 void put_var(S& s,U x) {
     while(x>=128) { s.push_back(char((x&127)|128)); x>>=7; }
     s.push_back(char(x));
@@ -383,10 +387,12 @@ struct IntegerField {
         return true;
     }
     bool byte_plane(std::size_t rows) const {
-        if(!binary || method!=2 || factor!=1 ||
+        if(!binary || factor!=1 ||
            stream.data.size()-stream.pos!=rows+(rows+127)/128)return false;
+        // init accepts only packed bits (0) and byte planes (2).
+        const char marker=method==2?1:8;
         for(auto p=stream.pos;p<stream.data.size();p+=129)
-            if(stream.data[p]!=1)return false;
+            if(stream.data[p]!=marker)return false;
         return true;
     }
     I next_byte(std::size_t row){
@@ -411,17 +417,19 @@ struct IntegerField {
                 used=0;
                 width=stream.byte();
                 if(method==2)width*=8;
-                if(width>8)return false;
+                // Packed little-endian whole bytes can include a wide
+                // starting timestamp. Wider byte planes are transposed.
+                if(width>8 && (method==2 || width>64 || width%8))return false;
             }
             if(width==8)residual=stream.byte();
+            else if(width>8)residual=stream.little(width/8);
             else{
                 if(used<width){bits|=stream.byte()<<used;used+=8;}
                 residual=bits&((1u<<width)-1);
                 bits>>=width;used-=width;
             }
         }
-        // XOR starts at zero and consumes at most one byte per residual.
-        I value=order==3 ? (previous^I(residual)) :
+        I value=order==3 ? xor_value(previous,residual) :
             add(order==0?0:order==1?previous:previous+gap,signed_var(residual));
         check(value>=-limit && value<=limit,"integer coefficient out of bounds");
         gap=value-previous;
@@ -661,8 +669,7 @@ S binary_numeric(V data,U rows,bool patched=false) {
             }
             I value;
             if(order==3) {
-                U x=U(previous)^residual;
-                value=(x>>63)?-I(~x)-1:I(x);
+                value=xor_value(previous,residual);
             } else {
                 I prediction=order==0?0:order==1?previous:previous+gap;
                 value=add(prediction,signed_var(residual));
@@ -828,6 +835,8 @@ S binary_columns(V data,std::size_t n,std::size_t& integers,unsigned max_mode=1,
         auto direct=integer_triples(views,static_cast<std::size_t>(rows),n,
             {entries[1].mode==1,entries[2].mode==1,entries[3].mode==1});
         if(!direct.empty()){integers=static_cast<std::size_t>(rows);return direct;}
+        // Declining the integer fast path is not a format rejection.
+        // The general packed decoder handles all widths from 0 to 64.
         for(unsigned i=0;i<5;++i)expand(i);
     }
     return restore(rows,views,n);

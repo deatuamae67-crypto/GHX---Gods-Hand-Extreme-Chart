@@ -469,6 +469,22 @@ std::vector<S> binary_candidates(const std::vector<V>& tokens,bool patched=false
             }
             if(valid)result.push_back(std::move(out));
         }
+        // A one-byte plane uses a 1 marker every 128 rows. For positive
+        // zigzag deltas this can introduce an otherwise absent symbol.
+        // The equivalent fixed-width stream uses 8, often already common.
+        // A new block starts from zero, so its first timestamp may be wide.
+        if(large && order!=3 && *std::max_element(residuals.begin()+1,residuals.end())<=255 &&
+           std::count(residuals.begin(),residuals.end(),8)>std::count(residuals.begin(),residuals.end(),1)){
+            S out;
+            for(auto b:{scale,style,order,0u})out.push_back(char(b));
+            var(out,factor);out+=extra;
+            for(std::size_t i=0;i<residuals.size();i+=128){
+                auto bytes=i?1u:std::max(1u,(bit_width(residuals.front())+7)/8);
+                out.push_back(char(8*bytes));
+                for(auto j=i;j<std::min(i+128,residuals.size());++j)le(out,residuals[j],bytes);
+            }
+            if(out.size()<=max_block)result.push_back(std::move(out));
+        }
     }
     return result;
 }
@@ -674,6 +690,7 @@ EncodedBlock auto_column(V data) {
             offer(9,rans(data));
         if(data.size()>=96 && data.size()<=(16u<<10) && best.payload.size()>data.size()/32)
             offer(21,raw_lzma(data,6,0,0,0));
+        if(best.codec==21)offer(21,raw_lzma(data,6u|LZMA_PRESET_EXTREME,0,0,0));
     }
     return best;
 }
