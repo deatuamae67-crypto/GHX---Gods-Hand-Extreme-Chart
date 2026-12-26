@@ -316,6 +316,22 @@ def _automatic(raw):
                     return 21, candidate
         return codec, packed
 
+    lane_savings = 0
+
+    def refine_lane(data, codec, packed):
+        nonlocal lane_savings
+        # Limit the deeper match search to short or highly repetitive lanes.
+        if (zstd is not None and 32 <= len(packed) < len(data) <= 256 << 10
+                and (len(data) <= 16 << 10 or len(packed) < len(data) // 16)):
+            candidate = zstandard(data, 22)
+            if len(candidate) < len(packed):
+                # Both packets include a stored length varint and the same raw length.
+                def cost(n):
+                    return n + (n.bit_length() + 6) // 7
+                lane_savings = cost(len(packed)) - cost(len(candidate))
+                return 7, candidate
+        return codec, packed
+
     def shorter(best, codec, payload):
         return (codec, payload) if best is None or len(payload) < len(best[1]) else best
 
@@ -339,6 +355,13 @@ def _automatic(raw):
                 best = (8, prefix + zstandard(data, 9))
                 if small:
                     best = shorter(best, 4, prefix + zlib.compress(data, 9))
+            rows = ghx_columns.HEAD.unpack_from(data)[0]
+            binary = b""
+
+            def prefer_binary(n):
+                margin = n // 20 if rows > 4096 and best[0] != 21 else 0
+                return 0 < n and n + margin < len(best[1])
+
             if len(best[1]) > len(data) // 64:
                 if not small and zstd is not None:
                     best = shorter(best, 8, prefix + zstandard(data, 15))
@@ -347,16 +370,18 @@ def _automatic(raw):
                         best = shorter(best, 21, b"\1" + prefix + compact(data, lc=lc))
                 elif len(best[1]) > len(data) // 8:
                     best = shorter(best, 21, b"\1" + prefix + compact(data, preset=3))
-                rows = ghx_columns.HEAD.unpack_from(data)[0]
                 if len(raw) <= AUTO_BLOCK and rows <= 131072 and len(best[1]) > 96:
                     directory = ghx_binary.encode(raw, data, column, patched=True, quick=True,
-                                                  refine_time=refine_time)
+                                                  refine_time=refine_time, refine_lane=refine_lane)
                     binary = ghx_binary.compact_directory(directory)
-                    if rows <= 4096 or best[0] == 21 or len(binary) + len(binary) // 20 < len(best[1]):
-                        best = shorter(best, 24, binary)
+            # Preserve the level-19 trial if the original directory lost.
+            # Compare the refined directory against the strongest challenger.
             if (best[0] == 8 and 16 << 10 < len(data) <= 1 << 20 and
-                    512 <= len(best[1]) < len(data) // 8):
+                    512 <= len(best[1]) < len(data) // 8 and
+                    not prefer_binary(len(binary) + lane_savings)):
                 best = shorter(best, 8, prefix + zstandard(data, 19))
+            if prefer_binary(len(binary)):
+                best = shorter(best, 24, binary)
 
     if (32 << 10 <= len(raw) <= AUTO_BLOCK and
             (len(direct[1]) <= len(raw) // 512 or (best and len(best[1]) <= len(raw) // 512))):
