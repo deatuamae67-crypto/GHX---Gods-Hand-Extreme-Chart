@@ -134,9 +134,33 @@ class AutomaticTests(unittest.TestCase):
             self.assertEqual(ghx_binary.expand_numeric(candidate, len(tokens), True),
                              b"".join(bytes([13, len(t)]) + t for t in tokens))
 
+    def _record_search(self, raw):
+        # Record the high-effort input sizes without fixing a library-specific
+        # compressed size or forcing a particular winner.
+        original = ghx.zstd.ZstdCompressor
+        sizes = {19: [], 22: []}
+
+        def compressor(*args, **kwargs):
+            encoder = original(*args, **kwargs)
+            level = kwargs.get("level")
+            if level not in sizes:
+                return encoder
+
+            class RecordingEncoder:
+                def compress(self, data):
+                    sizes[level].append(len(data))
+                    return encoder.compress(data)
+
+            return RecordingEncoder()
+
+        with patch.object(ghx.zstd, "ZstdCompressor", side_effect=compressor):
+            codec, packet = ghx.compress(raw)
+        return codec, packet, sizes
+
     @unittest.skipIf(ghx.zstd is None, "optional Zstandard module")
     def test_refine_decimal_taps_with_bounded_search(self):
         rng = random.Random(437)
+        lanes = random.Random(101)
         raw = bytearray()
         stamp = 0
         for i in range(15000):
@@ -144,32 +168,45 @@ class AutomaticTests(unittest.TestCase):
                 stamp += rng.randrange(50, 150)
             stamp += 1
             note = b"[%d.%06d,%d,0,null]" % (
-                stamp // 1000, (stamp % 1000) * 1000 + i % 21, i % 4)
+                stamp // 1000, (stamp % 1000) * 1000 + i % 21, lanes.randrange(4))
             raw.extend(ghx.RECORD.pack(0, len(note)) + note)
         raw = bytes(raw)
-        # Record the high-effort input sizes without fixing a library-specific
-        # compressed size or forcing a particular winner.
-        original = ghx.zstd.ZstdCompressor
-        sizes = []
-
-        def compressor(*args, **kwargs):
-            encoder = original(*args, **kwargs)
-            if kwargs.get("level") != 19:
-                return encoder
-
-            class RecordingEncoder:
-                def compress(self, data):
-                    sizes.append(len(data))
-                    return encoder.compress(data)
-
-            return RecordingEncoder()
-
-        with patch.object(ghx.zstd, "ZstdCompressor", side_effect=compressor):
-            codec, packet = ghx.compress(raw)
-        self.assertIn(len(sizes), (1, 2))
-        self.assertTrue(all(16 << 10 < n <= 1 << 20 for n in sizes))
+        codec, packet, sizes = self._record_search(raw)
+        self.assertIn(len(sizes[19]), (1, 2))
+        self.assertTrue(all(16 << 10 < n <= 1 << 20 for n in sizes[19]))
+        self.assertEqual(len(sizes[22]), 1)
+        self.assertTrue(32 < sizes[22][0] <= 16 << 10)
         self.assertEqual(ghx.decompress(codec, packet, len(raw)), raw)
         self.assertEqual(validate_ghx.decode(codec, packet, len(raw)), raw)
+
+    @unittest.skipIf(ghx.zstd is None, "optional Zstandard module")
+    def test_lane_refinement_preserves_whole_column_search(self):
+        encode = ghx_binary.encode
+
+        def without_lane(*args, **kwargs):
+            kwargs.pop("refine_lane", None)
+            return encode(*args, **kwargs)
+
+        # The same repeated lanes compete against different timestamp costs.
+        # The short packet can also cross the 128-byte varint boundary.
+        for jitter in (2, 8):
+            with self.subTest(jitter=jitter):
+                rng = random.Random(437)
+                lanes = [rng.randrange(8) for _ in range(123)]
+                raw = bytearray()
+                for i in range(26000):
+                    note = b"[%d,%d,0,null]" % (125*i + rng.randrange(jitter), lanes[i % 123])
+                    raw.extend(ghx.RECORD.pack(0, len(note)) + note)
+                raw = bytes(raw)
+                with patch.object(ghx_binary, "encode", side_effect=without_lane):
+                    _, previous, before = self._record_search(raw)
+                codec, packet, after = self._record_search(raw)
+                self.assertEqual(after[19], before[19])
+                self.assertEqual(len(after[22]), 1)
+                self.assertTrue(16 << 10 < after[22][0] <= 256 << 10)
+                self.assertLessEqual(len(packet), len(previous))
+                self.assertEqual(ghx.decompress(codec, packet, len(raw)), raw)
+                self.assertEqual(validate_ghx.decode(codec, packet, len(raw)), raw)
 
     def test_large_block_without_zstandard(self):
         raw = bytearray()

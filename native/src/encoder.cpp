@@ -694,7 +694,10 @@ EncodedBlock auto_column(V data) {
     }
     return best;
 }
-S binary_encode(V raw,V filtered,unsigned max_mode=1,bool high=false,bool compact=false,bool patched=false,bool quick=false) {
+struct AutomaticSearch {
+    std::size_t lane_savings=0;
+};
+S binary_encode(V raw,V filtered,unsigned max_mode=1,bool high=false,bool compact=false,bool patched=false,AutomaticSearch* quick=nullptr) {
     auto choose_high=[&](V input,CompressionProfile profile,bool advanced){
         if(quick)return auto_column(input);
         auto best=choose(input,profile,advanced);
@@ -738,8 +741,8 @@ S binary_encode(V raw,V filtered,unsigned max_mode=1,bool high=false,bool compac
                     mode=1;length=candidate.size();best=std::move(packed);selected=candidate;
                 }
             }
-            // Refine only the winning timestamp stream, while its backing
-            // candidate is still alive. Charge LZMA2 a decode cost margin.
+            // Refine only the winning transform while its backing candidate
+            // is still alive. Charge LZMA2 a decode cost margin on timestamps.
             if(quick && i==1 && best.codec==7 && length>(16u<<10) && length<=(512u<<10) &&
                best.payload.size()>=1024 && best.payload.size()<length/3){
                 auto packed=zstd(selected,19);
@@ -748,6 +751,19 @@ S binary_encode(V raw,V filtered,unsigned max_mode=1,bool high=false,bool compac
                     auto compacted=raw_lzma(selected,6u|LZMA_PRESET_EXTREME,0,0,0);
                     if(!compacted.empty() && compacted.size()+compacted.size()/20<best.payload.size())
                         best={21,std::move(compacted)};
+                }
+            }
+            // One deeper match search for short or highly repetitive lanes.
+            // Skip long, noisy streams where the search is expensive.
+            if(quick && i==2 && length<=(256u<<10) && best.payload.size()>=32 &&
+               best.payload.size()<length && (length<=(16u<<10) || best.payload.size()<length/16)){
+                auto packed=zstd(selected,22);
+                if(!packed.empty() && packed.size()<best.payload.size()){
+                    // Both versions are compressed. Only the stored length
+                    // varint and the payload can change the directory size.
+                    auto cost=[](std::size_t n){S size;var(size,n);return n+size.size();};
+                    quick->lane_savings=cost(best.payload.size())-cost(packed.size());
+                    best={7,std::move(packed)};
                 }
             }
         }
@@ -1044,6 +1060,13 @@ static EncodedBlock automatic_block(V raw) {
             };
             frame(8,zstd(data,9));
             if(small)frame(4,deflate_bytes(data,9));
+            const auto rows=read32(data,0);
+            AutomaticSearch search;
+            S binary;
+            auto prefer_binary=[&](std::size_t n){
+                const auto margin=rows>4096 && columns.codec!=21?n/20:0;
+                return n && n+margin<columns.payload.size();
+            };
             if(columns.payload.size()>data.size()/64){
                 if(!small)frame(8,zstd(data,15));
                 if(data.size()<=(256u<<10)){
@@ -1053,16 +1076,16 @@ static EncodedBlock automatic_block(V raw) {
                 }
                 // Bound token storage and avoid expanding a winning
                 // Zstandard stream into binary columns for marginal gains.
-                const auto rows=read32(data,0);
-                if(raw.size()<=(2u<<20) && rows<=131072 && columns.payload.size()>96){
-                    auto binary=compact_directory(binary_encode(raw,data,1,false,false,true,true));
-                    if(rows<=4096 || columns.codec==21 || binary.size()+binary.size()/20<columns.payload.size())
-                        offer(columns,24,std::move(binary));
-                }
+                if(raw.size()<=(2u<<20) && rows<=131072 && columns.payload.size()>96)
+                    binary=compact_directory(binary_encode(raw,data,1,false,false,true,&search));
             }
+            // Preserve the original level-19 budget. A lane improvement must
+            // not suppress a whole-column trial that would have run before.
             if(columns.codec==8 && data.size()>(16u<<10) && data.size()<=(1u<<20) &&
-               columns.payload.size()>=512 && columns.payload.size()<data.size()/8)
+               columns.payload.size()>=512 && columns.payload.size()<data.size()/8 &&
+               !prefer_binary(binary.size()+search.lane_savings))
                 frame(8,zstd(data,19));
+            if(prefer_binary(binary.size()))offer(columns,24,std::move(binary));
         }
     }
     // A symbol per physical record, including identical ones. Only try the
