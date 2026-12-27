@@ -36,6 +36,16 @@ target_link_libraries(ghx-temporal-test PRIVATE ghx_native)
 add_executable(ghx-encoder-test tests/encoder_test.cpp)
 target_link_libraries(ghx-encoder-test PRIVATE ghx_native)
 
+# The optional comparison tool is the only target which needs LZ4.
+option(GHX_CODEC_BENCHMARK "Benchmark rapid against LZ4 on validated records" OFF)
+if(GHX_CODEC_BENCHMARK)
+    find_path(LZ4_INCLUDE_DIR lz4.h REQUIRED)
+    find_library(LZ4_LIBRARY NAMES lz4 liblz4 lz4_static REQUIRED)
+    add_executable(ghx-codec-benchmark tests/codec_benchmark.cpp)
+    target_include_directories(ghx-codec-benchmark PRIVATE "${LZ4_INCLUDE_DIR}")
+    target_link_libraries(ghx-codec-benchmark PRIVATE ghx_native "${LZ4_LIBRARY}")
+endif()
+
 # Opt-in sanitizer/fuzzer build; production toolchain is unchanged.
 option(GHX_FUZZ "Build Clang libFuzzer decoder harness with ASan/UBSan" OFF)
 if(GHX_FUZZ)
