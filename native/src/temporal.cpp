@@ -1,5 +1,6 @@
 #include "ghx/temporal.hpp"
 #include "ghx/codec.hpp"
+#include "tap_decimal.hpp"
 #include <algorithm>
 #include <charconv>
 #include <future>
@@ -309,26 +310,58 @@ Block read_block(Reader& reader,std::size_t id,U budget,U* previous=nullptr) {
     out->rows=verified.count;
     return out;
 }
-}
-std::array<std::string,3> temporal_bounds(V raw) {
-    Time lo,hi,end; bool empty=true;std::size_t p=0;
+struct RawBounds { Time min,max,end; };
+RawBounds record_bounds(V raw) {
+    // At a fixed scale ordering the coefficients is exact. Keep views of
+    // both extrema, normalizing at most twice per scale, even when stamps
+    // are unsorted. Nonzero holds and other spellings use decimal arithmetic.
+    struct Range { std::int64_t low=0,high=0; V first,last; };
+    std::array<Range,13> taps{};
+    RawBounds bounds;
+    bool empty=true;
+    auto include=[&](const Time& start,const Time& end){
+        if(empty || start<bounds.min)bounds.min=start;
+        if(empty || bounds.max<start)bounds.max=start;
+        if(empty || bounds.end<end)bounds.end=end;
+        empty=false;
+    };
+    std::size_t p=0;
     while(p<raw.size()) {
         auto n=get32(raw,p+4);p+=8;
         check(n>0 && n<=max_note && n<=raw.size()-p,"invalid record for temporal bounds");
-        auto t=interval(raw.substr(p,static_cast<std::size_t>(n)));p+=static_cast<std::size_t>(n);
-        if(empty || t.start<lo) lo=t.start;
-        if(empty || hi<t.start) hi=t.start;
-        if(empty || end<t.end) end=t.end;
-        empty=false;
+        auto note=raw.substr(p,static_cast<std::size_t>(n));p+=static_cast<std::size_t>(n);
+        if(n>=7 && n<=24 && note[0]=='[' && note[n-5]==',' && digit(note[n-4]) &&
+           note[n-3]==',' && note[n-2]=='0' && note[n-1]==']'){
+            auto token=note.substr(1,n-6);
+            std::int64_t value;
+            unsigned scale;
+            if(detail::tap_decimal::parse(token,value,scale)){
+                auto& r=taps[scale];
+                if(r.first.empty() || value<r.low){r.low=value;r.first=token;}
+                if(r.last.empty() || value>r.high){r.high=value;r.last=token;}
+                continue;
+            }
+        }
+        auto t=interval(note);
+        include(t.start,t.end);
+    }
+    for(const auto& r:taps)if(!r.first.empty()){
+        auto lo=Time::parse(r.first),hi=Time::parse(r.last);
+        include(lo,lo);include(hi,hi);
     }
     check(!empty,"empty block");
+    return bounds;
+}
+}
+std::array<std::string,3> temporal_bounds(V raw) {
+    auto bounds=record_bounds(raw);
     auto spelling=[](const Time& t) {
         if(!t.sign) return std::string("0");
         auto exponent=t.point-static_cast<std::int64_t>(t.digits.size());
         if(exponent < -1000000000 || exponent > 1000000000)throw TemporalLimit("index exponent exceeds limit");
         return (t.sign<0?std::string("-"):std::string())+t.digits+"e"+std::to_string(exponent);
     };
-    return {spelling(lo),spelling(hi),spelling(end)};
+    return {spelling(bounds.min),spelling(bounds.max),spelling(bounds.end)};
 }
 void validate_temporal_bounds(const std::array<std::string,3>& b) {
     auto lo=Time::parse(b[0]),hi=Time::parse(b[1]),end=Time::parse(b[2]);
@@ -338,7 +371,7 @@ void compare_temporal_bounds(const std::array<std::string,3>& a,const std::array
     for(unsigned i=0;i<3;++i)check(equal(Time::parse(a[i]),Time::parse(b[i])),"embedded temporal bounds mismatch");
 }
 struct TemporalReader::Impl {
-    struct Bounds { Time min,max,end; };
+    using Bounds=RawBounds;
     struct Cached { std::size_t id,charge; Block data; };
     std::filesystem::path path;
     StreamingOptions options;
@@ -392,7 +425,10 @@ struct TemporalReader::Impl {
         std::vector<std::size_t>().swap(anchors);
         std::vector<Slot>().swap(slots);
     }
-    Impl(const std::filesystem::path& p,StreamingOptions o):path(p),options(o),reader(p) {
+    Impl(const std::filesystem::path& p,StreamingOptions o,
+         const std::function<void(V)>& verified_block={}):path(p),options(o),reader(p) {
+        if(verified_block)check(reader.revision()==2 && !o.trust_embedded_index && o.cache_bytes==0,
+                                "expected a flat indexed file for block verification");
         check(o.workers>=1 && o.workers<=4,"worker count must be 1..4");
         check(reader.declared_notes()<=o.max_notes,"declared note count exceeds index budget");
         auto count=reader.blocks();
@@ -426,7 +462,7 @@ struct TemporalReader::Impl {
         std::size_t charge=bounds.capacity()*sizeof(Bounds)+
             (order.capacity()+prefix_max.capacity()+prefix_end.capacity())*sizeof(std::size_t);
         check(charge<=o.index_bytes,"temporal index exceeds budget");
-        bool first=true; U previous=0;
+        U previous=0;
         bool fast=o.trust_embedded_index && reader.revision()==2;
         bool warm=reader.revision()==2 && o.cache_bytes!=0;
         if(!fast)reserve_slots(o.index_bytes-charge);
@@ -452,25 +488,20 @@ struct TemporalReader::Impl {
                         empty=false;
                     }
                 }else{
-                    actual=scan_bounds(*data->bytes);
+                    actual=record_bounds(*data->bytes);
                 }
                 check(same(actual,b),"embedded temporal index mismatch");
                 b=std::move(actual);
                 total+=data->rows;
-                first=false;
                 if(cost && cost<=o.cache_bytes-stat.cached_bytes)insert(i,data,cost);
                 else warm=false;
             }else if(!fast) {
-                Bounds actual;
-                reader.visit_block(i,[&](const NoteRecord& n) {
-                    check((first || n.section>=previous) && total<reader.declared_notes() &&
-                          total<o.max_notes,"invalid global record ordering or count");
-                    first=false; previous=n.section; ++total;
-                    extend(actual,interval(n.json),empty);
-                },o.max_notes-total);
-                check(!empty,"empty block");
+                auto block=reader.validated_block_in_order(i,reader.declared_notes()-total,previous);
+                auto actual=record_bounds(*block.bytes);
                 if(reader.revision()==2) check(same(actual,b),"embedded temporal index mismatch");
+                total+=block.count;
                 b=std::move(actual);
+                if(verified_block)verified_block(*block.bytes);
             }
             auto extra=b.min.digits.capacity()+b.max.digits.capacity()+b.end.digits.capacity();
             check(extra<=o.index_bytes-charge,"temporal index exceeds budget");
@@ -544,30 +575,12 @@ struct TemporalReader::Impl {
                 if(paged_candidate(start+j,begin,end,mode) && !visitor(start+j))return;
         }
     }
-    static void extend(Bounds& b,const Interval& n,bool& empty) {
-        if(empty || n.start<b.min) b.min=n.start;
-        if(empty || b.max<n.start) b.max=n.start;
-        if(empty || b.end<n.end) b.end=n.end;
-        empty=false;
-    }
     static bool same(const Bounds& a,const Bounds& b) {
         return equal(a.min,b.min) && equal(a.max,b.max) && equal(a.end,b.end);
     }
-    static Bounds scan_bounds(V bytes) {
-        Bounds actual; bool empty=true;
-        std::size_t p=0;
-        while(p<bytes.size()) {
-            auto n=get32(bytes,p+4); p+=8;
-            check(n<=bytes.size()-p,"invalid cached note");
-            extend(actual,interval(bytes.substr(p,static_cast<std::size_t>(n))),empty);
-            p+=static_cast<std::size_t>(n);
-        }
-        check(!empty,"empty block");
-        return actual;
-    }
     void check_cached(std::size_t id,V bytes) const {
         if(verified || paged) return; // Reader verifies every visited paged block's bounds
-        check(same(scan_bounds(bytes),bounds[id]),"embedded temporal index mismatch");
+        check(same(record_bounds(bytes),bounds[id]),"embedded temporal index mismatch");
     }
     bool paged_candidate(std::size_t id,const Time& begin,const Time& end,QueryMode mode) {
         if(!reader.indexed())return true;
@@ -666,6 +679,16 @@ struct TemporalReader::Impl {
 };
 TemporalReader::TemporalReader(const std::filesystem::path& p,StreamingOptions o)
     :impl_(std::make_unique<Impl>(p,o)) {}
+U TemporalReader::verify_indexed_records(const std::filesystem::path& p,
+                                          const std::function<void(V)>& visitor,U budget) {
+    check(bool(visitor),"verification requires a block visitor");
+    StreamingOptions options;
+    options.cache_bytes=0;
+    options.max_notes=budget;
+    Impl scan(p,options,visitor);
+    check(scan.verified,"index verification failed");
+    return scan.total;
+}
 TemporalReader::~TemporalReader()=default;
 bool TemporalReader::fully_verified() const noexcept { return impl_->verified; }
 U TemporalReader::notes() const noexcept { return impl_->total; }

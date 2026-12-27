@@ -284,7 +284,13 @@ static U pack_json_impl(const std::filesystem::path& source,const std::filesyste
     }
     // Compare the exact ordered record stream, not merely its count.
     RecordDigest decoded;
-    {
+    if(options.indexed && !options.page_rows){
+        // Block bytes are precisely the concatenation of the ordered
+        // section/length/note triples supplied to the source hash.
+        auto count=TemporalReader::verify_indexed_records(candidate,
+            [&](V block){decoded.bytes(block);},options.max_notes);
+        check(count==total,"verification failed");
+    }else{
         Reader reader(candidate);
         check(reader.visit_all([&](const NoteRecord& n){decoded.add(n.section,n.json);},options.max_notes)==total,"verification failed");
         if(options.section_rows){
@@ -294,11 +300,6 @@ static U pack_json_impl(const std::filesystem::path& source,const std::filesyste
         }
     }
     check(decoded.finish()==source_records.finish(),"ordered source record digest mismatch");
-    // Indexed flat files also verify embedded bounds; paged Reader already does.
-    if(options.indexed && !options.page_rows) {
-        StreamingOptions o;o.max_notes=options.max_notes;
-        TemporalReader reader(candidate,o);check(reader.fully_verified() && reader.notes()==total,"index verification failed");
-    }
     // Atomic no-overwrite publication on the same filesystem. Hard links must
     // be supported by the destination filesystem; no unsafe overwrite fallback.
     if(before_publish)before_publish();

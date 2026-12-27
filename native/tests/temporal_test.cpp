@@ -22,6 +22,10 @@ void expect_note(ghx::TemporalReader& reader,std::uint64_t id,unsigned section,s
 }
 int main(int argc,char** argv) {
     try {
+        if(argc==3 && std::string(argv[1])=="--reject-scan"){
+            reject([&]{ghx::TemporalReader::verify_indexed_records(argv[2],[](std::string_view){});});
+            return 0;
+        }
         if(argc==3 && std::string(argv[1])=="--repeated"){
             ghx::TemporalReader reader(argv[2]);
             check(reader.query("0","1")==260,"partial repeated-group count");
@@ -121,6 +125,21 @@ int main(int argc,char** argv) {
             return 0;
         }
         check(argc>=2 && argc<=4,"expected fixture and optional indexed/paged fixtures");
+        if(argc>=3){
+            ghx::Reader original(argv[1]);
+            std::size_t next=0;
+            auto compare=[&](std::string_view block){
+                auto expected=original.validated_block(next++);
+                check(block==*expected.bytes,"verification changed record bytes");
+            };
+            check(ghx::TemporalReader::verify_indexed_records(argv[2],compare,12)==12 &&
+                  next==original.blocks(),"verification lost a block");
+            auto ignore=[](std::string_view){};
+            reject([&]{ghx::TemporalReader::verify_indexed_records(argv[2],ignore,11);});
+            reject([&]{ghx::TemporalReader::verify_indexed_records(argv[2],{});});
+            reject([&]{ghx::TemporalReader::verify_indexed_records(argv[1],ignore);});
+            if(argc==4)reject([&]{ghx::TemporalReader::verify_indexed_records(argv[3],ignore);});
+        }
         // A validated view owns the original record bytes even after
         // the decoder window is replaced and the file is closed.
         auto retained=[&]{

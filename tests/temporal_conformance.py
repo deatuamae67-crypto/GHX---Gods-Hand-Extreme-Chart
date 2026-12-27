@@ -49,6 +49,9 @@ def main():
             [(1,b"[100,0,0]"),(1,b"[1.234567890123456790,1,0]"),(1,b"[-10,0,0]")],
             [(1,b"[12,1,0]"),(1,b"[10,2,0]"),(1,b"[999,3,0]")]
         ]
+        def reject_scan(file):
+            subprocess.run([args.api_test.resolve(), "--reject-scan", file], check=True, timeout=60)
+
         write(path,groups)
         indexed_fixture=Path(tmp)/"indexed-api.ghx"
         ghx.add_index(path,indexed_fixture)
@@ -142,6 +145,19 @@ def main():
             else:
                 assert at_end==b""
                 assert before_end==encode_rows([row])
+        # Exact cross-scale extrema with trailing zeroes, overlapping holds,
+        # unsorted timestamps and adjacent values that round to the same float.
+        mixed=Path(tmp)/"mixed.json"
+        packed=Path(tmp)/"mixed.ghx"
+        times = ["100000.000000001", "0.000000000001", "100000.000000002",
+                 "99999.9999999999", "2.00", "3", "100000.000000002", "0.01"]
+        mixed.write_text('{"song":{"notes":[{"sectionNotes":[' +
+                         ','.join('[' + t + ',3,0]' for t in times) +
+                         ',[0.01,2,100000.0]]}]}}')
+        run("pack",mixed,packed,"--profile","rapid")
+        with ghx.Reader(packed) as reader:
+            assert reader.temporal==[(Decimal(times[1]), Decimal(times[2]), Decimal("100000.01"))]
+        assert run("range",packed,times[0],times[2])==encode_rows([(0,b"[100000.000000001,3,0]")])
         # Randomized disordered blocks, exact decimal boundaries, duplicates.
         rng=random.Random(921)
         rows=[]
@@ -210,6 +226,7 @@ def main():
         assert run("range",order_path,"100","101")==b""
         for blocks in ([[0,1,0]],[[0]*128+[1,0]],[[1]*128+[0]],[[0,1],[0,1]]):
             section_archive(blocks)
+            reject_scan(order_path)
             run("records",order_path,ok=False)
             run("validate",order_path,ok=False)
             run("range",order_path,"100","101",ok=False)
@@ -223,6 +240,7 @@ def main():
             last=reader.offsets[-1]
         bad=bytearray(raw); bad[last+20]^=1
         indexed.write_bytes(bad)
+        reject_scan(indexed)
         run("range",indexed,"0","0.001",ok=False)
         assert run("range",indexed,"0","0.001","--trusted-index")==encode_rows([(0,b"[0,1,0]")])
         run("range",indexed,"100","101","--trusted-index",ok=False)
@@ -231,6 +249,7 @@ def main():
         meta["temporal"][0]=["10000","10001","10002"]
         encoded=ghx.encode_json(meta).encode()
         indexed.write_bytes(raw[:off]+encoded+ghx.FOOTER.pack(b"GHXE",off,len(encoded),ghx.digest(encoded)))
+        reject_scan(indexed)
         run("validate",indexed,ok=False)
         run("range",indexed,"0","0.001",ok=False)
         run("range",indexed,"10000","10001","--trusted-index",ok=False)

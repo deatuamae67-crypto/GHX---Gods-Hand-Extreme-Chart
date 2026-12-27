@@ -51,6 +51,12 @@ public:
     // Builds and validates an in-memory index by scanning every original
     // record once. The archive must remain immutable for this object's life.
     explicit TemporalReader(const std::filesystem::path&, StreamingOptions = {});
+    // Verify a flat revision 2 archive and visit its raw record blocks in
+    // order without a second decode. Views expire after each callback.
+    // The full count and index are guaranteed only on successful return.
+    static std::uint64_t verify_indexed_records(const std::filesystem::path&,
+                                               const std::function<void(std::string_view)>&,
+                                               std::uint64_t budget=default_note_budget);
     ~TemporalReader();
     TemporalReader(const TemporalReader&) = delete;
     TemporalReader& operator=(const TemporalReader&) = delete;
