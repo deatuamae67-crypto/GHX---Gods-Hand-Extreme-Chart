@@ -16,6 +16,7 @@
 #include <array>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <numeric>
 #include <limits>
 #include <stdexcept>
@@ -1096,6 +1097,43 @@ std::string encode_trained(V raw,const ModelBank& models){
     catch(const std::runtime_error&){return {};}
     return head;
 }
+// One Double Fast search on the five ordinary predictor streams. GHX1
+// already specifies the inverse (codec 8), including the exact byte count.
+// Small tables keep independent blocks cheap, even on a cold context.
+static S rapid_frame(V input,bool filtered) {
+    std::unique_ptr<ZSTD_CCtx,decltype(&ZSTD_freeCCtx)> ctx(ZSTD_createCCtx(),ZSTD_freeCCtx);
+    check(bool(ctx),"Zstandard context allocation failed");
+    auto set=[&](ZSTD_cParameter field,int value){
+        check(!ZSTD_isError(ZSTD_CCtx_setParameter(ctx.get(),field,value)),"invalid rapid parameters");
+    };
+    set(ZSTD_c_compressionLevel,3);
+    set(ZSTD_c_strategy,ZSTD_dfast);
+    set(ZSTD_c_hashLog,14);
+    set(ZSTD_c_chainLog,13);
+    set(ZSTD_c_minMatch,4);
+    set(ZSTD_c_windowLog,21);
+    S out;
+    if(filtered)le(out,input.size());
+    const auto prefix=out.size();
+    out.resize(prefix+ZSTD_compressBound(input.size()));
+    const auto n=ZSTD_compress2(ctx.get(),out.data()+prefix,out.size()-prefix,input.data(),input.size());
+    check(!ZSTD_isError(n),"rapid compression failed");
+    out.resize(prefix+n);
+    return out;
+}
+static EncodedBlock rapid_block(V raw) {
+    if(raw.size()>=48){
+        auto data=filter(raw);
+        if(!data.empty() && data.size()<=max_block && data.size()<raw.size()){
+            auto stream=rapid_frame(data,true);
+            if(stream.size()<raw.size())return {8,std::move(stream)};
+        }
+    }
+    auto direct=rapid_frame(raw,false);
+    if(direct.size()<raw.size())return {7,std::move(direct)};
+    return {0,S(raw)};
+}
+
 // One deterministic policy. Compare complete payloads, including mode
 // tags, lengths and directories. Prefer direct decoding on very close ties.
 static EncodedBlock automatic_block(V raw) {
@@ -1164,6 +1202,7 @@ static EncodedBlock automatic_block(V raw) {
 }
 static EncodedBlock encode_block_impl(V raw,CompressionProfile profile,bool tuned) {
     check(!raw.empty() && raw.size()<=max_block,"invalid raw block size");
+    if(profile==CompressionProfile::rapid)return rapid_block(raw);
     if(profile==CompressionProfile::automatic)return automatic_block(raw);
     const bool higher=profile==CompressionProfile::absolute;
     if(profile==CompressionProfile::v38_absolute)profile=CompressionProfile::absolute;

@@ -114,6 +114,46 @@ class AutomaticTests(unittest.TestCase):
         self.assertEqual(ghx.verify(self.output, self.source), 1)
         self.assertEqual(validate_ghx.validate(self.output)["actual_notes"], 1)
 
+    def test_rapid_explicit_columns_and_raw_fallback(self):
+        # Inspect the uncompressed columns as well as both complete inverses.
+        # Every occurrence has an independent section, time, lane, hold and tail.
+        notes = [b"[123456.123456789,2,0]"] * 513 + [
+            b"[-0.000,1,1E-19]", b'[1.234567890123456789,2,0,"a,b"]',
+            b'[12,4,0,null,{"a":[1,2]}]', b"[7.50,8,2]"]
+        raw = b"".join(ghx.RECORD.pack(i // 128, len(n)) + n for i, n in enumerate(notes))
+        tiny = ghx.RECORD.pack(0, 7) + b"[0,0,0]"
+        for module in (None, ghx.zstd):
+            with patch.object(ghx, "zstd", module):
+                codec, payload = ghx.compress(raw, "rapid")
+                self.assertEqual(codec, 8 if module else 4)
+                self.assertLess(len(payload), len(raw))
+                expected = ghx_columns.transform(raw)
+                self.assertEqual(int.from_bytes(payload[:4], "little"), len(expected))
+                unpack = module.ZstdDecompressor().decompress if module else zlib.decompress
+                self.assertEqual(unpack(payload[4:]), expected)
+                self.assertEqual(ghx_columns.HEAD.unpack_from(expected)[0], len(notes))
+                self.assertEqual(ghx.decompress(codec, payload, len(raw)), raw)
+                self.assertEqual(validate_ghx.decode(codec, payload, len(raw)), raw)
+                self.assertEqual(ghx.compress(tiny, "rapid"), (0, tiny))
+                with self.assertRaises(ValueError):
+                    ghx.compress(b"", "rapid")
+
+    def test_rapid_cli_and_index_fallback(self):
+        self.source.write_text('{"song":{"notes":[{"sectionNotes":[[1,2,0],[1,2,0]]}]}}')
+        subprocess.run([sys.executable, ghx.__file__, "pack", self.source, self.output,
+                        "--profile", "rapid"], check=True, capture_output=True)
+        with ghx.Reader(self.output) as reader:
+            self.assertEqual(reader.revision, 2)
+            self.assertEqual(list(reader.records()), [(0, [1, 2, 0]), (0, [1, 2, 0])])
+        self.source.write_text('{"song":{"notes":[{"sectionNotes":[[0,0,0],[1E-5000,0,1]]}]}}')
+        self.assertEqual(ghx.pack(self.source, self.output, "rapid", block_size=8), 2)
+        with ghx.Reader(self.output) as reader:
+            self.assertEqual((reader.revision, len(reader.offsets)), (1, 2))
+        prior = self.output.read_bytes()
+        with self.assertRaises(ghx_index.IndexLimit):
+            ghx.pack(self.source, self.output, "rapid", indexed=True)
+        self.assertEqual(prior, self.output.read_bytes())
+
     def test_ordinary_codecs_and_optional_dependency(self):
         rng = random.Random(437)
         noisy = [b"[%d,%d,%d]" % (i * 3, rng.randrange(8), rng.randrange(40))

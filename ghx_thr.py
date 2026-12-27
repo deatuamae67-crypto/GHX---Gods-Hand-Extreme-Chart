@@ -291,11 +291,11 @@ def publish(destination, action):
 
 def import_thr(source,destination,part=0,profile="auto",block_size=None,indexed=None,max_notes=ghx.DEFAULT_LIMIT,compressed_manifest=None):
     if block_size is None:
-        block_size = ghx.AUTO_BLOCK if profile == "auto" else 1 << 20
+        block_size = ghx.AUTO_BLOCK if profile in ghx.AUTOMATIC_LAYOUT else 1 << 20
     if indexed is None:
-        indexed = profile == "auto"
+        indexed = profile in ghx.AUTOMATIC_LAYOUT
     if compressed_manifest is None:
-        compressed_manifest = profile == "auto"
+        compressed_manifest = profile in ghx.AUTOMATIC_LAYOUT
     require(profile in ghx.PROFILES and 1<=block_size<=ghx.MAX_BLOCK,"invalid GHX settings")
     with ThrReader(source,part,max_notes) as reader:
         def write(path):
@@ -330,7 +330,7 @@ def import_thr(source,destination,part=0,profile="auto",block_size=None,indexed=
                 if indexed:meta["temporal"]=temporal
                 manifest=ghx.encode_json(meta).encode()
                 require(len(manifest)<=ghx.manifest_budget(),"GHX manifest exceeds limit")
-                ghx.write_manifest(out,manifest,compressed_manifest,dictionary=profile=="auto")
+                ghx.write_manifest(out,manifest,compressed_manifest,dictionary=profile in ghx.AUTOMATIC_LAYOUT)
             require(validate_ghx.validate(path,max_notes)["actual_notes"]==total,"GHX validation failed")
             from ghx_edit import raw_block
             actual=hashlib.sha256()

@@ -171,7 +171,7 @@ class PersistentPages:
         return dict(sections=section_count,block_pending=self.block_pending,section_pending=self.section_pending,
                     files={key:f.commit() for key,f in self.streams.items()})
 
-NATIVE_PROFILES=("fast","balanced","max","v11-absolute","v12-absolute","v13-absolute",
+NATIVE_PROFILES=("auto","rapid","fast","balanced","max","v11-absolute","v12-absolute","v13-absolute",
                  "v14-absolute","v20-absolute","v21-absolute","v22-absolute","v23-absolute",
                  "v25-absolute","v26-absolute","v38-absolute","absolute")
 

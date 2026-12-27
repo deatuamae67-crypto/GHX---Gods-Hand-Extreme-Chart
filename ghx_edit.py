@@ -104,7 +104,7 @@ def edit(source, destination, plan, profile="auto", block_size=1<<20,
          max_notes=ghx.DEFAULT_LIMIT, compressed_manifest=None):
     """Produce a new archive; unchanged compressed blocks are copied verbatim."""
     if compressed_manifest is None:
-        compressed_manifest = profile == "auto"
+        compressed_manifest = profile in ghx.AUTOMATIC_LAYOUT
     if profile not in ghx.PROFILES or type(block_size) is not int or not 1 <= block_size <= ghx.MAX_BLOCK:
         ghx.fail("invalid compression settings")
     if type(max_notes) is not int or max_notes < 0:
@@ -225,7 +225,7 @@ def edit(source, destination, plan, profile="auto", block_size=1<<20,
                 encoded = ghx.encode_json(meta).encode("utf-8")
                 if len(encoded) > ghx.manifest_budget():
                     ghx.fail("manifest exceeds limit")
-                ghx.write_manifest(out,encoded,compressed_manifest,dictionary=profile=="auto")
+                ghx.write_manifest(out,encoded,compressed_manifest,dictionary=profile in ghx.AUTOMATIC_LAYOUT)
                 out.flush()
                 os.fsync(out.fileno())
             # Independent structural validation, then independent decoding and

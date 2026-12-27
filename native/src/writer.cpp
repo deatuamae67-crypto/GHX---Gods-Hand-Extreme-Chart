@@ -873,7 +873,7 @@ U Writer::finish(V skeleton) {
         if(p.options.compressed_manifest) {
             auto candidate=compress_manifest(meta);
             if(!candidate.empty())footer="GHXZ";
-            if(p.options.profile==CompressionProfile::automatic && meta.size()<=(1u<<20)){
+            if(uses_automatic_layout(p.options.profile) && meta.size()<=(1u<<20)){
                 auto preset=compress_manifest(meta,4,ManifestMode::preset);
                 if(!preset.empty() && preset.size()<=meta.size()/8){
                     auto split=compress_manifest(meta,4,ManifestMode::sections);

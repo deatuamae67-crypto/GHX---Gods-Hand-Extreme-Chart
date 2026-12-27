@@ -264,7 +264,34 @@ def sections_of(chart):
 
 
 AUTO_BLOCK = 2 << 20
-PROFILES = ("auto", "fast", "balanced", "legacy-max", "max", "v02-absolute", "v03-absolute", "v04-absolute", "v11-absolute", "v12-absolute", "v13-absolute", "v14-absolute", "v20-absolute", "v21-absolute", "v22-absolute", "v23-absolute", "v25-absolute", "v26-absolute", "v38-absolute", "absolute")
+AUTOMATIC_LAYOUT = ("auto", "rapid")
+PROFILES = AUTOMATIC_LAYOUT + ("fast", "balanced", "legacy-max", "max", "v02-absolute", "v03-absolute", "v04-absolute", "v11-absolute", "v12-absolute", "v13-absolute", "v14-absolute", "v20-absolute", "v21-absolute", "v22-absolute", "v23-absolute", "v25-absolute", "v26-absolute", "v38-absolute", "absolute")
+
+
+def _rapid(raw):
+    """Single bounded predictor pass using the ordinary GHX1 column grammar."""
+    if not 0 < len(raw) <= MAX_BLOCK:
+        fail("invalid raw block size")
+
+    def frame(data):
+        if zstd is None:
+            return zlib.compress(data, 1)
+        parameters = zstd.ZstdCompressionParameters.from_level(
+            3, source_size=len(data), strategy=zstd.STRATEGY_DFAST,
+            hash_log=14, chain_log=13, min_match=4, window_log=21,
+            write_content_size=True)
+        return zstd.ZstdCompressor(compression_params=parameters).compress(data)
+
+    if len(raw) >= 48:
+        data = ghx_columns.transform(raw)
+        if len(data) < len(raw):
+            payload = struct.pack("<I", len(data)) + frame(data)
+            if len(payload) < len(raw):
+                return (8 if zstd is not None else 4), payload
+    direct = frame(raw)
+    if len(direct) < len(raw):
+        return (7 if zstd is not None else 1), direct
+    return 0, raw
 
 
 def _automatic(raw):
@@ -401,6 +428,11 @@ def _automatic(raw):
 
 def compress(raw, profile="auto"):
     """Choose one complete payload, including filter framing."""
+    if profile == "rapid":
+        chosen = _rapid(raw)
+        if decompress(*chosen, len(raw)) != raw:
+            fail("rapid encoder roundtrip mismatch")
+        return chosen
     if profile == "auto":
         return _automatic(raw)
     new_predictor=profile=="absolute"
@@ -822,12 +854,12 @@ def write_manifest(out, raw, compressed=False, *, dictionary=False):
 def pack(source, destination, profile="auto", block_size=None, indexed=None,
          compressed_manifest=None, max_notes=DEFAULT_LIMIT, adaptive=False, reuse_identical_blocks=True):
     if block_size is None:
-        block_size = AUTO_BLOCK if profile == "auto" else 1 << 20
-    optional_index = indexed is None and profile == "auto"
+        block_size = AUTO_BLOCK if profile in AUTOMATIC_LAYOUT else 1 << 20
+    optional_index = indexed is None and profile in AUTOMATIC_LAYOUT
     if indexed is None:
-        indexed = profile == "auto"
+        indexed = profile in AUTOMATIC_LAYOUT
     if compressed_manifest is None:
-        compressed_manifest = profile == "auto"
+        compressed_manifest = profile in AUTOMATIC_LAYOUT
     if profile not in PROFILES or not 1 <= block_size <= MAX_BLOCK:
         fail("invalid compression settings")
     if type(max_notes) is not int or not 0 <= max_notes < 2**64:
@@ -899,7 +931,7 @@ def pack(source, destination, profile="auto", block_size=None, indexed=None,
         if indexed:
             meta["temporal"] = temporal
         manifest = encode_json(meta).encode("utf-8")
-        write_manifest(out, manifest, compressed_manifest, dictionary=profile == "auto")
+        write_manifest(out, manifest, compressed_manifest, dictionary=profile in AUTOMATIC_LAYOUT)
     return total
 
 
@@ -1293,7 +1325,8 @@ def main():
     p = sub.add_parser("pack", description="Automatic GHX1 compression with a time index.")
     p.add_argument("source")
     p.add_argument("destination")
-    p.add_argument("--profile", choices=PROFILES, default="auto", help=argparse.SUPPRESS)
+    p.add_argument("--profile", metavar="PROFILE", choices=PROFILES, default="auto",
+                   help="auto searches for size (default), rapid prioritizes throughput")
     p.add_argument("--block-size", type=int, help=argparse.SUPPRESS)
     p.add_argument("--adaptive-blocks",action="store_true",help=argparse.SUPPRESS)
     p.add_argument("--optimize-segments",action="store_true",help=argparse.SUPPRESS)
@@ -1326,8 +1359,8 @@ def main():
     try:
         if args.command == "pack":
             if args.block_size is None:
-                args.block_size = AUTO_BLOCK if args.profile == "auto" else 1 << 20
-            if args.profile == "auto":
+                args.block_size = AUTO_BLOCK if args.profile in AUTOMATIC_LAYOUT else 1 << 20
+            if args.profile in AUTOMATIC_LAYOUT:
                 args.compressed_manifest = True
                 if args.optimize_segments or args.optimize_blocks:
                     args.indexed = True

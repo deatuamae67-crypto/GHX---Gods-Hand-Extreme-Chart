@@ -199,6 +199,28 @@ def main():
         with ghx.Reader(from_python) as a, ghx.Reader(automatic) as b:
             assert list(a.records())==list(b.records())
             assert a.chart==b.chart
+        # Rapid uses existing on-disk codecs and keeps every lexical record,
+        # including equal timestamps and literal fields split across blocks.
+        expected=run("records",automatic)
+        for workers in (1,2):
+            rapid=root/f"rapid-{workers}.ghx"
+            run("pack",src,rapid,"--profile","rapid","--workers",workers,"--block-size",4096)
+            assert run("records",rapid)==expected
+            assert validate_ghx.validate(rapid)["actual_notes"]==count
+            with ghx.Reader(rapid) as reader:
+                assert reader.revision==2 and reader.compressed_manifest
+                assert len(reader.offsets)>1 and len(list(reader.records()))==count
+                assert rapid.read_bytes()[reader.offsets[0]+4]==8
+            prior=rapid.read_bytes()
+            run("pack",src,rapid,"--profile","rapid","--max-notes",count-1,ok=False)
+            assert rapid.read_bytes()==prior
+        assert (root/"rapid-1.ghx").read_bytes()==(root/"rapid-2.ghx").read_bytes()
+        rapid_python=root/"rapid-python.ghx"
+        ghx.pack(src,rapid_python,"rapid",block_size=4096)
+        assert json.loads(run("validate",rapid_python))["actual_notes"]==count
+        with ghx.Reader(rapid_python) as a, ghx.Reader(rapid) as b:
+            assert list(a.records())==list(b.records()) and a.chart==b.chart
+        print("rapid GHX1 writer interoperability passed",flush=True)
         # Repeated headers must preserve section membership, schema and
         # node budgets. Include punctuation inside a string for the fallback.
         repeat=root/"headers.json"

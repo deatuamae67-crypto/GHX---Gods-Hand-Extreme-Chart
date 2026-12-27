@@ -340,7 +340,7 @@ def pack(source,destination,profile="auto",block_size=None,page_rows=256,indexed
          *,raw_notes=False):
     """Stream a paged chart. raw_notes retains the validated UTF-8 note arrays."""
     if block_size is None:
-        block_size = ghx.AUTO_BLOCK if profile == "auto" else 1 << 20
+        block_size = ghx.AUTO_BLOCK if profile in ghx.AUTOMATIC_LAYOUT else 1 << 20
     if profile not in ghx.PROFILES or type(block_size) is not int or not 1<=block_size<=ghx.MAX_BLOCK:
         ghx.fail("invalid compression settings")
     if type(page_rows) is not int or not 1<=page_rows<=PAGE_ROWS_MAX:

@@ -83,7 +83,7 @@ void record(const ghx::NoteRecord& note) {
     if(!std::cout) throw std::runtime_error("output failed");
 }
 void usage() {
-    std::cerr << "Usage: ghx-native pack chart.json chart.ghx [--workers N] [--max-notes N] (automatic compression and time index)\n"
+    std::cerr << "Usage: ghx-native pack chart.json chart.ghx [--workers N] [--max-notes N] [--profile auto|rapid|...]\n"
               << "       ghx-native stage-build SOURCE STAGE INDEX [--target-bytes N] [--max-notes N] [--checkpoint WORKSPACE] [--stop-after-chunks N]\n"
               << "       ghx-native stage-index-verify SOURCE STAGE INDEX [--max-notes N]\n"
               << "       ghx-native stage-index-records SOURCE STAGE INDEX BEGIN END [--trusted-index] [--max-notes N]\n"
@@ -230,6 +230,7 @@ int main(int argc,char** argv) {
                     std::string_view value=argv[i++];
                     if(flag=="--profile"){
                         if(value=="auto") options.profile=ghx::CompressionProfile::automatic;
+                        else if(value=="rapid") options.profile=ghx::CompressionProfile::rapid;
                         else if(value=="fast") options.profile=ghx::CompressionProfile::fast;
                         else if(value=="balanced") options.profile=ghx::CompressionProfile::balanced;
                         else if(value=="max") options.profile=ghx::CompressionProfile::maximum;
@@ -312,6 +313,7 @@ int main(int argc,char** argv) {
                         options.block_size=static_cast<std::size_t>(n);
                     }else if(flag=="--profile"){
                         if(value=="auto")options.profile=ghx::CompressionProfile::automatic;
+                        else if(value=="rapid") options.profile=ghx::CompressionProfile::rapid;
                         else if(value=="fast")options.profile=ghx::CompressionProfile::fast;
                         else if(value=="balanced")options.profile=ghx::CompressionProfile::balanced;
                         else if(value=="max")options.profile=ghx::CompressionProfile::maximum;
@@ -321,7 +323,7 @@ int main(int argc,char** argv) {
                     }else throw std::runtime_error("unknown edit option");
                 }
             }
-            if(options.profile==ghx::CompressionProfile::automatic)options.compressed_manifest=true;
+            if(ghx::uses_automatic_layout(options.profile))options.compressed_manifest=true;
             auto r=ghx::edit_archive(argv[2],argv[3],argv[4],options);
             std::cout << "{\"actual_notes\":" << r.actual_notes << ",\"source_notes\":" << r.source_notes
                       << ",\"copied_blocks\":" << r.copied_blocks
@@ -466,6 +468,7 @@ int main(int argc,char** argv) {
                     std::string_view value=argv[i++];
                     if(flag=="--profile") {
                         if(value=="auto") options.profile=ghx::CompressionProfile::automatic;
+                        else if(value=="rapid") options.profile=ghx::CompressionProfile::rapid;
                         else if(value=="fast") options.profile=ghx::CompressionProfile::fast;
                         else if(value=="balanced") options.profile=ghx::CompressionProfile::balanced;
                         else if(value=="max") options.profile=ghx::CompressionProfile::maximum;
@@ -515,7 +518,7 @@ int main(int argc,char** argv) {
                 }
             }
             const bool require_index=options.indexed;
-            if(options.profile==ghx::CompressionProfile::automatic) {
+            if(ghx::uses_automatic_layout(options.profile)) {
                 // Explicit paged layouts keep their original opt-in index.
                 // A plain paged archive cannot be used to build a GHXI tree.
                 const bool paged=options.page_rows || options.section_rows || train ||
@@ -571,7 +574,7 @@ int main(int argc,char** argv) {
             } catch(const ghx::TemporalLimit&) {
                 // A failed attempt has not published anything. Only the
                 // implicit flat index can be omitted for exceptional decimals.
-                if(require_index || options.page_rows || options.profile!=ghx::CompressionProfile::automatic)throw;
+                if(require_index || options.page_rows || !ghx::uses_automatic_layout(options.profile))throw;
                 options.indexed=false;
                 n=ghx::pack_json(argv[2],argv[3],options);
             }
