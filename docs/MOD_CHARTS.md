@@ -1,6 +1,6 @@
 # God's Hand mod charts
 
-This offline benchmark compares the default native pack command and the corresponding readers across GHX revisions. The input is a sample from the [God's Hand pack list](https://github.com/deatuamae67-crypto/Gods-Hand-of-Principality-And-Demise/blob/b5ab1e88c798d59f4937ee10cf60744d60888fe0/modpacks/packs.txt) and its pinned [PulseForge revision](https://github.com/deatuamae67-crypto/Pulseforge-C--OSS/tree/9565eaf075b38664bb49502700ded1e09a5616c1/mods). No chart files are included here.
+This offline benchmark compares the default native pack command and the corresponding readers across GHX revisions. The input is a sample from the [God's Hand pack list](https://github.com/deatuamae67-crypto/Gods-Hand-of-Principality-And-Demise/blob/58db429d2d290930c39a8050d0dd0829b1075843/modpacks/packs.txt) and its pinned [PulseForge revision](https://github.com/deatuamae67-crypto/Pulseforge-C--OSS/tree/9565eaf075b38664bb49502700ded1e09a5616c1/mods). No chart files are included here.
 
 ## Selection
 
@@ -13,6 +13,47 @@ The selected sources total 24,697,480 bytes and 575,525 individual notes. The co
 ```text
 a689ea9548f306ce0285cf59f10a4f049ac4a3debcde242ae32489e9b98ee63d
 ```
+
+The separate `--large` sample uses the same rules for 6,000,001 through 24,000,000 bytes. Of 18 distinct sources, one had a two-element note without a sustain. Both writers rejected it. The 17 valid inputs contain 231,272,042 bytes, 4,384,635 notes and 69 physical GHX1 blocks. Their fingerprint is
+
+```text
+8f6eb7dfcde2912bd8a575de7bcf198ad09666026717a99a07755a8e087cb41d
+```
+
+## Section headers in the GHXD manifest
+
+Against [main after PR 22](https://github.com/deatuamae67-crypto/GHX---Gods-Hand-Extreme-Chart/commit/f7576714d8f5963d9363d7b72ac5e5060ee6083a), the [additional DEFLATE trial](AUTOMATIC.md#metadata-compatibility) saved **1,343 bytes (0.206%)** on complete native files. The 54 smaller archives retained byte-identical physical blocks, offsets and expanded manifests. The other 102 files were identical throughout. Stored manifest payloads went from 57,517 to 56,174 bytes. A separate comparison of the Python writers went from 651,580 to 650,250 bytes, with 56 smaller files and 100 identical files.
+
+| Native sample | Notes | Main bytes | New bytes | Smaller | Identical |
+|---|---:|---:|---:|---:|---:|
+| Default | 575,525 | 309,929 | 309,460 | 37 | 102 |
+| Large | 4,384,635 | 341,612 | 340,738 | 17 | 0 |
+| All real charts | 4,960,160 | 651,541 | 650,198 | 54 | 102 |
+| Synthetic | 1,475,041 | 638,801 | 638,797 | 3 | 15 |
+
+The extra encoding pass ran on 151 real manifests. Four tied the first GHXD candidate and 93 were larger, so the writer discarded those trials. The worst additional compression time was 1.19 ms on one chart. The sum was 16.80 ms of thread CPU time across the sample, using the median of 15 isolated trials per manifest on a shared Linux host. The extra stream is temporary and uses the existing 1 MiB input limit.
+
+### Playback checks
+
+Both native builds used GCC 14.2, C++17, `-O3`, zlib 1.3.1 and Zstandard 1.5.7. Each build packed the same sources and read its own output. Three alternating rounds on one CPU gave the following sums of per-chart medians, except for the median across charts for resident lookups. Each process measured seven fresh opens or seven batches of 100,000 seeded lookups.
+
+| Measurement | Real main | Real new | Synthetic main | Synthetic new |
+|---|---:|---:|---:|---:|
+| CLI pack (s) | 26.153 | 26.142 | 5.844 | 5.714 |
+| Verified open (ms) | 1,238.657 | 1,198.227 | 411.286 | 425.936 |
+| Full scan (ms) | 826.418 | 793.082 | 324.155 | 333.248 |
+| Warm window (µs) | 521.859 | 527.518 | 37.998 | 43.007 |
+| Resident ordinal lookup (ns) | 47.798 | 50.149 | 75.049 | 77.308 |
+
+Real cached lookups rose 4.92% and synthetic verified opens rose 3.56% in this run. Other jobs shared the host. The two builds produced identical reader benchmark binaries. A separate single-process check alternated the two archives ten times after warm-up, measuring thread CPU time with 100,000 visits per open. On the real charts the aggregate open went from 987.054 to 996.161 ms and the median lookup from 46.210 to 46.570 ns.
+
+The large sample showed substantial variation. A repeat with `--large --rounds 3 --ordinals` measured 97.47 versus 112.08 ns per cached visit. Twelve additional rounds of the ordinal benchmark alone, swapping launch order on each pair, measured 99.34 versus 103.47 ns. The candidate had a lower median in seven rounds and a higher median in five. These timings do not establish a playback speedup.
+
+We checked all 174 native archives against their sources with the reference reader and independent validator. Both native readers returned the same ordered record bytes. A shuffled walk compared section and JSON bytes at every candidate position against sequential decoding. All 6,435,201 visits hit the cache without another block decode. [O(1) position lookup](AUTOMATIC.md#looking-up-individual-notes) still requires the ordinal directory and resident blocks with summaries. Verification reads the entire chart.
+
+### Synthetic coverage
+
+Three two-block cases isolate the effect of the second offset on the compressed manifest. Each has 99,493 explicit records. For each (seed, BPM) pair `(35, 93)`, `(200, 120)`, `(422, 120)`, initialize Python's `random.Random(seed)`, draw 51 lanes using `randrange(8)` and use `[125*i + rng.randrange(2), lanes[i % 51], 0]` for the first 99,365 rows. Append 64 sections of two notes each, with `[125*i, i % 4, 0]` for the last 128 rows starting again at zero. Use song name `sample`, alternating `mustHitSection` starting false and four beats for each added section. Complete sizes fell from 16,618 to 16,616, 16,816 to 16,815 and 16,803 to 16,802 bytes. The other 15 cases cover repeated records, empty sections, fractional and unordered times, nested metadata, and counts around 128, 4,096, 8,192, 65,536 and 131,072.
 
 ## Automatic lane compression
 
@@ -116,13 +157,13 @@ do
 done
 ```
 
-For the lane comparison use GHX at `4cf43c6` as the baseline. For the historical comparison use `a027d54` and `4cf43c6` with three rounds. Use the linked pack list and mod revision with the original Git blob bytes, without newline conversion or LFS expansion. Supply the directories containing `ghx-native`, `window-benchmark` and optionally `ordinal-benchmark`. From the proposed checkout run the following.
+For the GHXD comparison use GHX at `f757671` as the baseline. Run once as shown and once with `--large` and a separate output file. For the historical lane comparison use `4cf43c6` and `f757671` with five rounds. For the earlier comparison use `a027d54` and `4cf43c6` with three rounds. Use the linked pack list and mod revision with the original Git blob bytes, without newline conversion or LFS expansion. Supply the directories containing `ghx-native`, `window-benchmark` and optionally `ordinal-benchmark`. From the proposed checkout run the following.
 
 ```sh
 python -m pip install -r requirements-codecs.txt
 python mod_chart_benchmark.py --packs "$GODS_HAND/modpacks/packs.txt" \
     --mods "$PULSEFORGE/mods" --baseline "$OLD_GHX/build/native" \
-    --candidate build/native --rounds 5 --ordinals > results.json
+    --candidate build/native --rounds 3 --ordinals > results.json
 ```
 
 Check the fingerprint before comparing scores. Removing `--ordinals` skips the resident lookup benchmark. The script reads the local sources, uses temporary archives, and writes JSON to stdout. It compares each candidate with its source through the reference reader, decodes it with the independent validator, checks the previous and current native readers against the previous ordered record bytes, and compares window counts. A missing pack may change the corpus. No chart is fetched or uploaded by the script.

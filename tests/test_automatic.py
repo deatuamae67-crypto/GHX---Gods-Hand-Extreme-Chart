@@ -76,6 +76,44 @@ class AutomaticTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     check(self.output)
 
+    def test_section_blocks_compete_as_one_manifest(self):
+        # A short run can lose to the original stream. Compare both options
+        # on this zlib version without fixing a platform-specific byte count.
+        for count in (48, 512):
+            with self.subTest(count=count):
+                sections = [{"sectionNotes": [[1, 2, 0], [1, 2, 0]], "label": ""}]
+                sections.extend({"sectionNotes": [], "mustHitSection": bool(i % 2),
+                                 "sectionBeats": 4} for i in range(count))
+                sections[-1]["sectionNotes"] = [[-50, 1, 5], [200, 0, 50]]
+                song = {"song": "example", "bpm": 120, "notes": sections, "speed": 1,
+                        "player1": "bf", "player2": "dad", "events": []}
+                self.source.write_text(json.dumps({"song": song}), encoding="utf-8")
+                ghx.pack(self.source, self.output)
+                self.assertEqual(ghx.verify(self.output, self.source), 4)
+                self.assertEqual(validate_ghx.validate(self.output)["actual_notes"], 4)
+                data = self.output.read_bytes()
+                tag, start, length, _ = ghx.FOOTER.unpack(data[-ghx.FOOTER.size:])
+                self.assertEqual(tag, b"GHXD")
+                stored = data[start:start + length]
+                plain = ghx.expand_manifest(stored, dictionary=True)
+                first = plain.index(b'},{') + 2
+                last = plain.index(b'}]', first) + 1
+                original = zlib.compressobj(9, zdict=ghx.MANIFEST_DICTIONARY)
+                regular = original.compress(plain) + original.flush()
+                stream = zlib.compressobj(9, zdict=ghx.MANIFEST_DICTIONARY)
+                split = stream.compress(plain[:first]) + stream.flush(zlib.Z_BLOCK)
+                split += stream.compress(plain[first:last]) + stream.flush(zlib.Z_BLOCK)
+                split += stream.compress(plain[last:]) + stream.flush()
+                self.assertEqual(stored[4:], min(regular, split, key=len))
+
+    def test_section_hints_inside_strings_are_lossless(self):
+        label = "},{" + "x" * 4096 + "}]"
+        sections = [{"sectionNotes": [[0, 1, 0]], "label": label}]
+        self.source.write_text(json.dumps({"song": {"notes": sections}}), encoding="utf-8")
+        ghx.pack(self.source, self.output)
+        self.assertEqual(ghx.verify(self.output, self.source), 1)
+        self.assertEqual(validate_ghx.validate(self.output)["actual_notes"], 1)
+
     def test_ordinary_codecs_and_optional_dependency(self):
         rng = random.Random(437)
         noisy = [b"[%d,%d,%d]" % (i * 3, rng.randrange(8), rng.randrange(40))
