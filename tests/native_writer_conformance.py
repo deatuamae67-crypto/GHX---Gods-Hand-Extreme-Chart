@@ -22,6 +22,52 @@ from test_cross import fixture_rows as cross_rows, choose as cross_choose
 from test_entropy import forced as force_entropy, forced_models
 
 
+def check_tap_batches(encoder, root):
+    """Compare every predictor byte, including transitions into the scalar path."""
+    import ghx_columns
+
+    rng = random.Random(1053)
+    records = bytearray()
+
+    def add(note, section=0):
+        records.extend(ghx_columns.REC.pack(section, len(note)))
+        records.extend(note)
+
+    for count in (1, 255, 256, 257, 512, 513):
+        for i in range(count):
+            # Vary the point position in a 16-character token and keep
+            # every trailing zero. Allow the largest possible section jump.
+            digits = str(rng.randrange(10**14, 10**15)).encode()
+            dot = 3 + i % 12
+            stamp = digits[:dot] + b"." + digits[dot:]
+            add(b"[%s,%d,0]" % (stamp, i % 10), (2**32-1) if i & 1 else 0)
+        add(b'[1.23456789012345,1,7,"type"]')
+
+    for lane in (-10**18, -55, -54, 64, 65, 10**18):
+        add(b"[-1000000000000000000,%d,1]" % lane)
+        add(b"[999999999999999999,9,0]")
+        add(b"[0,0,0]")
+    for note in (b"[0,3,0,0]", b"[0,1,0,null]", b"[0,0,0]", b"[0,0,0]",
+                 b"[-0,5,0]", b"[1.2e+01,5,0]", b"[ 1 , 2 , 0 ]",
+                 b"[0.000000000000,4,0]", b"[123456.000000000,1,0]"):
+        add(note)
+    # This low-level codec accepts literal fields. Exercise every byte
+    # value in both unaligned digit groups, including invalid UTF-8.
+    stamp = b"123456.987654321"
+    for position in range(len(stamp)):
+        for byte in range(256):
+            token = stamp[:position] + bytes([byte]) + stamp[position+1:]
+            add(b"[" + token + b",1,0]")
+    raw = bytes(records)
+    expected = ghx_columns.transform(raw)
+    source, target = root/"taps.bin", root/"taps.deflate"
+    source.write_bytes(raw)
+    subprocess.run([encoder, "--encode", "4", source, target], check=True, timeout=60)
+    data = target.read_bytes()
+    if int.from_bytes(data[:4], "little") != len(expected) or zlib.decompress(data[4:]) != expected:
+        raise AssertionError("native tap batch changed the predictor bytes")
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary",type=Path)
@@ -35,6 +81,7 @@ def main():
         return p.stdout
     with tempfile.TemporaryDirectory() as tmp:
         root=Path(tmp)
+        check_tap_batches(args.encoder_test.resolve(), root)
         raw=fixture_rows()
         fixture=root/"raw.bin"
         fixture.write_bytes(raw)

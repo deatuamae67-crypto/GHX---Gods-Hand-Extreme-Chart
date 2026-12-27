@@ -6,6 +6,7 @@
 #include "ghx/encoder.hpp"
 #include "ghx/binary_entropy_research.hpp"
 #include "ieee.hpp"
+#include "tap_decimal.hpp"
 #include <charconv>
 #include <locale>
 #include <sstream>
@@ -70,14 +71,73 @@ struct Predictor {
         gap[scale]=value-last[scale];last[scale]=value;
     }
 };
+// Emit exactly the ordinary five predictor streams for a batch of taps.
+// The section delta fits in five bytes. Each timestamp needs a scale and
+// at most ten varint bytes. A lane delta in [-64, 63] takes one byte.
+constexpr unsigned tap_batch = 256;
+inline char* put_var(char* out,U value) {
+    while(value>=128){*out++=char((value&127)|128);value>>=7;}
+    *out++=char(value);
+    return out;
+}
+unsigned append_taps(V raw,std::size_t& p,std::array<S,5>& cols,I& prev,Predictor& time,Predictor& lane) {
+    // Let the generic path handle the first tap after an unusually wide lane.
+    if(lane.last[0]<-54 || lane.last[0]>64)return 0;
+    char sections[tap_batch*5],stamps[tap_batch*11],keys[tap_batch*2];
+    auto sec_out=sections,time_out=stamps,lane_out=keys;
+    unsigned taps=0;
+    while(raw.size()-p>=15 && taps<tap_batch){
+        const auto n=read32(raw,p+4);
+        if(n<7 || n>24 || n>raw.size()-p-8)break;
+        const auto note=raw.data()+p+8;
+        const auto end=note+n;
+        const auto key=unsigned(end[-4]-'0');
+        if(note[0]!='[' || end[-5]!=',' || key>9 || end[-3]!=',' || end[-2]!='0' || end[-1]!=']')break;
+        I stamp;
+        unsigned scale;
+        if(!detail::tap_decimal::parse({note+1,std::size_t(n-6)},stamp,scale))break;
+        const auto section=I(read32(raw,p));
+        sec_out=put_var(sec_out,zig(section-prev));
+        prev=section;
+        const auto delta=stamp-time.last[scale];
+        *time_out++=char(scale);
+        time_out=put_var(time_out,zig(delta-time.gap[scale]));
+        time.last[scale]=stamp;
+        time.gap[scale]=delta;
+        *lane_out++=0;
+        *lane_out++=char(zig(I(key)-lane.last[0]));
+        lane.last[0]=key; // first-order lanes do not use gap
+        p+=8+n;
+        ++taps;
+    }
+    if(taps){
+        cols[0].append(sections,std::size_t(sec_out-sections));
+        cols[1].append(stamps,std::size_t(time_out-stamps));
+        cols[2].append(keys,std::size_t(lane_out-keys));
+        cols[3].append(2*taps,'\0'); // one scale and one zero sustain per row
+        cols[4].append(taps,'\0');   // one empty suffix length per row
+    }
+    return taps;
+}
 S filter(V raw,int cross=-1,bool extended=false) {
     std::array<S,5> cols;
     Predictor time{2},lane{1},sustain{0};
-    std::array<Predictor,256> times{},sustains{};
+    const auto contexts=cross<0?0u:extended?256u:16u;
+    std::vector<Predictor> times(contexts),sustains(contexts);
     unsigned prior=0;
+    if(cross<0){
+        const auto hint=raw.size()/20+16;
+        cols[0].reserve(hint);cols[1].reserve(hint*4);
+        cols[2].reserve(hint*2);cols[3].reserve(hint*2);cols[4].reserve(hint);
+    }
     if(cross>=0)for(unsigned j=0;j<(extended?256u:16u);++j){times[j].order=1+(cross&1);sustains[j].order=(cross>>1)&1;}
     std::size_t p=0; U count=0; I prev=0;
     while(p<raw.size()) {
+        if(cross<0) {
+            const unsigned taps=append_taps(raw,p,cols,prev,time,lane);
+            count+=taps;
+            if(taps==tap_batch || p==raw.size())continue;
+        }
         auto sec=read32(raw,p),n=read32(raw,p+4);p+=8;
         check(n>0 && n<=max_note && n<=raw.size()-p,"invalid raw record");
         V note=raw.substr(p,static_cast<std::size_t>(n));p+=static_cast<std::size_t>(n);
@@ -96,7 +156,9 @@ S filter(V raw,int cross=-1,bool extended=false) {
         (cross<0?sustain:sustains[ctx]).encode(cols[3],note.substr(b+1,c==V::npos?V::npos:c-b-1));
         blob(cols[4],c==V::npos?V{}:note.substr(c)); ++count;
     }
-    S result;le(result,count);
+    S result;
+    result.reserve(24+cols[0].size()+cols[1].size()+cols[2].size()+cols[3].size()+cols[4].size());
+    le(result,count);
     for(auto& col:cols) le(result,col.size());
     for(auto& col:cols) result+=col;
     return result;
