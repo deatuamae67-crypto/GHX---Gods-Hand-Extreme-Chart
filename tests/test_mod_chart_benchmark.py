@@ -31,6 +31,21 @@ class CorpusTests(unittest.TestCase):
                              ["pack a/nested/data/chart.json", "pack b/charts/variant.JSON"])
             self.assertEqual(describe(charts[0][2]), (2, -1))
 
+    def test_large_sample_is_separate_and_bounded(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            packs = root / "packs.txt"
+            packs.write_text("sample\n", encoding="utf-8")
+            directory = root / "mods" / "sample" / "data"
+            directory.mkdir(parents=True)
+            for size in (6_000_000, 6_000_001, 24_000_000, 24_000_001):
+                with (directory / f"{size}.json").open("wb") as stream:
+                    stream.truncate(size)
+            standard = discover(root / "mods", packs)
+            large = discover(root / "mods", packs, large=True)
+            self.assertEqual([len(data) for _, _, data in standard], [6_000_000])
+            self.assertEqual(sorted(len(data) for _, _, data in large), [6_000_001, 24_000_000])
+
     def test_empty_or_invalid_charts_are_not_benchmarks(self):
         for data in (b'{"song":{"notes":[]}}', b'{"song":{"notes":[]}}\0',
                      b'{"song":{"notes":[{"sectionNotes":[[1e999999999,0,0]]}]}}',

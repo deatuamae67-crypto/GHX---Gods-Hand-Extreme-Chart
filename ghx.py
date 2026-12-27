@@ -772,6 +772,27 @@ def distinct(source, destination):
         fail("source and destination must differ")
 
 
+def _section_manifest(plain, size):
+    """Try separate DEFLATE blocks for repeated section headers in one GHXD stream."""
+    # Byte matches only guide compression. Nested objects or punctuation in
+    # strings can move a boundary but cannot change the manifest itself.
+    notes = plain.find(b'"notes":[')
+    if notes < 0:
+        return None
+    separator = plain.find(b'},{', notes)
+    if separator < 0:
+        return None
+    first = separator + 2
+    last = plain.find(b'}]', first) + 1
+    if last - first < 2048:
+        return None
+    stream = zlib.compressobj(9, zdict=MANIFEST_DICTIONARY)
+    data = memoryview(plain)
+    return b"".join((size, stream.compress(data[:first]), stream.flush(zlib.Z_BLOCK),
+                     stream.compress(data[first:last]), stream.flush(zlib.Z_BLOCK),
+                     stream.compress(data[last:]), stream.flush()))
+
+
 def write_manifest(out, raw, compressed=False, *, dictionary=False):
     """Choose the smallest complete envelope. Keep historical ties stable."""
     if not 0 < len(raw) <= manifest_budget():
@@ -786,6 +807,10 @@ def write_manifest(out, raw, compressed=False, *, dictionary=False):
         if dictionary and len(plain) <= 1 << 20:
             stream = zlib.compressobj(9, zdict=MANIFEST_DICTIONARY)
             preset = size + stream.compress(plain) + stream.flush()
+            if len(preset) <= len(plain) // 8:
+                split = _section_manifest(plain, size)
+                if split is not None and len(split) < len(preset):
+                    preset = split
             if len(preset) < len(raw):
                 raw, tag = preset, b"GHXD"
     offset = out.tell()

@@ -15,8 +15,9 @@ import ghx
 import validate_ghx
 
 
-def discover(mods, packs):
+def discover(mods, packs, *, large=False):
     """Use only the plain PulseForge folder entries. Skip Drive and local directives."""
+    lower, upper = (6_000_000, 24_000_000) if large else (145, 6_000_000)
     names = {line.strip() for line in packs.read_text(encoding="utf-8").splitlines()
              if line.strip() and not line.strip().startswith(("#", "source ", "drive ", "local ", "preserve "))}
     seen = set()
@@ -28,7 +29,7 @@ def discover(mods, packs):
                 continue
             if not {"data", "charts"}.intersection(p.lower() for p in path.relative_to(folder).parts[:-1]):
                 continue
-            if path.is_symlink() or not path.is_file() or not 145 < path.stat().st_size <= 6_000_000:
+            if path.is_symlink() or not path.is_file() or not lower < path.stat().st_size <= upper:
                 continue
             data = path.read_bytes()
             digest = hashlib.sha256(data).hexdigest()
@@ -104,6 +105,8 @@ def main():
     parser.add_argument("--baseline", type=Path, required=True, help="directory with native tools")
     parser.add_argument("--candidate", type=Path, required=True, help="directory with native tools")
     parser.add_argument("--rounds", type=int, default=3)
+    parser.add_argument("--large", action="store_true",
+                        help="select only sources from 6,000,001 through 24,000,000 bytes")
     parser.add_argument("--ordinals", action="store_true", help="also run ordinal-benchmark")
     args = parser.parse_args()
     if args.rounds < 1:
@@ -112,7 +115,7 @@ def main():
     results, excluded = [], []
     with TemporaryDirectory() as tmp:
         root = Path(tmp)
-        for path, digest, data in discover(args.mods, args.packs):
+        for path, digest, data in discover(args.mods, args.packs, large=args.large):
             try:
                 count, first = describe(data)
             except ValueError as exc:
@@ -130,6 +133,11 @@ def main():
     totals = {name: {k: sum(row[name][k] for row in results)
                      for k in ("bytes", "pack_us", "record_scan_us", "open_to_first_us", "warm_query_us")}
               for name in builds}
+    for name in builds:
+        if all("verified_open_us" in row[name] for row in results):
+            totals[name]["verified_open_us"] = sum(row[name]["verified_open_us"] for row in results)
+        if args.ordinals:
+            totals[name]["median_ordinal_ns"] = median(row[name]["ordinal_ns"] for row in results)
     fingerprint = hashlib.sha256("".join(sorted(row["sha256"] for row in results)).encode()).hexdigest()
     print(json.dumps(dict(rounds=args.rounds, charts=len(results), corpus_sha256=fingerprint,
                           notes=sum(row["notes"] for row in results), excluded=excluded,

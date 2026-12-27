@@ -172,6 +172,21 @@ def main():
                 assert json.loads(run("validate",packed_headers))["actual_notes"]==32
             with patch.dict("os.environ",{"GHX_MAX_MANIFEST_NODES":str(budget-1)}):
                 run("validate",packed_headers,ok=False)
+        # Drain the 64 KiB zlib buffer during a section boundary flush.
+        # Punctuation inside strings is only a hint, never a JSON delimiter.
+        wide=root/"wide.json"
+        alphabet="abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        noise="".join(random.Random(222).choices(alphabet,k=95000))
+        for index in (0,1):
+            sections=[{"sectionNotes":[[7,1,0],[7,1,0]]}]
+            sections.extend({"sectionNotes":[]} for _ in range(128))
+            sections.append({"sectionNotes":[[-3,2,0]]})
+            sections[index]["label"]=noise+"x"*640000+"}]"
+            wide.write_text(json.dumps({"song":{"notes":sections}}),encoding="utf-8")
+            dst=root/f"wide-{index}.ghx"
+            run("pack",wide,dst)
+            assert ghx.verify(dst,wide)==3
+            assert validate_ghx.validate(dst)["actual_notes"]==3
         whole=packed_headers.read_bytes()
         tag,start,length,_=ghx.FOOTER.unpack(whole[-ghx.FOOTER.size:])
         stored=whole[start:start+length]
