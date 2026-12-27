@@ -11,6 +11,7 @@
 #include <array>
 #include <charconv>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <stdexcept>
 #include <vector>
@@ -49,6 +50,13 @@ struct Cursor {
             if(b<128) { check(i==0 || b!=0,"noncanonical varint"); return x; }
         }
         throw std::runtime_error("unterminated varint");
+    }
+    U small_var() {
+        if(pos<data.size()){
+            const auto v=static_cast<unsigned char>(data[pos]);
+            if(v<128){++pos;return v;}
+        }
+        return var();
     }
     V blob() { auto n=var(); check(n<=max_note,"oversized field"); return take(std::size_t(n)); }
     bool done() const { return pos==data.size(); }
@@ -232,6 +240,34 @@ S context(V data,std::size_t n) {
 }
 // Temporary storage is owned by the caller until a complete record has
 // been appended. Coefficients have at most 19 digits and scales at most 12.
+// Render sixteen ASCII digits in four independent groups. On little-endian
+// machines a 15-digit coefficient with 3..7 whole digits needs only one word
+// shift to replace its leading zero with the decimal point.
+#if defined(_WIN32) || (defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+constexpr auto pairs=[](){
+    std::array<unsigned,100> result{};
+    for(unsigned i=0;i<100;++i)result[i]=unsigned('0'+i/10)|(unsigned('0'+i%10)<<8);
+    return result;
+}();
+inline U eight_digits(unsigned n) {
+    auto high=n/10000,low=n%10000;
+    return U(pairs[high/100]) | (U(pairs[high%100])<<16) |
+           (U(pairs[low/100])<<32) | (U(pairs[low%100])<<48);
+}
+inline bool fast_stamp(char* out,I value,unsigned scale) {
+    if(scale<8 || scale>12 || value<100000000000000LL || value>=1000000000000000LL)return false;
+    const unsigned shift=8*(15-scale);
+    const auto mask=(U(1)<<shift)-1;
+    auto lo=eight_digits(unsigned(U(value)/100000000));
+    auto hi=eight_digits(unsigned(U(value)%100000000));
+    lo=((lo>>8)&mask) | (U('.')<<shift) | (lo&~(mask|(U(255)<<shift)));
+    std::memcpy(out,&lo,8);
+    std::memcpy(out+8,&hi,8);
+    return true;
+}
+#else
+inline bool fast_stamp(char*,I,unsigned) {return false;}
+#endif
 struct NumberText {
     // Reserve room for the literal tag and its one-byte length. Even the
     // longest bounded coefficient and its decimal point fit in 32 bytes.
@@ -506,6 +542,53 @@ S integer_triples(const std::array<V,5>& columns,std::size_t rows,std::size_t ex
         return integer_rows<true>(fields,rows,expected,expanded);
     return integer_rows<false>(fields,rows,expected,expanded);
 }
+// Common ordinary tap rows can be written straight to the output. Test
+// all the fixed fields before consuming anything so a literal, a hold or
+// a multi-byte lane can resume the same predictors in the general path.
+inline bool restore_tap(std::array<Cursor,5>& c,Predictor& t,Predictor& l,
+                        I& section,S& out,std::size_t& written) {
+    auto& lanes=c[2];
+    auto& holds=c[3];
+    if(lanes.data.size()-lanes.pos<2 || holds.data.size()-holds.pos<2 ||
+       c[4].done() || c[1].done() || out.size()-written<40)return false;
+    const auto* lane=lanes.data.data()+lanes.pos;
+    const auto* hold=holds.data.data()+holds.pos;
+    auto delta=static_cast<unsigned char>(lane[1]);
+    if(lane[0] || delta>=128 || hold[0] || hold[1] || c[4].data[c[4].pos])return false;
+    auto key=l.last[0]+signed_var(delta);
+    auto scale=static_cast<unsigned char>(c[1].data[c[1].pos]);
+    if(U(key)>9 || scale>12)return false;
+    section=add(section,signed_var(c[0].small_var()));
+    check(U(section)<=0xffffffffu,"invalid section");
+    ++c[1].pos;
+    auto stamp=add(t.last[scale]+t.gap[scale],signed_var(c[1].small_var()));
+    check(stamp>=-1000000000000000000LL && stamp<=1000000000000000000LL,"invalid tap coefficient");
+    t.gap[scale]=stamp-t.last[scale];
+    t.last[scale]=stamp;
+    l.last[0]=key; // first-order lanes do not use gap
+    lanes.pos+=2;
+    holds.pos+=2; // order zero, no prediction state
+    ++c[4].pos;
+    auto dest=out.data()+written;
+    dest[8]='[';
+    // At most 21 bytes for the time, then five bytes for the remaining fields.
+    std::size_t width=16;
+    if(!fast_stamp(dest+9,stamp,scale)){
+        NumberText text;
+        auto token=text.format(stamp,scale);
+        width=token.size();
+        std::memcpy(dest+9,token.data(),width);
+    }
+    const auto size=width+6;
+    for(unsigned j=0;j<4;++j){
+        dest[j]=char((U(section)>>(8*j))&255);
+        dest[j+4]=char((size>>(8*j))&255);
+    }
+    auto suffix=dest+9+width;
+    suffix[0]=',';suffix[1]=char('0'+key);suffix[2]=',';suffix[3]='0';suffix[4]=']';
+    written+=8+size;
+    return true;
+}
 S restore(U rows,const std::array<V,5>& views,std::size_t n,int cross=-1,bool extended=false,
           detail::DecodedShape* shape=nullptr,bool binary_time=false) {
     check(rows>0 && rows<=n/8,"invalid row count");
@@ -531,6 +614,7 @@ S restore(U rows,const std::array<V,5>& views,std::size_t n,int cross=-1,bool ex
     S out(n,'\0'); std::size_t written=0; I section=0;
     bool plain_tail=true;
     for(U i=0;i<rows;++i) {
+        if(cross<0 && restore_tap(c,t,l,section,out,written))continue;
         section=add(section,signed_var(c[0].var()));
         check(section>=0 && U(section)<=0xffffffffu,"invalid section");
         auto tail=c[4].blob();

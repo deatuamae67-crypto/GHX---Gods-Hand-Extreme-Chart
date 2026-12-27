@@ -68,6 +68,57 @@ def check_tap_batches(encoder, root):
         raise AssertionError("native tap batch changed the predictor bytes")
 
 
+def check_tap_restore(encoder, root):
+    """Compare every decoded byte or rejection with the scalar Python inverse."""
+    import struct
+    import ghx_columns
+
+    rng = random.Random(2179)
+    rows = []
+    for i in range(512):
+        value = rng.choice([10**14-1, 10**14, 10**15-1, 10**15, rng.randrange(10**14,10**15)])
+        digits = str(value).encode()
+        scale = i % 13
+        stamp = digits[:-scale]+b"."+digits[-scale:] if scale else digits
+        rows.append(b"[%s,%d,0]" % (stamp, i%10))
+        if i%29 == 0:
+            rows.extend([b'[-1.0,12,8,"a,b"]', b'[1E-4,9,0,null]', b'[-0,-1,2]',
+                         b'[-1000000000000000000,4,0]', b'[0.000000000001,3,0]'])
+    raw = b"".join(ghx.RECORD.pack(i//4, len(note))+note for i, note in enumerate(rows))
+    payload = ghx_columns.transform(raw)
+    small = b""
+    for i, note in enumerate(rows[10:22]):
+        small += ghx.RECORD.pack(i, len(note))+note
+    example = ghx_columns.transform(small)
+    cases = [(payload, len(raw)), (example, len(small))]
+    for size in range(len(small)-40, len(small)+8):
+        cases.append((example, size))
+    for pos in range(len(example)):
+        cases.append((example[:pos], len(small)))
+        for byte in (0x80, 0xff, 13, 0):
+            cases.append((example[:pos] + bytes([byte]) + example[pos+1:], len(small)))
+    expected = []
+    path, result = root/"tap-cases", root/"tap-results"
+    with path.open("wb") as stream:
+        stream.write(struct.pack("<I", len(cases)))
+        for data, n in cases:
+            try:
+                expected.append(ghx_columns.restore(data, n))
+            except ValueError:
+                expected.append(None)
+            body = struct.pack("<I", len(data)) + zlib.compress(data, 1)
+            stream.write(struct.pack("<BII", 4, n, len(body)))
+            stream.write(body)
+    subprocess.run([encoder, "--decode-batch", path, result], check=True, timeout=60)
+    with result.open("rb") as stream:
+        for i, inverse in enumerate(expected):
+            accepted, size = struct.unpack("<BI", stream.read(5))
+            assert accepted == (inverse is not None) and size == len(inverse or b""), i
+            assert stream.read(size) == (inverse or b""), i
+        assert not stream.read(1)
+    print("tap inverse agrees with Python on", len(cases), "cases", flush=True)
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary",type=Path)
@@ -82,6 +133,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         root=Path(tmp)
         check_tap_batches(args.encoder_test.resolve(), root)
+        check_tap_restore(args.encoder_test.resolve(), root)
         raw=fixture_rows()
         fixture=root/"raw.bin"
         fixture.write_bytes(raw)
