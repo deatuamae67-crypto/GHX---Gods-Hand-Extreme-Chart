@@ -67,6 +67,9 @@ struct StageCursor {
 };
 class Parser {
     std::istream& in;
+    // Use the stream's own buffer. Checkpoints observe its exact position
+    // through tellg/seekg, without a second layer of lookahead.
+    std::streambuf* input=in.rdbuf();
     Writer* writer;
     NoteVisitor stage_note;
     StageSectionVisitor stage_section;
@@ -75,13 +78,17 @@ class Parser {
     RecordDigest& section_digest;
     const std::size_t section_rows;
     const std::size_t meta_limit=limits::manifest_bytes();
-    int peek() {while(ws(in.peek())) in.get();return in.peek();}
-    void expect(char c) {check(peek()==c,"unexpected JSON token");in.get();}
+    int peek() {
+        int c=input->sgetc();
+        while(ws(c))c=input->snextc();
+        return c;
+    }
+    void expect(char c) {check(peek()==c,"unexpected JSON token");input->sbumpc();}
     void ch(S& out,char c,std::size_t limit) {check(out.size()<limit,"JSON value exceeds limit");out.push_back(c);}
     S string(std::size_t limit) {
         expect('"');S out="\"";bool escape=false;
         while(true) {
-            int c=in.get();check(c!=EOF && c>=32,"invalid JSON string");
+            int c=input->sbumpc();check(c!=EOF && c>=32,"invalid JSON string");
             ch(out,char(c),limit);
             if(escape) escape=false;
             else if(c=='\\') escape=true;
@@ -95,13 +102,13 @@ class Parser {
     }
     template<class F> S object(F member,std::size_t limit) {
         expect('{');S out="{";std::set<S> keys;
-        if(peek()=='}') {in.get();return "{}";}
+        if(peek()=='}') {input->sbumpc();return "{}";}
         while(true) {
             auto raw=string(limit);auto name=key_name(raw);
             check(keys.insert(name).second,"duplicate JSON key");
             expect(':');append(out,raw,limit);ch(out,':',limit);
             append(out,member(name),limit);
-            if(peek()=='}') {in.get();ch(out,'}',limit);return out;}
+            if(peek()=='}') {input->sbumpc();ch(out,'}',limit);return out;}
             expect(',');ch(out,',',limit);
         }
     }
@@ -111,17 +118,17 @@ class Parser {
         if(c=='"') return string(limit);
         if(c=='{') return object([&](const S&){return value(limit,depth+1);},limit);
         if(c=='[') {
-            in.get();S out="[";
-            if(peek()==']') {in.get();return "[]";}
+            input->sbumpc();S out="[";
+            if(peek()==']') {input->sbumpc();return "[]";}
             while(true) {
                 append(out,value(limit,depth+1),limit);
-                if(peek()==']') {in.get();ch(out,']',limit);return out;}
+                if(peek()==']') {input->sbumpc();ch(out,']',limit);return out;}
                 expect(',');ch(out,',',limit);
             }
         }
         S out;
-        while((c=in.peek())!=EOF && !ws(c) && c!=',' && c!=']' && c!='}') {
-            ch(out,char(in.get()),limit);
+        while((c=input->sgetc())!=EOF && !ws(c) && c!=',' && c!=']' && c!='}') {
+            ch(out,char(input->sbumpc()),limit);
         }
         check(!out.empty(),"expected JSON value");
         return out; // full native JSON validation rejects invalid literals
@@ -133,20 +140,45 @@ class Parser {
         check(pos<=U(std::numeric_limits<std::streamoff>::max()),"stage parser seek exceeds range");
         in.clear();in.seekg(static_cast<std::streamoff>(pos));check(bool(in),"stage parser seek failed");
     }
+    // Reuse a single note buffer per section. Append each primitive as
+    // one token, then require a real separator. Removing whitespace without
+    // a token boundary check would turn an invalid "1 2" into "12".
+    void note_array(S& note) {
+        expect('[');
+        note.clear();
+        note.push_back('[');
+        for(;;){
+            auto c=peek();
+            if(c=='"' || c=='{' || c=='[')append(note,value(max_note,1),max_note);
+            else{
+                auto start=note.size();
+                while(c!=EOF && !ws(c) && c!=',' && c!=']' && c!='}'){
+                    ch(note,char(input->sbumpc()),max_note);
+                    c=input->sgetc();
+                }
+                check(note.size()!=start,"expected note field");
+            }
+            c=peek();
+            check(c==']' || c==',',"invalid note separator");
+            ch(note,char(input->sbumpc()),max_note);
+            if(c==']')return;
+        }
+    }
     S notes(std::uint32_t section) {
         expect('[');
         if(stage_cursor && stage_cursor->pending && stage_cursor->sections==section){
             check(source_position()<=stage_cursor->source_end,"invalid saved note cursor");
             source_seek(stage_cursor->source_end);
-            if(peek()==']'){in.get();return "[]";}
+            if(peek()==']'){input->sbumpc();return "[]";}
             expect(',');
         }
-        if(peek()==']') {in.get();return "[]";}
+        if(peek()==']') {input->sbumpc();return "[]";}
+        S note;note.reserve(32);
         while(true) {
-            auto note=value(max_note);
+            note_array(note);
             if(stage_note)stage_note({section,note});else writer->append(section,note);
             digest.add(section,note);
-            if(peek()==']') {in.get();return "[]";}
+            if(peek()==']') {input->sbumpc();return "[]";}
             expect(',');
         }
     }
@@ -157,11 +189,11 @@ class Parser {
             auto at=stage_cursor->pending?stage_cursor->section_start:stage_cursor->source_end;
             check(source_position()<=at,"invalid saved section cursor");source_seek(at);
             if(!stage_cursor->pending){
-                if(peek()==']'){in.get();return "[]";}
+                if(peek()==']'){input->sbumpc();return "[]";}
                 expect(',');
             }
         }
-        if(peek()==']') {in.get();return "[]";}
+        if(peek()==']') {input->sbumpc();return "[]";}
         while(true) {
             check(section<=0xffffffffu,"section index overflow");
             if(stage_cursor){(void)peek();stage_cursor->current_section_start=source_position();}
@@ -178,7 +210,7 @@ class Parser {
             ++section;
             bool last=peek()==']';
             if(!stage_section && section_rows && (last || section%section_rows==0))section_digest.bytes("]");
-            if(last) {in.get();ch(out,']',meta_limit);return out;}
+            if(last) {input->sbumpc();ch(out,']',meta_limit);return out;}
             expect(',');if(!section_rows && !stage_section)ch(out,',',meta_limit);
         }
     }
@@ -198,7 +230,7 @@ public:
                 return sections();
             },meta_limit);
         },meta_limit);
-        check(song && found_notes && peek()==EOF && in.eof() && !in.bad(),"invalid Psych chart or trailing data");
+        check(song && found_notes && peek()==EOF && in.peek()==EOF && in.eof() && !in.bad(),"invalid Psych chart or trailing data");
         return skeleton;
     }
 };

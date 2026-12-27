@@ -119,6 +119,32 @@ def check_tap_restore(encoder, root):
     print("tap inverse agrees with Python on", len(cases), "cases", flush=True)
 
 
+def check_note_parser(run, root):
+    source, output = root/"boundaries.json", root/"boundaries.ghx"
+    prefix = b'{"song":{"notes":[{"sectionNotes":['
+    suffix = b']}]}}'
+    # Padding crosses stream-buffer boundaries. Quoted commas and spaces
+    # inside a nested value are data, whitespace between tokens is not.
+    notes = [b'[ -0.000 , 2 , 1E-20 ]', b'[1,0,0,"a, b",{"x":[1, true, null]}]',
+             b'[ 123456.123456789, 3 , 0 ]', b'[1,7,0,null]']
+    source.write_bytes(prefix + (b',\t\n'+b' '*8192).join(notes) + suffix + b' \r\n')
+    run("pack", source, output, "--profile", "rapid")
+    expected = [b'[-0.000,2,1E-20]', b'[1,0,0,"a, b",{"x":[1,true,null]}]',
+                b'[123456.123456789,3,0]', b'[1,7,0,null]']
+    assert run("records", output) == b"".join(ghx.RECORD.pack(0, len(x))+x for x in expected)
+    output.unlink()
+    for note in (b'[1 2,0,0]', b'[1,2,- 3]', b'[2,0,0,]', b'[2,,0]', b'[1,2,3',
+                 b'[1,2,3,{"x":0,"x":1}]', b'[1,2,3,tr ue]', b'[1,2,3,"x" "y"]',
+                 b'[1,2,3,["a",]]', b'[1,2,3,"\xff"]', b'null', b'[]'):
+        source.write_bytes(prefix + note + suffix)
+        run("pack", source, output, "--profile", "rapid", ok=False)
+        assert not output.exists()
+    for damaged in (prefix+b"[1,0,0]", prefix+b"[1,0,0]"+suffix+b'\0'):
+        source.write_bytes(damaged)
+        run("pack", source, output, "--profile", "rapid", ok=False)
+        assert not output.exists()
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary",type=Path)
@@ -132,6 +158,7 @@ def main():
         return p.stdout
     with tempfile.TemporaryDirectory() as tmp:
         root=Path(tmp)
+        check_note_parser(run, root)
         check_tap_batches(args.encoder_test.resolve(), root)
         check_tap_restore(args.encoder_test.resolve(), root)
         raw=fixture_rows()
