@@ -13,7 +13,7 @@ import ghx
 import ghx_edit
 import validate_ghx
 from native_conformance import rows as fixture_rows
-from test_automatic import sparse_chords
+from test_automatic import offset_chart, sparse_chords, two_block_size
 from test_ieee import exact_tokens, make_rows, forced as force_ieee
 import ghx_ieee
 import ghx_entropy
@@ -166,6 +166,24 @@ def main():
             assert len(reader.offsets)==1 and reader.block_payload(0)[0]==8
         assert ghx.verify(packed_sparse,sparse)==len(chords)
         assert validate_ghx.validate(packed_sparse)["actual_notes"]==len(chords)
+        # Compare with this native library's level-9 frame. A smaller
+        # first packet can make the complete file larger.
+        shifted=root/"offsets.json"
+        shifted.write_text(json.dumps(offset_chart(522)),encoding="utf-8")
+        for workers in (1,2):
+            target=root/f"offsets-{workers}.ghx"
+            run("pack",shifted,target,"--workers",workers)
+        assert target.read_bytes()==(root/"offsets-1.ghx").read_bytes()
+        assert ghx.verify(target,shifted)==110416
+        assert validate_ghx.validate(target)["actual_notes"]==110416
+        with ghx.Reader(target) as reader:
+            codec,rows,size,_,packet=reader.block_payload(0)
+            assert (codec,rows)==(8,110413)
+            fixture.write_bytes(ghx.decompress(codec,packet,size))
+            prior=root/"level9.bin"
+            subprocess.run([str(args.encoder_test.resolve()),"--encode","8",fixture,prior],
+                           check=True,timeout=60)
+            assert two_block_size(reader,packet)<=two_block_size(reader,prior.read_bytes())
         # Repeated headers must preserve section membership, schema and
         # node budgets. Include punctuation inside a string for the fallback.
         repeat=root/"headers.json"

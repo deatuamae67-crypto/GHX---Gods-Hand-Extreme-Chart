@@ -22,6 +22,8 @@ The separate `--large` sample uses the same rules for 6,000,001 through 24,000,0
 
 ## Highly repetitive predictive columns
 
+The initial measurements below describe [the packet search at `8dcefd4`](https://github.com/deatuamae67-crypto/GHX---Gods-Hand-Extreme-Chart/commit/8dcefd4c65b98373c06da4efd92dc4432346dcec). The [follow-up comparison](#counting-offset-changes) includes the complete-file guard.
+
 The [automatic writer](AUTOMATIC.md#how-a-block-is-selected) tried one extra Zstandard frame for eligible ID 8 packets. The comparison used [main after PR 23](https://github.com/deatuamae67-crypto/GHX---Gods-Hand-Extreme-Chart/commit/0b52d577952a523025210094b27d96f9c76de62e), the [pack list at 620c703](https://github.com/deatuamae67-crypto/Gods-Hand-of-Principality-And-Demise/blob/620c70319ba2b3e71df559eb9beb3eb12cd12137/modpacks/packs.txt) and the PulseForge revision above. Both real source fingerprints matched. The complete native archives saved **3,932 bytes (0.605%)**. No file grew in either sample.
 
 | Native sample | Charts | Notes | Main bytes | New bytes | Smaller | Byte-identical |
@@ -60,6 +62,37 @@ Use song name `test`, BPM 120 and an empty events array. Split the rows after th
 - Use counts one below, at and one above each of 128, 4,096, 8,192, 65,536 and 131,072. At multiples of 113 use `[-i/8,5,0,"α",{"tags":["a,b",true]}]`. Otherwise, at indices congruent to 1 modulo 7 store a duplicate of the preceding note. For other rows use time `12*(i//3)`, lane `rng.randrange(8)` and hold 125 at multiples of 41 or zero elsewhere.
 - Use the `sparse_chords` fixture in [test_automatic.py](../tests/test_automatic.py) with 20,000, 65,536 and 130,000 notes.
 - Use 131,072 identical records `[-1,3,2,"á"]` and a separate 60,000-note chart with `[120*(i//4),i%4,0]`. Each occurrence is an individual array.
+
+### Counting offset changes
+
+The initial [packet search](https://github.com/deatuamae67-crypto/GHX---Gods-Hand-Extreme-Chart/commit/8dcefd4c65b98373c06da4efd92dc4432346dcec) could save one byte in the first block and add two bytes to the compressed manifest. For example, changing the second block's offset from 538 to 537 made a 766-byte file grow to 767 bytes. The [flat writer](AUTOMATIC.md#counting-the-compressed-offsets) now compares the complete alternatives and keeps the original on ties.
+
+A fresh comparison with `0b52d57` matched both real corpus fingerprints. All 156 real and 20 original synthetic files were byte-identical to the initial PR output. The reference writers also reproduced the original aggregate savings of 3,930 and 237 bytes. Four additional synthetic charts exercised two losses, one tie and one win. The following sizes include headers, every physical record, the stored manifest and the footer.
+
+| Two-block input | Native main | Native PR before | Native corrected | Python main | Python PR before | Python corrected |
+|---|---:|---:|---:|---:|---:|---:|
+| Offset change | 766 | 767 | 766 | 765 | 766 | 765 |
+| Longer metadata | 840 | 841 | 840 | 839 | 840 | 839 |
+| Equal final sizes | 761 | 761 | 761 | 759 | 759 | 759 |
+| Smaller file | 579 | 569 | 569 | 578 | 568 | 568 |
+
+To reproduce the first and fourth rows, use `offset_chart(522)` and `offset_chart(230)` from [the automatic tests](../tests/test_automatic.py). For the second and third rows start from the first fixture. Insert 100 or two empty sections respectively after the first section, with keys `mustHitSection` (false on even zero-based indices), `sectionNotes` and `sectionBeats` (4). In the second fixture use song name `5231d9c02rhglagy7u`, BPM 233 and final timestamps 62154, 62154 and 253893. In the third use BPM 120 and timestamps −3, −3 and 9. Each chart has 110,416 explicit rows. Exact byte counts depend on the compression libraries.
+
+For this rerun the native pack command ran three times per input per build on one CPU, rotating the order of the three builds. For playback a single native reader build opened both files in alternating order over 12 timed pairs after two warm-ups. Each verified open preceded 100,000 resident ordinal lookups using the same positions from `mt19937_64(437)`. The table sums per-chart median wall time for packing and thread CPU time for opening. Lookup cost is the median across chart medians. These timings are a separate run from the initial measurements above.
+
+| Sample | Pack main → initial PR → corrected (s) | Verified open main → corrected (ms) | Resident position main → corrected (ns) |
+|---|---:|---:|---:|
+| 156 real charts | 32.015 → 39.974 → 39.867 | 1,250.437 → 1,225.326 | 55.373 → 54.712 |
+| 20 original synthetic charts | 3.566 → 5.192 → 5.230 | 167.543 → 170.122 | 69.137 → 87.545 |
+| 4 offset fixtures | 0.557 → 0.625 → 0.624 | 52.086 → 52.728 | 165.086 → 174.720 |
+
+Real packing took 24.5% longer than main. The 0.27% difference between the two PR versions was small relative to run-to-run variation. For the 379,502-note chart, verified opening went from 86.44 to 91.23 ms. A separate 36-pair repeat measured 79.53 to 78.42 ms. The same repeat on the 420,783-note chart measured 91.31 to 88.20 ms for opening but 269.59 to 306.68 ns per resident lookup.
+
+The initial 12 pairs showed a 26.6% increase in median lookup cost across the 20 original synthetic charts. In 36 more pairs on those inputs it went from 65.18 to 66.29 ns (+1.7%). Each file set had the lower median in 18 rounds. Opening those charts totaled 164.95 and 164.84 ms in the repeat. These results do not establish a consistent change in playback speed.
+
+For all 180 inputs the reference comparison checked sections, metadata and ordered notes against the source. Both native readers agreed on the exact ordered record bytes. A shuffled walk compared all 6,435,504 candidate positions with sequential decoding across 245 blocks. Every lookup returned the expected section and JSON bytes exactly once, with no new block decode. Playback uses the same O(1) resident lookup and retains the same cache allocation. Opening and verification still scan the records.
+
+The comparison can retain two compressed suffixes during packing. In a separate test, four records with large random text fields after the first block pushed both suffixes past the 1 MiB memory threshold. Both writers read back the spilled data correctly. The native output was 1,330,793 bytes, ten bytes smaller than on main. A simulated Python copy failure left the existing destination intact. Temporary disk usage can approach twice the stored suffix size on a large affected chart.
 
 ## Section headers in the GHXD manifest
 

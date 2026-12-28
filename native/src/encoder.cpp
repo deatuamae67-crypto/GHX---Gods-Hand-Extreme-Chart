@@ -1,3 +1,4 @@
+#include "automatic.hpp"
 #include "preset_model.hpp"
 #include "predictor_model.hpp"
 #include "cross_model.hpp"
@@ -1036,8 +1037,11 @@ std::string encode_trained(V raw,const ModelBank& models){
 }
 // One deterministic policy. Compare complete payloads, including mode
 // tags, lengths and directories. Prefer direct decoding on very close ties.
-static EncodedBlock automatic_block(V raw) {
+EncodedBlock detail::automatic_block(V raw,S* prior) {
+    check(!raw.empty() && raw.size()<=max_block,"invalid raw block size");
+    if(prior)prior->clear();
     EncodedBlock direct{0,S(raw)},columns{};
+    S filtered;
     auto offer=[](EncodedBlock& best,unsigned codec,S bytes) {
         if(!bytes.empty() && (best.payload.empty() || bytes.size()<best.payload.size()))
             best={codec,std::move(bytes)};
@@ -1086,11 +1090,10 @@ static EncodedBlock automatic_block(V raw) {
                !prefer_binary(binary.size()+search.lane_savings))
                 frame(8,zstd(data,19));
             if(prefer_binary(binary.size()))offer(columns,24,std::move(binary));
-            // Only refine a surviving, highly repetitive whole-column frame.
-            // Keep the existing directory and level-19 trials independent.
+            // Preserve the dictionary and direct-byte decisions as well.
             if(columns.codec==8 && data.size()>(16u<<10) && data.size()<=(1u<<20) &&
                columns.payload.size()>=256 && columns.payload.size()<data.size()/32)
-                frame(8,zstd(data,22));
+                filtered=std::move(data);
         }
     }
     // A symbol per physical record, including identical ones. Only try the
@@ -1100,14 +1103,25 @@ static EncodedBlock automatic_block(V raw) {
         (!columns.payload.empty() && columns.payload.size()<=raw.size()/512)))
         offer(direct,35,dictionary_records(raw,true));
     if(!columns.payload.empty() && columns.payload.size()+columns.payload.size()/50<direct.payload.size()){
-        if(decode_block(columns.codec,columns.payload,raw.size())==raw)return columns;
+        if(decode_block(columns.codec,columns.payload,raw.size())==raw){
+            if(!filtered.empty()){
+                auto frame=zstd(filtered,22);
+                if(!frame.empty() && 4+frame.size()<columns.payload.size()){
+                    check(decode_block(7,frame,filtered.size())==filtered,"ID 8 refinement mismatch");
+                    S packet=columns.payload.substr(0,4)+frame;
+                    if(prior)*prior=std::move(columns.payload);
+                    return {8,std::move(packet)};
+                }
+            }
+            return columns;
+        }
     }
     check(decode_block(direct.codec,direct.payload,raw.size())==raw,"automatic encoder roundtrip mismatch");
     return direct;
 }
 static EncodedBlock encode_block_impl(V raw,CompressionProfile profile,bool tuned) {
     check(!raw.empty() && raw.size()<=max_block,"invalid raw block size");
-    if(profile==CompressionProfile::automatic)return automatic_block(raw);
+    if(profile==CompressionProfile::automatic)return detail::automatic_block(raw);
     const bool higher=profile==CompressionProfile::absolute;
     if(profile==CompressionProfile::v38_absolute)profile=CompressionProfile::absolute;
     auto best=choose(raw,profile,true);

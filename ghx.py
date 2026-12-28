@@ -7,10 +7,11 @@ import json
 import lzma
 import os
 from pathlib import Path
+import shutil
 import struct
 import tempfile
 import zlib
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 
 import ghx_columns
 import ghx_rans
@@ -267,7 +268,7 @@ AUTO_BLOCK = 2 << 20
 PROFILES = ("auto", "fast", "balanced", "legacy-max", "max", "v02-absolute", "v03-absolute", "v04-absolute", "v11-absolute", "v12-absolute", "v13-absolute", "v14-absolute", "v20-absolute", "v21-absolute", "v22-absolute", "v23-absolute", "v25-absolute", "v26-absolute", "v38-absolute", "absolute")
 
 
-def _automatic(raw):
+def _automatic(raw, *, prior=None):
     """Bounded competition among existing GHX1 codecs, with direct decode on close ties."""
     if not 0 < len(raw) <= MAX_BLOCK:
         fail("invalid raw block size")
@@ -382,11 +383,6 @@ def _automatic(raw):
                 best = shorter(best, 8, prefix + zstandard(data, 19))
             if prefer_binary(len(binary)):
                 best = shorter(best, 24, binary)
-            # Only refine a surviving, highly repetitive whole-column frame.
-            # Keep the existing directory and level-19 trials independent.
-            if (best[0] == 8 and 16 << 10 < len(data) <= 1 << 20 and
-                    256 <= len(best[1]) < len(data) // 32):
-                best = shorter(best, 8, prefix + zstandard(data, 22))
 
     if (32 << 10 <= len(raw) <= AUTO_BLOCK and
             (len(direct[1]) <= len(raw) // 512 or (best and len(best[1]) <= len(raw) // 512))):
@@ -398,6 +394,16 @@ def _automatic(raw):
                              zlib.compress(body, 9))
     if best and len(best[1]) + len(best[1]) // 50 < len(direct[1]):
         if decompress(*best, len(raw)) == raw:
+            # Refine only a verified winner, after all earlier decisions.
+            if (best[0] == 8 and 16 << 10 < len(data) <= 1 << 20 and
+                    256 <= len(best[1]) < len(data) // 32):
+                frame = zstandard(data, 22)
+                if 4 + len(frame) < len(best[1]):
+                    if decompress(7, frame, len(data)) != data:
+                        fail("ID 8 refinement mismatch")
+                    if prior is not None:
+                        prior.append(best[1])
+                    return 8, prefix + frame
             return best
     if decompress(*direct, len(raw)) != raw:
         fail("automatic encoder roundtrip mismatch")
@@ -798,7 +804,7 @@ def _section_manifest(plain, size):
                      stream.compress(data[last:]), stream.flush()))
 
 
-def write_manifest(out, raw, compressed=False, *, dictionary=False):
+def _stored_manifest(raw, compressed, dictionary):
     """Choose the smallest complete envelope. Keep historical ties stable."""
     if not 0 < len(raw) <= manifest_budget():
         fail("manifest exceeds limit")
@@ -818,10 +824,18 @@ def write_manifest(out, raw, compressed=False, *, dictionary=False):
                     preset = split
             if len(preset) < len(raw):
                 raw, tag = preset, b"GHXD"
+    return tag, raw
+
+
+def _emit_manifest(out, tag, raw):
     offset = out.tell()
     out.write(raw)
     out.write(FOOTER.pack(tag, offset, len(raw), digest(raw)))
     return tag != b"GHXE"
+
+
+def write_manifest(out, raw, compressed=False, *, dictionary=False):
+    return _emit_manifest(out, *_stored_manifest(raw, compressed, dictionary))
 
 
 def pack(source, destination, profile="auto", block_size=None, indexed=None,
@@ -841,9 +855,18 @@ def pack(source, destination, profile="auto", block_size=None, indexed=None,
     offsets, raw = [], bytearray()
     temporal, bounds = [], ghx_index.Bounds()
     count = total = 0
-    window=ghx_segment.WindowCache(lambda d:compress(d,profile),adaptive,reuse_identical_blocks)
-    with open(source, encoding="utf-8") as src, atomic_output(destination) as out:
+    prior = []
+    def encode(data):
+        if profile != "auto" or not compressed_manifest or adaptive:
+            return compress(data, profile)
+        # A fixed window has one part. A cache hit reuses both packets.
+        prior.clear()
+        return _automatic(data, prior=prior)
+
+    window = ghx_segment.WindowCache(encode, adaptive, reuse_identical_blocks)
+    with open(source, encoding="utf-8") as src, atomic_output(destination) as out, ExitStack() as scratch:
         out.write(HEADER.pack(b"GHX1", 2 if indexed else 1))
+        original = refined = prior_offsets = None
 
         def omit_index(error):
             nonlocal indexed
@@ -858,16 +881,32 @@ def pack(source, destination, profile="auto", block_size=None, indexed=None,
             out.write(HEADER.pack(b"GHX1", 1))
             out.seek(position)
 
-        def flush():
-            nonlocal count, bounds
+        def flush(final=False):
+            nonlocal count, bounds, original, refined, prior_offsets
             if not count:
                 return
             data = bytes(raw)
             parts=window.choose(data,count)
             for part,rows,codec,stored in parts:
-                offsets.append(out.tell())
-                out.write(BLOCK.pack(b"BLK1",codec,b"\0"*3,rows,len(part),len(stored),digest(part)))
-                out.write(stored)
+                # Only a smaller non-final frame can move a later offset.
+                if prior and original is None and not final:
+                    original = scratch.enter_context(tempfile.SpooledTemporaryFile(max_size=1 << 20))
+                    refined = scratch.enter_context(tempfile.SpooledTemporaryFile(max_size=1 << 20))
+                    prior_offsets = offsets.copy()
+                checksum = digest(part)
+
+                def write_frame(target, payload):
+                    target.write(BLOCK.pack(b"BLK1", codec, b"\0"*3, rows, len(part), len(payload), checksum))
+                    target.write(payload)
+
+                if original is None:
+                    offsets.append(out.tell())
+                    write_frame(out, stored)
+                else:
+                    prior_offsets.append(out.tell() + original.tell())
+                    offsets.append(out.tell() + refined.tell())
+                    write_frame(original, prior[0] if prior else stored)
+                    write_frame(refined, stored)
                 if indexed:
                     try:
                         entry=bounds.values() if len(parts)==1 else ghx_segment.bounds(part,decode_json,ghx_index.Bounds)
@@ -899,12 +938,27 @@ def pack(source, destination, profile="auto", block_size=None, indexed=None,
             total += 1
 
         chart = parse_chart(src, emit)
-        flush()
+        flush(final=True)
         meta = {"chart": chart, "blocks": offsets, "notes": total}
         if indexed:
             meta["temporal"] = temporal
         manifest = encode_json(meta).encode("utf-8")
-        write_manifest(out, manifest, compressed_manifest, dictionary=profile == "auto")
+        tag, stored = _stored_manifest(manifest, compressed_manifest, profile == "auto")
+        if original is not None:
+            # The prefix and footer lengths are identical. Compare the
+            # complete suffixes, including each compressed offset table.
+            saved = original.tell() - refined.tell()
+            winner = refined
+            if saved < len(stored):
+                meta["blocks"] = prior_offsets
+                previous = encode_json(meta).encode("utf-8")
+                if len(previous) <= manifest_budget():
+                    old_tag, old_stored = _stored_manifest(previous, True, True)
+                    if len(old_stored) + saved <= len(stored):
+                        tag, stored, winner = old_tag, old_stored, original
+            winner.seek(0)
+            shutil.copyfileobj(winner, out)
+        _emit_manifest(out, tag, stored)
     return total
 
 

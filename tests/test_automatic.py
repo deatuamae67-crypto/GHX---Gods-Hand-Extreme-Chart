@@ -1,5 +1,6 @@
 """One-command GHX1 interoperability, lossless selection and bounded search."""
 from decimal import Decimal, localcontext
+import io
 import json
 from pathlib import Path
 import random
@@ -24,6 +25,26 @@ def sparse_chords(count, jitter=True):
         tick = i // 4
         delta = rng.randrange(32) if jitter and tick % 101 == 0 else 0
         yield [125 * tick + delta, i % 4, 0]
+
+
+def offset_chart(period):
+    """Fill the first automatic block to within two bytes of its target."""
+    rng = random.Random(437)
+    lanes = [rng.randrange(8) for _ in range(period)]
+    notes = [[i, lanes[i % period], 0] for i in range(110413)]
+    tail = [[64389, 1, 1], [64389, 1, 1], [153851, 0, 0]]
+    sections = [{"sectionNotes": notes}, {"mustHitSection": True}, {"sectionNotes": tail}]
+    return {"song": {"song": "test", "bpm": 190, "notes": sections}}
+
+
+def two_block_size(reader, payload):
+    """Rebuild the envelope for a replacement first packet."""
+    first, second = reader.offsets
+    offset = first + ghx.BLOCK.size + len(payload)
+    meta = dict(reader.manifest, blocks=[first, offset])
+    out = io.BytesIO()
+    ghx.write_manifest(out, ghx.encode_json(meta).encode(), True, dictionary=True)
+    return offset + (reader.end - second) + out.tell()
 
 
 class AutomaticTests(unittest.TestCase):
@@ -230,6 +251,29 @@ class AutomaticTests(unittest.TestCase):
                 self.assertEqual(packet[4:], min(frames, key=len))
                 self.assertEqual(ghx.decompress(codec, packet, len(raw)), raw)
                 self.assertEqual(validate_ghx.decode(codec, packet, len(raw)), raw)
+
+    @unittest.skipIf(ghx.zstd is None, "optional Zstandard module")
+    def test_whole_column_search_counts_the_compressed_offsets(self):
+        # With Zstandard 1.5.7 and zlib 1.3.1 the first case saves one
+        # packet byte but costs two manifest bytes. The second saves ten.
+        for period in (522, 230):
+            with self.subTest(period=period):
+                self.source.write_text(json.dumps(offset_chart(period)), encoding="utf-8")
+                ghx.pack(self.source, self.output)
+                self.assertEqual(ghx.verify(self.output, self.source), 110416)
+                with ghx.Reader(self.output) as reader:
+                    self.assertEqual(len(reader.offsets), 2)
+                    codec, rows, _, _, packet = reader.block_payload(0)
+                    self.assertEqual((codec, rows), (8, 110413))
+                    data = ghx.zstd.ZstdDecompressor().decompress(packet[4:])
+                    frames = [packet[:4] + ghx.zstd.ZstdCompressor(level=k).compress(data)
+                              for k in (9, 22)]
+                    self.assertTrue(256 <= len(frames[0]) < 512)
+                    # Longer frames never qualify. Complete ties keep the old one.
+                    eligible = [frames[0], min(frames, key=len)]
+                    winner = min(eligible, key=lambda p: two_block_size(reader, p))
+                    self.assertEqual(packet, winner)
+                    self.assertEqual(self.output.stat().st_size, two_block_size(reader, winner))
 
     @unittest.skipIf(ghx.zstd is None, "optional Zstandard module")
     def test_sparse_frame_below_the_level_19_threshold(self):
