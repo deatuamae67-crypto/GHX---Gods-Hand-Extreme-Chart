@@ -1086,6 +1086,11 @@ static EncodedBlock automatic_block(V raw) {
                !prefer_binary(binary.size()+search.lane_savings))
                 frame(8,zstd(data,19));
             if(prefer_binary(binary.size()))offer(columns,24,std::move(binary));
+            // Only refine a surviving, highly repetitive whole-column frame.
+            // Keep the existing directory and level-19 trials independent.
+            if(columns.codec==8 && data.size()>(16u<<10) && data.size()<=(1u<<20) &&
+               columns.payload.size()>=256 && columns.payload.size()<data.size()/32)
+                frame(8,zstd(data,22));
         }
     }
     // A symbol per physical record, including identical ones. Only try the

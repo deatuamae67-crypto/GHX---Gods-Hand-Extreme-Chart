@@ -18,6 +18,14 @@ import ghx_index
 import validate_ghx
 
 
+def sparse_chords(count, jitter=True):
+    rng = random.Random(437)
+    for i in range(count):
+        tick = i // 4
+        delta = rng.randrange(32) if jitter and tick % 101 == 0 else 0
+        yield [125 * tick + delta, i % 4, 0]
+
+
 class AutomaticTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -194,6 +202,52 @@ class AutomaticTests(unittest.TestCase):
         with patch.object(ghx.zstd, "ZstdCompressor", side_effect=compressor):
             codec, packet = ghx.compress(raw)
         return codec, packet, sizes
+
+    @unittest.skipIf(ghx.zstd is None, "optional Zstandard module")
+    def test_sparse_whole_columns_keep_the_smaller_frame(self):
+        # A regular four-lane pattern makes a tiny frame. Sparse changes to
+        # the timestamps justify a deeper search, unless the input is too big.
+        for count, jitter, tail in [(20000, False, []), (20000, True, []),
+                                    (60000, True, ["regular"])]:
+            with self.subTest(count=count, jitter=jitter):
+                raw = bytearray()
+                for i, chord in enumerate(sparse_chords(count, jitter)):
+                    note = json.dumps(chord + tail, separators=(",", ":")).encode()
+                    raw.extend(ghx.RECORD.pack(0 if i < count // 3 else 3, len(note)) + note)
+                raw = bytes(raw)
+                data = ghx_columns.transform(raw)
+                codec, packet, sizes = self._record_search(raw)
+                self.assertEqual(codec, 8)
+                if tail:
+                    self.assertGreater(len(data), 1 << 20)
+                elif not jitter:
+                    self.assertLess(len(packet), 256)
+                expected = [len(data)] if jitter and not tail else []
+                self.assertEqual(sizes[19], expected)
+                self.assertEqual(sizes[22], expected)
+                levels = (9, 19, 22) if expected else (9,)
+                frames = [ghx.zstd.ZstdCompressor(level=k).compress(data) for k in levels]
+                self.assertEqual(packet[4:], min(frames, key=len))
+                self.assertEqual(ghx.decompress(codec, packet, len(raw)), raw)
+                self.assertEqual(validate_ghx.decode(codec, packet, len(raw)), raw)
+
+    @unittest.skipIf(ghx.zstd is None, "optional Zstandard module")
+    def test_sparse_frame_below_the_level_19_threshold(self):
+        # Level 22 can lose here. Compare actual frames on this library.
+        rng = random.Random(444)
+        lanes = [rng.randrange(8) for _ in range(340)]
+        raw = bytearray()
+        for i in range(12000):
+            note = b"[%d,%d,0]" % (125 * i, lanes[i % len(lanes)])
+            raw.extend(ghx.RECORD.pack(0, len(note)) + note)
+        raw = bytes(raw)
+        data = ghx_columns.transform(raw)
+        codec, packet, sizes = self._record_search(raw)
+        self.assertEqual(codec, 8)
+        self.assertEqual(sizes, {19: [], 22: [len(data)]})
+        frames = [ghx.zstd.ZstdCompressor(level=k).compress(data) for k in (9, 22)]
+        self.assertEqual(packet[4:], min(frames, key=len))
+        self.assertEqual(validate_ghx.decode(codec, packet, len(raw)), raw)
 
     @unittest.skipIf(ghx.zstd is None, "optional Zstandard module")
     def test_refine_decimal_taps_with_bounded_search(self):

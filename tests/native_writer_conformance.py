@@ -13,6 +13,7 @@ import ghx
 import ghx_edit
 import validate_ghx
 from native_conformance import rows as fixture_rows
+from test_automatic import sparse_chords
 from test_ieee import exact_tokens, make_rows, forced as force_ieee
 import ghx_ieee
 import ghx_entropy
@@ -152,6 +153,19 @@ def main():
         with ghx.Reader(from_python) as a, ghx.Reader(automatic) as b:
             assert list(a.records())==list(b.records())
             assert a.chart==b.chart
+        # Exercise the bounded ID 8 search without assuming both Zstandard
+        # libraries emit the same bytes. Check every section and note.
+        sparse,packed_sparse=root/"sparse.json",root/"sparse.ghx"
+        chords=list(sparse_chords(20000))
+        split=len(chords)//3
+        sections=[{"sectionNotes":chords[:split]},{"sectionNotes":[]},
+                  {"mustHitSection":True},{"sectionNotes":chords[split:]}]
+        sparse.write_text(json.dumps({"song":{"notes":sections}}),encoding="utf-8")
+        run("pack",sparse,packed_sparse)
+        with ghx.Reader(packed_sparse) as reader:
+            assert len(reader.offsets)==1 and reader.block_payload(0)[0]==8
+        assert ghx.verify(packed_sparse,sparse)==len(chords)
+        assert validate_ghx.validate(packed_sparse)["actual_notes"]==len(chords)
         # Repeated headers must preserve section membership, schema and
         # node budgets. Include punctuation inside a string for the fallback.
         repeat=root/"headers.json"

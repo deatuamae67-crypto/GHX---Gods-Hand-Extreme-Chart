@@ -20,6 +20,47 @@ The separate `--large` sample uses the same rules for 6,000,001 through 24,000,0
 8f6eb7dfcde2912bd8a575de7bcf198ad09666026717a99a07755a8e087cb41d
 ```
 
+## Highly repetitive predictive columns
+
+The [automatic writer](AUTOMATIC.md#how-a-block-is-selected) tried one extra Zstandard frame for eligible ID 8 packets. The comparison used [main after PR 23](https://github.com/deatuamae67-crypto/GHX---Gods-Hand-Extreme-Chart/commit/0b52d577952a523025210094b27d96f9c76de62e), the [pack list at 620c703](https://github.com/deatuamae67-crypto/Gods-Hand-of-Principality-And-Demise/blob/620c70319ba2b3e71df559eb9beb3eb12cd12137/modpacks/packs.txt) and the PulseForge revision above. Both real source fingerprints matched. The complete native archives saved **3,932 bytes (0.605%)**. No file grew in either sample.
+
+| Native sample | Charts | Notes | Main bytes | New bytes | Smaller | Byte-identical |
+|---|---:|---:|---:|---:|---:|---:|
+| Default | 139 | 575,525 | 309,460 | 309,033 | 2 | 137 |
+| Large | 17 | 4,384,635 | 340,738 | 337,233 | 17 | 0 |
+| All real charts | 156 | 4,960,160 | 650,198 | 646,266 | 19 | 137 |
+| Synthetic | 20 | 1,033,680 | 251,077 | 250,840 | 3 | 17 |
+
+Of 212 real blocks, 59 changed. Each retained its codec, row count, raw size, digest and exact filtered bytes. The packets saved 3,928 bytes. Changed block offsets in compressed manifests accounted for the other four bytes overall. A smaller packet can still change the manifest size in either direction. A separate run of the Python writers reduced the real files from 650,250 to 646,320 bytes and the synthetic files from 251,284 to 251,047 bytes. The same numbers of files shrank in each implementation.
+
+### Cost and playback
+
+Both native builds used GCC 14.2, C++17, `-O3`, zlib 1.3.1 and Zstandard 1.5.7 on a shared Linux host. Each sample ran three alternating rounds, with both builds pinned to the same CPU within a sample. Each build read its own output. Times are sums of per-chart medians except for the median of chart medians for resident positions. Each reader process measured seven fresh opens or seven batches of 100,000 seeded lookups.
+
+| Measurement | Real main | Real new | Synthetic main | Synthetic new |
+|---|---:|---:|---:|---:|
+| CLI pack (s) | 24.569 | 30.612 | 3.178 | 5.144 |
+| Verified open (ms) | 1,104.972 | 1,116.498 | 163.170 | 151.347 |
+| Full scan (ms) | 731.693 | 754.009 | 123.360 | 116.080 |
+| Warm window (µs) | 518.275 | 504.116 | 10,259.214 | 9,520.582 |
+| Resident position (ns) | 52.730 | 52.619 | 55.627 | 55.476 |
+
+Packing took 24.6% longer on real charts and 61.9% longer on synthetic inputs. The 130,000-note sparse case saved 153 bytes but packing rose from 194 to 1,243 ms. A separate replay of the eligible filtered inputs with level 21 saved only 2,101 packet bytes on real charts and 16 on synthetic charts. Level 22 saved 3,928 and 237 respectively. The 12,000-note regression test also exercises a loss. With Zstandard 1.5.7 the writer kept the original 324-byte packet over a 327-byte candidate.
+
+Real verified opens and scans took 1.04% and 3.05% longer in the three-round comparison. The default sample's median resident lookup rose from 44.993 to 47.035 ns. In the large sample it fell from 95.781 to 93.494 ns. Both builds reported 156,978,456 cached bytes across the real charts. A second check used the same reader for both archives in one process, alternating order for 12 rounds after two warm-ups. With thread CPU time and 100,000 seeded lookups per open, real opens totaled 1,210.659 and 1,168.187 ms and median resident lookups took 52.946 and 53.007 ns. Each version had the faster lookup in six rounds. These results do not establish a playback speedup.
+
+An individual regression persisted on the 420,783-note chart. It saved 119 bytes, but verified open rose from 73.25 to 93.22 ms. A ten-round repeat with both native builds after two warm-ups measured 88.04 and 101.45 ms. The same repeat reversed the initial lookup slowdown, measuring 147.61 and 132.49 ns per position.
+
+The reference reader checked each native candidate against the source, including metadata, section membership and every ordered note. The independent validator and both native readers also checked the outputs. A shuffled walk matched section and exact JSON bytes against sequential decoding at all 5,993,840 native candidate positions. Every visit hit the cache without another decode. [O(1) positioning](AUTOMATIC.md#looking-up-individual-notes) requires the ordinal directory and resident blocks with summaries. Verification remains linear in the input.
+
+### Synthetic inputs for the ID 8 comparison
+
+Use song name `test`, BPM 120 and an empty events array. Split the rows after the first third, rounded down. Between the two populated sections insert an empty section and a section with only `mustHitSection` set to true. Give the final section the label `á,α`. Start indices at zero and reset Python's `random.Random(437)` for each input.
+
+- Use counts one below, at and one above each of 128, 4,096, 8,192, 65,536 and 131,072. At multiples of 113 use `[-i/8,5,0,"α",{"tags":["a,b",true]}]`. Otherwise, at indices congruent to 1 modulo 7 store a duplicate of the preceding note. For other rows use time `12*(i//3)`, lane `rng.randrange(8)` and hold 125 at multiples of 41 or zero elsewhere.
+- Use the `sparse_chords` fixture in [test_automatic.py](../tests/test_automatic.py) with 20,000, 65,536 and 130,000 notes.
+- Use 131,072 identical records `[-1,3,2,"á"]` and a separate 60,000-note chart with `[120*(i//4),i%4,0]`. Each occurrence is an individual array.
+
 ## Section headers in the GHXD manifest
 
 Against [main after PR 22](https://github.com/deatuamae67-crypto/GHX---Gods-Hand-Extreme-Chart/commit/f7576714d8f5963d9363d7b72ac5e5060ee6083a), the [additional DEFLATE trial](AUTOMATIC.md#metadata-compatibility) saved **1,343 bytes (0.206%)** on complete native files. The 54 smaller archives retained byte-identical physical blocks, offsets and expanded manifests. The other 102 files were identical throughout. Stored manifest payloads went from 57,517 to 56,174 bytes. A separate comparison of the Python writers went from 651,580 to 650,250 bytes, with 56 smaller files and 100 identical files.
@@ -157,7 +198,7 @@ do
 done
 ```
 
-For the GHXD comparison use GHX at `f757671` as the baseline. Run once as shown and once with `--large` and a separate output file. For the historical lane comparison use `4cf43c6` and `f757671` with five rounds. For the earlier comparison use `a027d54` and `4cf43c6` with three rounds. Use the linked pack list and mod revision with the original Git blob bytes, without newline conversion or LFS expansion. Supply the directories containing `ghx-native`, `window-benchmark` and optionally `ordinal-benchmark`. From the proposed checkout run the following.
+For the ID 8 comparison use GHX at `0b52d57` as the baseline. For the GHXD comparison use `f757671`. Run once as shown and once with `--large` and a separate output file. For the historical lane comparison use `4cf43c6` and `f757671` with five rounds. For the earlier comparison use `a027d54` and `4cf43c6` with three rounds. Use the linked pack list and mod revision with the original Git blob bytes, without newline conversion or LFS expansion. Supply the directories containing `ghx-native`, `window-benchmark` and optionally `ordinal-benchmark`. From the proposed checkout run the following.
 
 ```sh
 python -m pip install -r requirements-codecs.txt

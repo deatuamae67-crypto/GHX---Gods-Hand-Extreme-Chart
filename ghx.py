@@ -382,6 +382,11 @@ def _automatic(raw):
                 best = shorter(best, 8, prefix + zstandard(data, 19))
             if prefer_binary(len(binary)):
                 best = shorter(best, 24, binary)
+            # Only refine a surviving, highly repetitive whole-column frame.
+            # Keep the existing directory and level-19 trials independent.
+            if (best[0] == 8 and 16 << 10 < len(data) <= 1 << 20 and
+                    256 <= len(best[1]) < len(data) // 32):
+                best = shorter(best, 8, prefix + zstandard(data, 22))
 
     if (32 << 10 <= len(raw) <= AUTO_BLOCK and
             (len(direct[1]) <= len(raw) // 512 or (best and len(best[1]) <= len(raw) // 512))):
