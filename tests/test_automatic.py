@@ -37,6 +37,18 @@ def offset_chart(period):
     return {"song": {"song": "test", "bpm": 190, "notes": sections}}
 
 
+def final_frame_chart(repeated=False):
+    # Two full automatic windows. The title also occurs in the old
+    # offset table with Zstandard 1.5.7, making it cheaper to compress.
+    section = offset_chart(522)["song"]["notes"][0]
+    tail = section if repeated else offset_chart(230)["song"]["notes"][0]
+    section["sectionNotes"].extend(tail["sectionNotes"])
+    sections = [section]
+    sections.extend({"mustHitSection": bool(i % 2), "sectionNotes": [], "sectionBeats": 4}
+                    for i in range(134))
+    return {"song": {"song": "[8,538]", "bpm": 130, "notes": sections}}
+
+
 def two_block_size(reader, payload):
     """Rebuild the envelope for a replacement first packet."""
     first, second = reader.offsets
@@ -274,6 +286,48 @@ class AutomaticTests(unittest.TestCase):
                     winner = min(eligible, key=lambda p: two_block_size(reader, p))
                     self.assertEqual(packet, winner)
                     self.assertEqual(self.output.stat().st_size, two_block_size(reader, winner))
+
+    @unittest.skipIf(ghx.zstd is None, "optional Zstandard module")
+    def test_last_frame_has_no_offset_cost(self):
+        self.source.write_text(json.dumps(final_frame_chart()), encoding="utf-8")
+        # Record the size of each temporary suffix before it closes.
+        sizes = []
+
+        class Suffix(io.BytesIO):
+            def __exit__(self, *args):
+                sizes.append(len(self.getvalue()))
+                return super().__exit__(*args)
+
+        with patch.object(tempfile, "SpooledTemporaryFile", side_effect=lambda **kw: Suffix()):
+            ghx.pack(self.source, self.output)
+        self.assertEqual(ghx.verify(self.output, self.source), 220826)
+        with ghx.Reader(self.output) as reader:
+            first, last = (reader.block_payload(i) for i in range(2))
+            self.assertEqual(first[:2], (8, 110413))
+            self.assertEqual(first[:2], last[:2])
+
+            def trials(packet):
+                data = ghx.zstd.ZstdDecompressor().decompress(packet[4:])
+                return [packet[:4] + ghx.zstd.ZstdCompressor(level=k).compress(data)
+                        for k in (9, 22)]
+
+            frames = trials(first[4])
+            self.assertEqual(last[4], min(trials(last[4]), key=len))
+            self.assertEqual(self.output.stat().st_size,
+                             min(two_block_size(reader, p) for p in (frames[0], min(frames, key=len))))
+            if len(frames[1]) < len(frames[0]):
+                self.assertCountEqual(sizes, [ghx.BLOCK.size + len(p) for p in frames])
+
+    @unittest.skipIf(ghx.zstd is None, "optional Zstandard module")
+    def test_equal_final_frames_preserve_native_decode_reuse(self):
+        self.source.write_text(json.dumps(final_frame_chart(repeated=True)), encoding="utf-8")
+        for reuse in (True, False):
+            with self.subTest(reuse=reuse):
+                ghx.pack(self.source, self.output, reuse_identical_blocks=reuse)
+                self.assertEqual(ghx.verify(self.output, self.source), 220826)
+                with ghx.Reader(self.output) as reader:
+                    self.assertEqual(len(reader.offsets), 2)
+                    self.assertEqual(reader.block_payload(0), reader.block_payload(1))
 
     @unittest.skipIf(ghx.zstd is None, "optional Zstandard module")
     def test_sparse_frame_below_the_level_19_threshold(self):

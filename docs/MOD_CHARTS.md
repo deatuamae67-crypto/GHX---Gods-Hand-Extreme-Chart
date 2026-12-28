@@ -65,7 +65,7 @@ Use song name `test`, BPM 120 and an empty events array. Split the rows after th
 
 ### Counting offset changes
 
-The initial [packet search](https://github.com/deatuamae67-crypto/GHX---Gods-Hand-Extreme-Chart/commit/8dcefd4c65b98373c06da4efd92dc4432346dcec) could save one byte in the first block and add two bytes to the compressed manifest. For example, changing the second block's offset from 538 to 537 made a 766-byte file grow to 767 bytes. The [flat writer](AUTOMATIC.md#counting-the-compressed-offsets) now compares the complete alternatives and keeps the original on ties.
+The initial [packet search](https://github.com/deatuamae67-crypto/GHX---Gods-Hand-Extreme-Chart/commit/8dcefd4c65b98373c06da4efd92dc4432346dcec) could save one byte in the first block and add two bytes to the compressed manifest. For example, changing the second block's offset from 538 to 537 made a 766-byte file grow to 767 bytes. The [first correction at `da0e9a5`](https://github.com/deatuamae67-crypto/GHX---Gods-Hand-Extreme-Chart/commit/da0e9a5cb22996be540ad4fb84740c1853a580cd) compared the complete alternatives and kept the original on ties.
 
 A fresh comparison with `0b52d57` matched both real corpus fingerprints. All 156 real and 20 original synthetic files were byte-identical to the initial PR output. The reference writers also reproduced the original aggregate savings of 3,930 and 237 bytes. Four additional synthetic charts exercised two losses, one tie and one win. The following sizes include headers, every physical record, the stored manifest and the footer.
 
@@ -92,7 +92,42 @@ The initial 12 pairs showed a 26.6% increase in median lookup cost across the 20
 
 For all 180 inputs the reference comparison checked sections, metadata and ordered notes against the source. Both native readers agreed on the exact ordered record bytes. A shuffled walk compared all 6,435,504 candidate positions with sequential decoding across 245 blocks. Every lookup returned the expected section and JSON bytes exactly once, with no new block decode. Playback uses the same O(1) resident lookup and retains the same cache allocation. Opening and verification still scan the records.
 
-The comparison can retain two compressed suffixes during packing. In a separate test, four records with large random text fields after the first block pushed both suffixes past the 1 MiB memory threshold. Both writers read back the spilled data correctly. The native output was 1,330,793 bytes, ten bytes smaller than on main. A simulated Python copy failure left the existing destination intact. Temporary disk usage can approach twice the stored suffix size on a large affected chart.
+At `da0e9a5` the comparison could retain two compressed suffixes during packing. In a separate test, four records with large random text fields after the first block pushed both suffixes past the 1 MiB memory threshold. Both writers read back the spilled data correctly. The native output was 1,330,793 bytes, ten bytes smaller than on main. A simulated Python copy failure left the existing destination intact.
+
+### Keeping the final frame
+
+The [flat writer](AUTOMATIC.md#counting-the-compressed-offsets) can keep the smaller final packet even when the previous packet makes the compressed offset table larger. In `final_frame_chart()` the original native packets took 478 and 289 bytes. Refining both gave 477 and 279 bytes but added two manifest bytes. Keeping 478 and 279 restored the cheaper offset table. The complete file went from 1,062 bytes on main to 1,053 at `da0e9a5` and 1,052 here. Python measured 1,061, 1,052 and 1,051 bytes respectively.
+
+We checked all four combinations of the two encoded packets with their matching manifests and fixed-width footers. In order of no refinement, last only, first only and both, the native archives took 1,062, 1,052, 1,063 and 1,053 bytes. With lane period 524 in the second block they took 1,253, 1,251, 1,254 and 1,252 bytes. Both writers matched their respective smallest archives byte for byte in both cases.
+
+We discarded a version that always chose the smaller final packet. In `final_frame_chart(repeated=True)` it saved one byte at the cost of losing native decode reuse. In 48 alternating pairs, opening rose from 26.53 to 31.26 ms and resident positioning from 121.02 to 203.13 ns. Repeating with reversed file order confirmed the slowdown. Matching original packets now stay paired. Each occurrence still has a separate complete physical frame.
+
+For this run the [pack list at 6d6a65c](https://github.com/deatuamae67-crypto/Gods-Hand-of-Principality-And-Demise/blob/6d6a65c9b13384e31c57a59c3a014a721835a993/modpacks/packs.txt) matched the previous list. One 8,702,284-byte source could not be retrieved. We excluded its 379,502 notes from every build in this comparison. The 139 default charts matched the fingerprint above. The 16 available large charts had fingerprint `2430349f0d219f1abb36a2444eb48da78d09c629745dae69269abb13c25ebc8e`. We checked each source against its Git blob ID and SHA-256.
+
+We repeated the three rotating native pack rounds and 12 paired opens described above with main at `0b52d57`. Each timed open included full verification and preceded 100,000 seeded resident lookups. The table compares main with this update. Sizes include the complete GHX1 container.
+
+| Sample | Notes | File bytes | CLI pack (s) | Verified open (ms) | Resident position (ns) |
+|---|---:|---:|---:|---:|---:|
+| 155 real | 4,580,658 | 626,148 → 622,470 | 32.863 → 43.425 | 1,207.424 → 1,208.673 | 56.395 → 56.279 |
+| 34 synthetic | 3,381,783 | 5,252,662 → 5,252,371 | 20.900 → 25.180 | 579.691 → 579.609 | 107.516 → 106.199 |
+| Of which 10 final-frame cases | 1,906,439 | 4,998,639 → 4,998,595 | 15.172 → 17.150 | 319.209 → 319.197 | 121.691 → 121.457 |
+
+Against main, 18 real and 11 synthetic native files shrank. The other 160 were byte-identical. Python went from 626,197 to 622,520 real bytes and 5,252,851 to 5,252,560 synthetic bytes. Against `da0e9a5`, both writers saved two additional bytes across the two distinct pairs. The other 187 archives were byte-identical. Both implementations preserved source metadata, section membership and all ordered notes. Independent validation and native record comparisons passed. A shuffled walk matched every section and exact JSON bytes at all 7,962,441 positions across 265 native blocks with no additional decode.
+
+Real packing took 32.1% longer than main. The `da0e9a5` time was 40.429 s. On just the 18 affected real inputs it went from 30.615 to 33.441 s with this update. A repeat with four alternating pairs on those inputs measured 31.566 → 29.224 s, with 37 of 72 faster packs. The difference between PR versions changed sign on this shared host. Verified opening on the real sample was 0.10% slower than main. The median resident lookup was 0.21% faster. Neither establishes a playback speedup.
+
+Against `da0e9a5` the ten final-frame cases took 340.67 → 346.15 ms to open and 175.24 → 182.91 ns per resident lookup over 24 pairs. On just the two changed files, 48 pairs measured 65.44 → 64.30 ms and 223.26 → 226.90 ns. Reversing file order for 48 more pairs gave 71.07 → 67.76 ms and 238.41 → 257.58 ns. The larger increase in median lookup cost across these two repeats was 8.0%. The reader and cache allocations were unchanged.
+
+We instrumented the native writer to count the bytes appended to both temporary suffixes. On real charts this fell from 484,649 to 390,624 bytes (−19.4%). On synthetic inputs it fell from 10,011,631 to 8,007,707 bytes. These counts measure data copied into the suffixes, including in-memory writes. They do not measure peak memory or physical disk traffic. The four-worker instrumented archives exactly matched the serial outputs.
+
+On the four-text-row case below, the native CLI at `da0e9a5` failed to create a temporary file with a Linux limit of five open file descriptors. Both suffixes had crossed 1 MiB. The updated command wrote the same 1,330,793 bytes at limits of five, six and 64. Python also went from two temporary files on disk to zero. With seven text rows, the earlier frames alone exceed the threshold. Both native versions still require more than five descriptors and produce 2,328,837 bytes at 64. The change trades the final writes for keeping one pending frame and its optional alternative in memory. An injected copy error in Python left the original destination intact.
+
+The ten additional inputs use these variations of the [automatic fixtures](../tests/test_automatic.py) alongside the previous 24 synthetic cases.
+
+- Use `final_frame_chart()` with the second window's lane period set to 230, 524 and 522. For another period-522 pair use song name `123`, BPM 120 and 62 empty sections.
+- Double the first section's rows in `offset_chart(522)`. Keep the final three records for one input and empty the final section for another.
+- Prepend 139,810 copies of `[2,0,0]` as individual rows to the first section of `offset_chart(230)`. Use BPM 120, the two extra empty sections from the earlier tie fixture and final timestamps −3, −3 and 9.
+- In `offset_chart(230)` replace the final section's rows with four arrays `[0,1,1,rng.randbytes(320000).hex()]`, starting with a fresh `random.Random(437)`. Also test the same tail with lane period 522, title `538,9983961` and BPM 269. For the last case append the first three text rows to the four in the period-230 case.
 
 ## Section headers in the GHXD manifest
 

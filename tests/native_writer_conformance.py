@@ -13,7 +13,7 @@ import ghx
 import ghx_edit
 import validate_ghx
 from native_conformance import rows as fixture_rows
-from test_automatic import offset_chart, sparse_chords, two_block_size
+from test_automatic import final_frame_chart, offset_chart, sparse_chords, two_block_size
 from test_ieee import exact_tokens, make_rows, forced as force_ieee
 import ghx_ieee
 import ghx_entropy
@@ -184,6 +184,33 @@ def main():
             subprocess.run([str(args.encoder_test.resolve()),"--encode","8",fixture,prior],
                            check=True,timeout=60)
             assert two_block_size(reader,packet)<=two_block_size(reader,prior.read_bytes())
+        # Even if the first frame keeps its old size, the last frame
+        # must match an isolated automatic encode on this native library.
+        final=final_frame_chart()
+        pair=root/"pair.json"
+        pair.write_text(json.dumps(final),encoding="utf-8")
+        notes=final["song"]["notes"][0]["sectionNotes"]
+        del notes[:len(notes)//2]
+        single=root/"single.json"
+        single.write_text(json.dumps(final),encoding="utf-8")
+        run("pack",single,root/"single.ghx")
+        for workers in (1,2):
+            target=root/f"pair-{workers}.ghx"
+            run("pack",pair,target,"--workers",workers)
+        assert target.read_bytes()==(root/"pair-1.ghx").read_bytes()
+        assert ghx.verify(target,pair)==220826
+        with ghx.Reader(target) as reader, ghx.Reader(root/"single.ghx") as isolated:
+            assert len(reader.offsets)==2 and len(isolated.offsets)==1
+            assert reader.block_payload(1)==isolated.block_payload(0)
+            assert target.stat().st_size<=two_block_size(reader,prior.read_bytes())
+        # A mixed pair would defeat the adjacent decoded-window cache.
+        pair.write_text(json.dumps(final_frame_chart(repeated=True)),encoding="utf-8")
+        target=root/"identical.ghx"
+        run("pack",pair,target,"--workers",2)
+        assert ghx.verify(target,pair)==220826
+        with ghx.Reader(target) as reader:
+            assert len(reader.offsets)==2
+            assert reader.block_payload(0)==reader.block_payload(1)
         # Repeated headers must preserve section membership, schema and
         # node budgets. Include punctuation inside a string for the fallback.
         repeat=root/"headers.json"

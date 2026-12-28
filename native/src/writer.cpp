@@ -279,6 +279,22 @@ struct FlatTail {
 struct FlatChoice {
     S prior_offsets;
     FlatTail prior,refined;
+    S last,last_prior;
+    bool paired=false;
+
+    // A frame affects later offsets only once it has a successor.
+    // Keep the newest frame out of both suffixes until then.
+    void stage(S frame,S alternative){
+        // Adjacent identical packets share the reader's decoded window.
+        // Keep their representation in sync if the first trial loses.
+        paired=!alternative.empty() && alternative==last_prior;
+        if(!last.empty()){
+            prior.append(last_prior.empty()?last:last_prior);
+            refined.append(last);
+        }
+        last=std::move(frame);
+        last_prior=std::move(alternative);
+    }
 };
 void var(S& s,U n){while(n>=128){s.push_back(char((n&127)|128));n>>=7;}s.push_back(char(n));}
 using PageRow=SavedPageRow;
@@ -748,6 +764,7 @@ struct Writer::Impl {
         }
         auto offset=position;
         if(choice){
+            choice->stage(std::move(result.bytes),std::move(result.prior));
             check(choice->prior.bytes<=std::numeric_limits<U>::max()-position,"flat offset overflow");
             auto& previous=choice->prior_offsets;
             if(!previous.empty())previous+=',';
@@ -760,10 +777,7 @@ struct Writer::Impl {
             if(!index.empty()) append_bounded(index,",");
             append_bounded(index,"[\""+result.bounds[0]+"\",\""+result.bounds[1]+"\",\""+result.bounds[2]+"\"]");
         }
-        if(choice){
-            choice->prior.append(result.prior.empty()?result.bytes:result.prior);
-            choice->refined.append(result.bytes);
-        }else write(result.bytes);
+        if(!choice)write(result.bytes);
     }
     void commit_window(V data,U count,const std::vector<Result>& results){
         if(!options.checkpoint_commit)return;
@@ -964,15 +978,23 @@ U Writer::finish(V skeleton) {
         if(p.choice){
             auto& choice=*p.choice;
             auto* winner=&choice.refined;
-            const auto saved=choice.prior.bytes-choice.refined.bytes;
+            const auto saved=choice.prior.bytes-choice.refined.bytes+
+                (choice.paired?choice.last_prior.size()-choice.last.size():0);
             if(!previous.empty() && saved<stored.bytes.size()){
                 auto original=flat_manifest(std::move(previous),p.options);
-                if(original.bytes.size()<=stored.bytes.size()-saved){
+                // Preserve the previous whole-file winner on a tie. Only
+                // an independent final saving used to break this tie.
+                const auto budget=stored.bytes.size()-saved;
+                const bool independent=!choice.last_prior.empty() && !choice.paired;
+                if(original.bytes.size()<budget ||
+                   (original.bytes.size()==budget && !independent)){
                     stored=std::move(original);
                     winner=&choice.prior;
+                    if(choice.paired)choice.last=std::move(choice.last_prior);
                 }
             }
             winner->emit([&](V bytes){p.write(bytes);});
+            p.write(choice.last);
             p.choice.reset();
         }
         auto& footer=stored.tag;

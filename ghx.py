@@ -867,6 +867,7 @@ def pack(source, destination, profile="auto", block_size=None, indexed=None,
     with open(source, encoding="utf-8") as src, atomic_output(destination) as out, ExitStack() as scratch:
         out.write(HEADER.pack(b"GHX1", 2 if indexed else 1))
         original = refined = prior_offsets = None
+        previous_packet = last_frame = paired_frame = None
 
         def omit_index(error):
             nonlocal indexed
@@ -883,6 +884,7 @@ def pack(source, destination, profile="auto", block_size=None, indexed=None,
 
         def flush(final=False):
             nonlocal count, bounds, original, refined, prior_offsets
+            nonlocal previous_packet, last_frame, paired_frame
             if not count:
                 return
             data = bytes(raw)
@@ -895,18 +897,25 @@ def pack(source, destination, profile="auto", block_size=None, indexed=None,
                     prior_offsets = offsets.copy()
                 checksum = digest(part)
 
-                def write_frame(target, payload):
-                    target.write(BLOCK.pack(b"BLK1", codec, b"\0"*3, rows, len(part), len(payload), checksum))
-                    target.write(payload)
+                def frame(payload):
+                    return BLOCK.pack(b"BLK1", codec, b"\0"*3, rows, len(part), len(payload), checksum), payload
 
                 if original is None:
                     offsets.append(out.tell())
-                    write_frame(out, stored)
+                    out.writelines(frame(stored))
                 else:
                     prior_offsets.append(out.tell() + original.tell())
                     offsets.append(out.tell() + refined.tell())
-                    write_frame(original, prior[0] if prior else stored)
-                    write_frame(refined, stored)
+                    # The final packet cannot move a later offset. Keep
+                    # adjacent identical packets paired for the native cache.
+                    if final:
+                        last_frame = frame(stored)
+                        if prior and prior[0] == previous_packet:
+                            paired_frame = frame(prior[0])
+                    else:
+                        previous_packet = prior[0] if prior else None
+                        original.writelines(frame(prior[0] if prior else stored))
+                        refined.writelines(frame(stored))
                 if indexed:
                     try:
                         entry=bounds.values() if len(parts)==1 else ghx_segment.bounds(part,decode_json,ghx_index.Bounds)
@@ -948,16 +957,23 @@ def pack(source, destination, profile="auto", block_size=None, indexed=None,
             # The prefix and footer lengths are identical. Compare the
             # complete suffixes, including each compressed offset table.
             saved = original.tell() - refined.tell()
+            if paired_frame:
+                saved += len(paired_frame[1]) - len(last_frame[1])
             winner = refined
             if saved < len(stored):
                 meta["blocks"] = prior_offsets
                 previous = encode_json(meta).encode("utf-8")
                 if len(previous) <= manifest_budget():
                     old_tag, old_stored = _stored_manifest(previous, True, True)
-                    if len(old_stored) + saved <= len(stored):
+                    # Only an independent final saving used to break a tie.
+                    cost = len(old_stored) + saved
+                    if cost < len(stored) or (cost == len(stored) and (not prior or paired_frame)):
                         tag, stored, winner = old_tag, old_stored, original
+                        if paired_frame:
+                            last_frame = paired_frame
             winner.seek(0)
             shutil.copyfileobj(winner, out)
+            out.writelines(last_frame)
         _emit_manifest(out, tag, stored)
     return total
 
