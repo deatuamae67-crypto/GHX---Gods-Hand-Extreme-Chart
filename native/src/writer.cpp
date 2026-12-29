@@ -1,4 +1,5 @@
 #include "ghx/writer.hpp"
+#include "automatic.hpp"
 #include "ghx/temporal.hpp"
 #include "limits.hpp"
 #include <rapidjson/document.h>
@@ -33,21 +34,35 @@ S hash(V data) {
 struct Result {
     S bytes;
     std::array<S,3> bounds;
+    S prior{};
 };
 Result encode(V raw,U rows,WriterOptions options) {
-    auto encoded=options.checkpoint_encoder?options.checkpoint_encoder(raw,rows):encode_block(raw,options.profile);
+    S prior;
+    const bool compare=options.profile==CompressionProfile::automatic && options.compressed_manifest &&
+        !options.page_rows && !options.compact_blocks && !options.adaptive_blocks && !options.checkpoint_commit;
+    auto encoded=options.checkpoint_encoder?options.checkpoint_encoder(raw,rows):
+                 compare?detail::automatic_block(raw,&prior):encode_block(raw,options.profile);
     if(options.models){auto candidate=encode_trained(raw,*options.models);
         if(!candidate.empty() && candidate.size()<encoded.payload.size())encoded={27,std::move(candidate)};
     }
     Result result;
+    auto checksum=hash(raw);
     if(options.compact_blocks){
         auto var=[&](U n){while(n>=128){result.bytes.push_back(char((n&127)|128));n>>=7;}result.bytes.push_back(char(n));};
         result.bytes.push_back(char(encoded.codec));var(rows);var(raw.size());
     }else{
         result.bytes="BLK1";result.bytes.push_back(char(encoded.codec));result.bytes.append(3,'\0');
-        le(result.bytes,rows);le(result.bytes,raw.size());le(result.bytes,encoded.payload.size());
+        le(result.bytes,rows);le(result.bytes,raw.size());
+        if(!prior.empty()){
+            result.prior=result.bytes;
+            le(result.prior,prior.size());
+            result.prior+=checksum;
+            result.prior+=prior;
+        }
+        le(result.bytes,encoded.payload.size());
     }
-    result.bytes+=hash(raw);result.bytes+=encoded.payload;
+    result.bytes+=checksum;
+    result.bytes+=encoded.payload;
     if(options.indexed) result.bounds=temporal_bounds(raw);
     return result;
 }
@@ -193,6 +208,26 @@ S compress_manifest(V raw,unsigned prefix=4,ManifestMode mode=ManifestMode::stan
             stop=stop==last ? raw.size() : last;
     }
 }
+struct FlatManifest {S tag,bytes;bool plain_bounds=false;};
+FlatManifest flat_manifest(S meta,const WriterOptions& options){
+    S footer="GHXE";
+    if(options.compressed_manifest) {
+        auto candidate=compress_manifest(meta);
+        if(!candidate.empty())footer="GHXZ";
+        if(options.profile==CompressionProfile::automatic && meta.size()<=(1u<<20)){
+            auto preset=compress_manifest(meta,4,ManifestMode::preset);
+            if(!preset.empty() && preset.size()<=meta.size()/8){
+                auto split=compress_manifest(meta,4,ManifestMode::sections);
+                if(!split.empty() && split.size()<preset.size())preset=std::move(split);
+            }
+            if(!preset.empty() && (candidate.empty() || preset.size()<candidate.size())){
+                candidate=std::move(preset);footer="GHXD";
+            }
+        }
+        if(!candidate.empty())meta=std::move(candidate);
+    }
+    return {std::move(footer),std::move(meta)};
+}
 // Temporary disk files are owned by RAII, not retained in the output directory.
 class Spool {
     std::unique_ptr<std::FILE,decltype(&std::fclose)> f_{std::tmpfile(),std::fclose};
@@ -212,6 +247,94 @@ public:
     std::size_t read(char* data,std::size_t n){
         auto got=std::fread(data,1,n,f_.get());
         check(!std::ferror(f_.get()),"page spool read failed");return got;
+    }
+};
+// One sequential scratch stream for both layouts. Each entry holds the
+// alternative payload length (zero for a shared frame), the refined BLK1
+// frame and, when present, just the alternative payload. Only its stored
+// length differs in the header. Nothing here changes the archive format.
+struct FlatTail {
+    static constexpr std::size_t header=52, length_at=16;
+    S buffer;
+    std::unique_ptr<Spool> disk;
+    U bytes=0,prior_bytes=0,refined_bytes=0;
+    void put(V data){
+        check(data.size()<=std::numeric_limits<U>::max()-bytes,"flat suffix overflow");
+        if(!disk && buffer.size()+data.size()>(2u<<20)){
+            disk=std::make_unique<Spool>();
+            disk->write(buffer);
+            S{}.swap(buffer);
+        }
+        if(disk)disk->write(data);
+        else buffer.append(data);
+        bytes+=data.size();
+    }
+    void append(V frame,V alternative){
+        put(alternative.empty()?V("\0\0\0\0",4):alternative.substr(length_at,4));
+        put(frame);
+        if(!alternative.empty())put(alternative.substr(header));
+        prior_bytes+=alternative.empty()?frame.size():alternative.size();
+        refined_bytes+=frame.size();
+    }
+    template<class Write> void emit(bool prior,Write write){
+        if(disk)disk->rewind();
+        V memory=buffer;
+        std::array<char,65536> buf;
+        U remaining=bytes,emitted=0;
+        auto take=[&](std::size_t n)->V{
+            check(n<=remaining && n<=buf.size(),"invalid flat suffix extent");
+            remaining-=n;
+            if(disk){
+                check(disk->read(buf.data(),n)==n,"truncated flat suffix");
+                return {buf.data(),n};
+            }
+            auto part=memory.substr(0,n);memory.remove_prefix(n);return part;
+        };
+        auto transfer=[&](U n,bool keep){
+            while(n){
+                auto chunk=take(static_cast<std::size_t>(std::min<U>(n,buf.size())));
+                if(keep)write(chunk);
+                n-=chunk.size();
+            }
+        };
+        auto length=[](V field){
+            U value=0;
+            for(unsigned i=0;i<4;++i)value|=U(static_cast<unsigned char>(field[i]))<<(8*i);
+            return value;
+        };
+        while(remaining){
+            auto entry=take(4+header);
+            auto frame=entry.substr(4);
+            auto old=length(entry),refined=length(frame.substr(length_at));
+            check(refined && refined<=max_block && old<=max_block,"invalid flat payload length");
+            const bool replace=prior && old;
+            if(replace){
+                write(frame.substr(0,length_at));
+                write(entry.substr(0,4));
+                write(frame.substr(length_at+4));
+            }else write(frame);
+            transfer(refined,!replace);
+            transfer(old,replace);
+            emitted+=header+(replace?old:refined);
+        }
+        check(emitted==(prior?prior_bytes:refined_bytes),"flat suffix size mismatch");
+    }
+};
+struct FlatChoice {
+    S prior_offsets;
+    FlatTail tail;
+    S last,last_prior;
+    bool paired=false;
+
+    // A frame affects later offsets only once it has a successor.
+    // Keep the newest frame out of scratch until then.
+    void stage(S frame,S alternative){
+        // Adjacent identical packets share the reader's decoded window.
+        // Keep their representation in sync if the first trial loses.
+        paired=!alternative.empty() && alternative==last_prior;
+        if(!last.empty())tail.append(last,last_prior);
+        last=std::move(frame);
+        last_prior=std::move(alternative);
     }
 };
 void var(S& s,U n){while(n>=128){s.push_back(char((n&127)|128));n>>=7;}s.push_back(char(n));}
@@ -647,7 +770,9 @@ struct Writer::Impl {
     U cached_rows=0;
     std::vector<Result> cached_results;
     std::shared_future<std::vector<Result>> cached_future;
-    S offsets,index;
+    S offsets,index,plain_index;
+    static constexpr std::size_t trial_index_limit=64u<<10;
+    std::unique_ptr<FlatChoice> choice;
     std::unique_ptr<PageSpool> spool;
     std::unique_ptr<SectionSpool> section_spool;
     Impl(std::ostream& o,WriterOptions opts):out(o),options(opts) {
@@ -675,13 +800,34 @@ struct Writer::Impl {
     }
     void publish(Result result) {
         if(spool){spool->append(position,result.bounds);write(result.bytes);return;}
-        if(!offsets.empty()) append_bounded(offsets,",");
-        append_bounded(offsets,std::to_string(position));
-        if(options.indexed) {
-            if(!index.empty()) append_bounded(index,",");
-            append_bounded(index,"[\""+result.bounds[0]+"\",\""+result.bounds[1]+"\",\""+result.bounds[2]+"\"]");
+        if(!choice && !result.prior.empty()){
+            choice=std::make_unique<FlatChoice>();
+            choice->prior_offsets=offsets;
         }
-        write(result.bytes);
+        auto offset=position;
+        if(choice){
+            choice->stage(std::move(result.bytes),std::move(result.prior));
+            check(choice->tail.prior_bytes<=std::numeric_limits<U>::max()-position,"flat offset overflow");
+            auto& previous=choice->prior_offsets;
+            if(!previous.empty())previous+=',';
+            previous+=std::to_string(position+choice->tail.prior_bytes);
+            offset+=choice->tail.refined_bytes;
+        }
+        if(!offsets.empty()) append_bounded(offsets,",");
+        append_bounded(offsets,std::to_string(offset));
+        if(options.indexed) {
+            auto append=[&](S& table){
+                if(!table.empty())append_bounded(table,",");
+                append_bounded(table,"[\""+result.bounds[0]+"\",\""+result.bounds[1]+"\",\""+result.bounds[2]+"\"]");
+            };
+            append(index);
+            if(options.profile==CompressionProfile::automatic && options.compressed_manifest &&
+               index.size()<=trial_index_limit){
+                for(auto& token:result.bounds)token=detail::plain_bound(token);
+                append(plain_index);
+            }
+        }
+        if(!choice)write(result.bytes);
     }
     void commit_window(V data,U count,const std::vector<Result>& results){
         if(!options.checkpoint_commit)return;
@@ -712,7 +858,7 @@ struct Writer::Impl {
             }else{
                 auto opts=options;
                 // Worker only compresses; no journal or output access.
-                opts.checkpoint_recover={};opts.checkpoint_commit={};
+                opts.checkpoint_recover={};opts.checkpoint_commit={};opts.compressed_manifest=false;
                 auto task=std::async(std::launch::async,[data, count, opts](){return segment(data,count,opts);}).share();
                 pending.push_back(Pending{std::move(task),std::move(data),count});
                 if(pending.size()>=options.workers)drain();
@@ -863,30 +1009,69 @@ U Writer::finish(V skeleton) {
         }
         S meta="{\"chart\":";
         append_bounded(meta,skeleton);
-        append_bounded(meta,",\"blocks\":[");append_bounded(meta,p.offsets);
+        append_bounded(meta,",\"blocks\":[");
+        const auto offset_start=meta.size();
+        append_bounded(meta,p.offsets);
         append_bounded(meta,"],\"notes\":"+std::to_string(p.total));
         if(p.options.indexed) {
             append_bounded(meta,",\"temporal\":[");append_bounded(meta,p.index);append_bounded(meta,"]");
         }
         append_bounded(meta,"}");
-        S footer="GHXE";
-        if(p.options.compressed_manifest) {
-            auto candidate=compress_manifest(meta);
-            if(!candidate.empty())footer="GHXZ";
-            if(p.options.profile==CompressionProfile::automatic && meta.size()<=(1u<<20)){
-                auto preset=compress_manifest(meta,4,ManifestMode::preset);
-                if(!preset.empty() && preset.size()<=meta.size()/8){
-                    auto split=compress_manifest(meta,4,ManifestMode::sections);
-                    if(!split.empty() && split.size()<preset.size())preset=std::move(split);
-                }
-                if(!preset.empty() && (candidate.empty() || preset.size()<candidate.size())){
-                    candidate=std::move(preset);footer="GHXD";
+        S previous;
+        if(p.choice && p.choice->tail.prior_bytes-p.choice->tail.refined_bytes<meta.size() &&
+           p.choice->prior_offsets!=p.offsets &&
+           p.choice->prior_offsets.size()-p.offsets.size()<=limits::manifest_bytes()-meta.size()){
+            previous=meta;
+            previous.replace(offset_start,p.offsets.size(),p.choice->prior_offsets);
+        }
+        // The two offset tables can favor different spellings. Only the
+        // generated temporal array changes, never the source skeleton.
+        auto envelope=[&](S raw){
+            S trial;
+            if(!p.plain_index.empty() && p.index.size()<=Impl::trial_index_limit &&
+               p.plain_index!=p.index && raw.size()<=(1u<<20)){
+                trial=raw;
+                // The temporal array is the final field, followed by ]}.
+                trial.replace(raw.size()-2-p.index.size(),p.index.size(),p.plain_index);
+            }
+            auto best=flat_manifest(std::move(raw),p.options);
+            if(!trial.empty()){
+                auto other=flat_manifest(std::move(trial),p.options);
+                if(other.bytes.size()<best.bytes.size()){
+                    other.plain_bounds=true;
+                    return other;
                 }
             }
-            if(!candidate.empty())meta=std::move(candidate);
+            return best;
+        };
+        auto stored=envelope(std::move(meta));
+        if(p.choice){
+            auto& choice=*p.choice;
+            bool use_prior=false;
+            const auto saved=choice.tail.prior_bytes-choice.tail.refined_bytes+
+                (choice.paired?choice.last_prior.size()-choice.last.size():0);
+            if(!previous.empty() && saved<stored.bytes.size()){
+                auto original=envelope(std::move(previous));
+                // Preserve the previous whole-file winner on a tie. Only
+                // an independent final saving used to break this tie.
+                const auto budget=stored.bytes.size()-saved;
+                const bool independent=!choice.last_prior.empty() && !choice.paired;
+                const bool prefer_original=original.plain_bounds!=stored.plain_bounds?
+                    !original.plain_bounds:!independent;
+                if(original.bytes.size()<budget ||
+                   (original.bytes.size()==budget && prefer_original)){
+                    stored=std::move(original);
+                    use_prior=true;
+                    if(choice.paired)choice.last=std::move(choice.last_prior);
+                }
+            }
+            choice.tail.emit(use_prior,[&](V bytes){p.write(bytes);});
+            p.write(choice.last);
+            p.choice.reset();
         }
-        auto offset=p.position;p.write(meta);
-        le(footer,offset,8);le(footer,meta.size(),8);footer+=hash(meta);
+        auto& footer=stored.tag;
+        auto offset=p.position;p.write(stored.bytes);
+        le(footer,offset,8);le(footer,stored.bytes.size(),8);footer+=hash(stored.bytes);
         p.write(footer);p.out.flush();check(bool(p.out),"archive flush failed");
         p.finished=true;return p.total;
     } catch(...) {p.failed=true;throw;}

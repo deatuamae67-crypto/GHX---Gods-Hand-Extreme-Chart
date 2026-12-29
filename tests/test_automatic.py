@@ -1,8 +1,10 @@
 """One-command GHX1 interoperability, lossless selection and bounded search."""
 from decimal import Decimal, localcontext
+import io
 import json
 from pathlib import Path
 import random
+import struct
 import subprocess
 import sys
 import tempfile
@@ -16,6 +18,90 @@ import ghx_columns
 import ghx_edit
 import ghx_index
 import validate_ghx
+
+
+def sparse_chords(count, jitter=True):
+    rng = random.Random(437)
+    for i in range(count):
+        tick = i // 4
+        delta = rng.randrange(32) if jitter and tick % 101 == 0 else 0
+        yield [125 * tick + delta, i % 4, 0]
+
+
+# The first pair can skip the longer search or tie on some builds. The
+# additional cases cover a strict win and a rejected trial on our build.
+TAP_CASES = ((30000, 301), (6000, 24), (8000, 24), (6000, 18))
+
+
+def irregular_taps(count, period):
+    rng = random.Random(437)
+    for i in range(count):
+        delta = rng.randrange(8) if i % period == 0 else 0
+        yield [12 * (1 + i // 4) + 11 * delta, (i + delta) % 4, 0]
+
+
+def offset_chart(period):
+    """Fill the first automatic block to within two bytes of its target."""
+    rng = random.Random(437)
+    lanes = [rng.randrange(8) for _ in range(period)]
+    notes = [[i, lanes[i % period], 0] for i in range(110413)]
+    tail = [[64389, 1, 1], [64389, 1, 1], [153851, 0, 0]]
+    sections = [{"sectionNotes": notes}, {"mustHitSection": True}, {"sectionNotes": tail}]
+    return {"song": {"song": "test", "bpm": 190, "notes": sections}}
+
+
+def bound_offset_chart():
+    chart = offset_chart(522)
+    chart["song"]["notes"][-1]["sectionNotes"] = [[62120, 1, 1], [62120, 1, 1], [120350, 0, 0]]
+    return chart
+
+
+def final_frame_chart(repeated=False):
+    # Two full automatic windows. The title also occurs in the old
+    # offset table with Zstandard 1.5.7, making it cheaper to compress.
+    section = offset_chart(522)["song"]["notes"][0]
+    tail = section if repeated else offset_chart(230)["song"]["notes"][0]
+    section["sectionNotes"].extend(tail["sectionNotes"])
+    sections = [section]
+    sections.extend({"mustHitSection": bool(i % 2), "sectionNotes": [], "sectionBeats": 4}
+                    for i in range(134))
+    return {"song": {"song": "[8,538]", "bpm": 130, "notes": sections}}
+
+
+def two_block_size(reader, payload, temporal=None):
+    """Rebuild the envelope for a replacement first packet."""
+    first, second = reader.offsets
+    offset = first + ghx.BLOCK.size + len(payload)
+    meta = dict(reader.manifest, blocks=[first, offset])
+    if temporal is not None:
+        meta["temporal"] = temporal
+    out = io.BytesIO()
+    ghx.write_manifest(out, ghx.encode_json(meta).encode(), True, dictionary=True)
+    return offset + (reader.end - second) + out.tell()
+
+
+def check_bound_envelopes(source, target, pack, original):
+    # Reusing a spelling from metadata can make the longer text cheaper.
+    # These three labels produce a win, a tie and a loss on zlib 1.3.1.
+    for label in ("test", ",".join(original), original):
+        song = {"song": "test", "label": label,
+                "notes": [{"sectionNotes": [[10, 0, 0], [1400, 1, 0]]}]}
+        source.write_text(json.dumps({"song": song}), encoding="utf-8")
+        target.unlink(missing_ok=True)
+        pack(source, target)
+        assert ghx.verify(target, source) == validate_ghx.validate(target)["actual_notes"] == 2
+        with ghx.Reader(target) as reader:
+            assert reader.chart["song"]["label"] == label
+            assert reader.temporal == [(10, 1400, 1400)]
+
+            def cost(entry):
+                meta = dict(reader.manifest, temporal=[entry])
+                out = io.BytesIO()
+                ghx.write_manifest(out, ghx.encode_json(meta).encode(), True, dictionary=True)
+                return out.tell()
+
+            expected = min((original, ["10", "1400", "1400"]), key=cost)
+            assert reader.manifest["temporal"] == [expected]
 
 
 class AutomaticTests(unittest.TestCase):
@@ -114,6 +200,44 @@ class AutomaticTests(unittest.TestCase):
         self.assertEqual(ghx.verify(self.output, self.source), 1)
         self.assertEqual(validate_ghx.validate(self.output)["actual_notes"], 1)
 
+    def test_exact_temporal_spelling(self):
+        check_bound_envelopes(self.source, self.output, ghx.pack, ["1E+1", "1.4E+3", "1.4E+3"])
+        with localcontext() as ctx:
+            ctx.prec = 2
+            self.assertEqual(ghx._plain_bound("-1.234567890123456789e+20"), "-123456789012345678900")
+            self.assertEqual(ghx._plain_bound("1E+1000000000"), "1E+1000000000")
+            self.assertEqual(ghx._plain_bound("1E-1000000000"), "1E-1000000000")
+
+    def test_temporal_trial_limits(self):
+        # Count only the triples inside the array. Check both inclusive
+        # limits and one byte beyond each without depending on zlib ratios.
+        digits = "1" * 32761
+        for extra, padding in ((0, 0), (1, 0), (0, 1)):
+            bounds = [["1E+1", digits, digits + "1" * extra]]
+            self.assertEqual(len(ghx.encode_json(bounds)) - 2, (64 << 10) + extra)
+            meta = {"chart": "", "temporal": bounds}
+            meta["chart"] = "x" * ((1 << 20) + padding - len(ghx.encode_json(meta)))
+            raw = ghx.encode_json(meta).encode()
+            with patch.object(ghx, "_stored_manifest", wraps=ghx._stored_manifest) as search:
+                ghx._flat_envelope(meta, raw, True, True)
+                self.assertEqual(search.call_count, 1 if extra or padding else 2)
+
+    @unittest.skipIf(ghx.zstd is None, "optional Zstandard module")
+    def test_temporal_spelling_can_change_the_winning_offsets(self):
+        self.source.write_text(json.dumps(bound_offset_chart()), encoding="utf-8")
+        ghx.pack(self.source, self.output)
+        self.assertEqual(ghx.verify(self.output, self.source), 110416)
+        with ghx.Reader(self.output) as reader:
+            packet = reader.block_payload(0)[4]
+            data = ghx.zstd.ZstdDecompressor().decompress(packet[4:])
+            frames = [packet[:4] + ghx.zstd.ZstdCompressor(level=k).compress(data)
+                      for k in (9, 22)]
+            self.assertTrue(256 <= len(frames[0]) < 512)
+            entries = (["6.212E+4", "1.2035E+5", "1.2035E+5"], ["62120", "120350", "120350"])
+            sizes = [two_block_size(reader, frame, [["0", "110412", "110412"], entry])
+                     for entry in entries for frame in (frames[0], min(frames, key=len))]
+            self.assertEqual(self.output.stat().st_size, min(sizes))
+
     def test_ordinary_codecs_and_optional_dependency(self):
         rng = random.Random(437)
         noisy = [b"[%d,%d,%d]" % (i * 3, rng.randrange(8), rng.randrange(40))
@@ -194,6 +318,166 @@ class AutomaticTests(unittest.TestCase):
         with patch.object(ghx.zstd, "ZstdCompressor", side_effect=compressor):
             codec, packet = ghx.compress(raw)
         return codec, packet, sizes
+
+    @unittest.skipIf(ghx.zstd is None, "optional Zstandard module")
+    def test_sparse_whole_columns_keep_the_smaller_frame(self):
+        # A regular four-lane pattern makes a tiny frame. Sparse changes to
+        # the timestamps justify a deeper search, unless the input is too big.
+        for count, jitter, tail in [(20000, False, []), (20000, True, []),
+                                    (60000, True, ["regular"])]:
+            with self.subTest(count=count, jitter=jitter):
+                raw = bytearray()
+                for i, chord in enumerate(sparse_chords(count, jitter)):
+                    note = json.dumps(chord + tail, separators=(",", ":")).encode()
+                    raw.extend(ghx.RECORD.pack(0 if i < count // 3 else 3, len(note)) + note)
+                raw = bytes(raw)
+                data = ghx_columns.transform(raw)
+                codec, packet, sizes = self._record_search(raw)
+                self.assertEqual(codec, 8)
+                if tail:
+                    self.assertGreater(len(data), 1 << 20)
+                elif not jitter:
+                    self.assertLess(len(packet), 256)
+                expected = [len(data)] if jitter and not tail else []
+                self.assertEqual(sizes[19], expected)
+                self.assertEqual(sizes[22], expected)
+                levels = (9, 19, 22) if expected else (9,)
+                frames = [ghx.zstd.ZstdCompressor(level=k).compress(data) for k in levels]
+                self.assertEqual(packet[4:], min(frames, key=len))
+                self.assertEqual(ghx.decompress(codec, packet, len(raw)), raw)
+                self.assertEqual(validate_ghx.decode(codec, packet, len(raw)), raw)
+
+    @unittest.skipIf(ghx.zstd is None, "optional Zstandard module")
+    def test_marginal_column_refinement(self):
+        # Compare complete packets on the installed library.
+        zstd = ghx.zstd
+        for count, period in TAP_CASES:
+            with self.subTest(count=count):
+                notes = (json.dumps(row, separators=(",", ":")).encode()
+                         for row in irregular_taps(count, period))
+                raw = b"".join(ghx.RECORD.pack(0, len(note)) + note for note in notes)
+                data = ghx_columns.transform(raw)
+                prefix = struct.pack("<I", len(data))
+                packets = [prefix + zstd.ZstdCompressor(level=k).compress(data)
+                           for k in (9, 19, 22)]
+                prior = min(packets[:2], key=len)
+                saving = len(prior) - len(packets[2])
+                eligible = len(prior) >= 512 and 0 < 64 * saving < len(prior)
+                if eligible:
+                    params = zstd.ZstdCompressionParameters.from_level(
+                        22, source_size=len(data), strategy=zstd.STRATEGY_BTOPT,
+                        target_length=4096, search_log=7)
+                    packets.append(prefix + zstd.ZstdCompressor(compression_params=params).compress(data))
+                with patch.object(zstd, "ZstdCompressor", wraps=zstd.ZstdCompressor) as calls:
+                    codec, packet = ghx.compress(raw)
+                self.assertEqual(sum("compression_params" in c.kwargs for c in calls.call_args_list),
+                                 int(eligible))
+                self.assertEqual((codec, packet), (8, min(packets, key=len)))
+                self.assertEqual(validate_ghx.decode(codec, packet, len(raw)), raw)
+
+    @unittest.skipIf(ghx.zstd is None, "optional Zstandard module")
+    def test_whole_column_search_counts_the_compressed_offsets(self):
+        # With Zstandard 1.5.7 and zlib 1.3.1 the first case saves one
+        # packet byte but costs two manifest bytes. The second saves ten.
+        for period in (522, 230):
+            with self.subTest(period=period):
+                self.source.write_text(json.dumps(offset_chart(period)), encoding="utf-8")
+                ghx.pack(self.source, self.output)
+                self.assertEqual(ghx.verify(self.output, self.source), 110416)
+                with ghx.Reader(self.output) as reader:
+                    self.assertEqual(len(reader.offsets), 2)
+                    codec, rows, _, _, packet = reader.block_payload(0)
+                    self.assertEqual((codec, rows), (8, 110413))
+                    data = ghx.zstd.ZstdDecompressor().decompress(packet[4:])
+                    frames = [packet[:4] + ghx.zstd.ZstdCompressor(level=k).compress(data)
+                              for k in (9, 22)]
+                    self.assertTrue(256 <= len(frames[0]) < 512)
+                    # Longer frames never qualify. Complete ties keep the old one.
+                    eligible = [frames[0], min(frames, key=len)]
+                    winner = min(eligible, key=lambda p: two_block_size(reader, p))
+                    self.assertEqual(packet, winner)
+                    self.assertEqual(self.output.stat().st_size, two_block_size(reader, winner))
+
+    @unittest.skipIf(ghx.zstd is None, "optional Zstandard module")
+    def test_last_frame_has_no_offset_cost(self):
+        self.source.write_text(json.dumps(final_frame_chart()), encoding="utf-8")
+        # Both candidates share a header. The last frame stays out of scratch.
+        sizes = []
+
+        class Suffix(io.BytesIO):
+            def __exit__(self, *args):
+                sizes.append(len(self.getvalue()))
+                return super().__exit__(*args)
+
+        with patch.object(tempfile, "SpooledTemporaryFile", side_effect=lambda **kw: Suffix()):
+            ghx.pack(self.source, self.output)
+        self.assertEqual(ghx.verify(self.output, self.source), 220826)
+        with ghx.Reader(self.output) as reader:
+            first, last = (reader.block_payload(i) for i in range(2))
+            self.assertEqual(first[:2], (8, 110413))
+            self.assertEqual(first[:2], last[:2])
+
+            def trials(packet):
+                data = ghx.zstd.ZstdDecompressor().decompress(packet[4:])
+                return [packet[:4] + ghx.zstd.ZstdCompressor(level=k).compress(data)
+                        for k in (9, 22)]
+
+            frames = trials(first[4])
+            self.assertEqual(last[4], min(trials(last[4]), key=len))
+            self.assertEqual(self.output.stat().st_size,
+                             min(two_block_size(reader, p) for p in (frames[0], min(frames, key=len))))
+            if len(frames[1]) < len(frames[0]):
+                self.assertEqual(sizes, [4 + ghx.BLOCK.size + sum(map(len, frames))])
+
+    def test_shared_tail_replays_both_layouts_across_a_spill(self):
+        # A shared payload crosses the copy buffer boundary. Neither of the
+        # surrounding alternative packets can bleed into it on replay.
+        pairs = [(b"a", b"alpha"), (b"x" * 65537, b""), (b"b", b"beta")]
+
+        def frame(payload):
+            return ghx.BLOCK.pack(b"BLK1", 8, bytes(3), 1, 100000, len(payload), bytes(32)) + payload
+
+        with tempfile.SpooledTemporaryFile(max_size=128) as scratch:
+            for packet, old in pairs:
+                scratch.write(struct.pack("<I", len(old)) + frame(packet) + old)
+            for use_prior in (True, False):
+                out = io.BytesIO()
+                expected = b"".join(frame(old if use_prior and old else packet) for packet, old in pairs)
+                ghx._emit_flat_tail(scratch, out, use_prior, len(expected))
+                self.assertEqual(out.getvalue(), expected)
+            scratch.truncate(scratch.tell() - 1)
+            scratch.seek(0, 2)
+            with self.assertRaisesRegex(ghx.GHXError, "truncated"):
+                ghx._emit_flat_tail(scratch, io.BytesIO(), False, len(expected))
+
+    @unittest.skipIf(ghx.zstd is None, "optional Zstandard module")
+    def test_equal_final_frames_preserve_native_decode_reuse(self):
+        self.source.write_text(json.dumps(final_frame_chart(repeated=True)), encoding="utf-8")
+        for reuse in (True, False):
+            with self.subTest(reuse=reuse):
+                ghx.pack(self.source, self.output, reuse_identical_blocks=reuse)
+                self.assertEqual(ghx.verify(self.output, self.source), 220826)
+                with ghx.Reader(self.output) as reader:
+                    self.assertEqual(len(reader.offsets), 2)
+                    self.assertEqual(reader.block_payload(0), reader.block_payload(1))
+
+    @unittest.skipIf(ghx.zstd is None, "optional Zstandard module")
+    def test_sparse_frame_below_the_level_19_threshold(self):
+        # Level 22 can lose here. Compare actual frames on this library.
+        rng = random.Random(444)
+        lanes = [rng.randrange(8) for _ in range(340)]
+        raw = bytearray()
+        for i in range(12000):
+            note = b"[%d,%d,0]" % (125 * i, lanes[i % len(lanes)])
+            raw.extend(ghx.RECORD.pack(0, len(note)) + note)
+        raw = bytes(raw)
+        data = ghx_columns.transform(raw)
+        codec, packet, sizes = self._record_search(raw)
+        self.assertEqual(codec, 8)
+        self.assertEqual(sizes, {19: [], 22: [len(data)]})
+        frames = [ghx.zstd.ZstdCompressor(level=k).compress(data) for k in (9, 22)]
+        self.assertEqual(packet[4:], min(frames, key=len))
+        self.assertEqual(validate_ghx.decode(codec, packet, len(raw)), raw)
 
     @unittest.skipIf(ghx.zstd is None, "optional Zstandard module")
     def test_refine_decimal_taps_with_bounded_search(self):

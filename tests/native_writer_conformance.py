@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import random
 import subprocess
+import sys
 import tempfile
 import zlib
 from unittest.mock import patch
@@ -13,6 +14,8 @@ import ghx
 import ghx_edit
 import validate_ghx
 from native_conformance import rows as fixture_rows
+from test_automatic import (TAP_CASES, bound_offset_chart, check_bound_envelopes, final_frame_chart,
+                            irregular_taps, offset_chart, sparse_chords, two_block_size)
 from test_ieee import exact_tokens, make_rows, forced as force_ieee
 import ghx_ieee
 import ghx_entropy
@@ -20,6 +23,31 @@ import ghx_cross
 from test_context import forced as force_context, fixture_rows as context_rows, forced_plane as context_plane
 from test_cross import fixture_rows as cross_rows, choose as cross_choose
 from test_entropy import forced as force_entropy, forced_models
+
+
+def check_shared_spill(binary, root):
+    # Three large shared frames after an eligible ID 8 packet. With the
+    # input and output open there is room for just one scratch file.
+    chart = offset_chart(230)
+    rng = random.Random(437)
+    tail = [[0, 1, 1, rng.randbytes(320000).hex()] for _ in range(10)]
+    chart["song"]["notes"][-1]["sectionNotes"] = tail
+    source, target = root / "spill.json", root / "spill.ghx"
+    source.write_text(json.dumps(chart, separators=(",", ":")), encoding="utf-8")
+    command = [binary, "pack", source, target]
+    if sys.platform.startswith("linux"):
+        import resource
+
+        def limit_files():
+            resource.setrlimit(resource.RLIMIT_NOFILE, (6, 6))
+
+        subprocess.run(command, check=True, timeout=120, preexec_fn=limit_files)
+    else:
+        subprocess.run(command, check=True, timeout=120)
+    assert ghx.verify(target, source) == 110423
+    with ghx.Reader(target) as reader:
+        assert len(reader.offsets) == 5
+        assert reader.offsets[-1] - reader.offsets[0] > 2 << 20
 
 
 def main():
@@ -152,6 +180,105 @@ def main():
         with ghx.Reader(from_python) as a, ghx.Reader(automatic) as b:
             assert list(a.records())==list(b.records())
             assert a.chart==b.chart
+        check_bound_envelopes(root/"bounds.json",root/"bounds.ghx",
+                              lambda path,target: run("pack",path,target),["1e1","14e2","14e2"])
+        for tokens in ("[-0.125,3,0],[1.75,0,0.125]", "[-1e-1000000000,1,0],[1e1000000000,3,0]"):
+            path,target=root/"exact.json",root/"exact.ghx"
+            path.write_text('{"song":{"notes":[{"sectionNotes":['+tokens+']}]}}',encoding="utf-8")
+            target.unlink(missing_ok=True)
+            run("pack",path,target)
+            assert ghx.verify(target,path)==validate_ghx.validate(target)["actual_notes"]==2
+        # Exercise the bounded ID 8 search without assuming both Zstandard
+        # libraries emit the same bytes. Check every section and note.
+        sparse,packed_sparse=root/"sparse.json",root/"sparse.ghx"
+        chords=list(sparse_chords(20000))
+        split=len(chords)//3
+        sections=[{"sectionNotes":chords[:split]},{"sectionNotes":[]},
+                  {"mustHitSection":True},{"sectionNotes":chords[split:]}]
+        sparse.write_text(json.dumps({"song":{"notes":sections}}),encoding="utf-8")
+        run("pack",sparse,packed_sparse)
+        with ghx.Reader(packed_sparse) as reader:
+            assert len(reader.offsets)==1 and reader.block_payload(0)[0]==8
+        assert ghx.verify(packed_sparse,sparse)==len(chords)
+        assert validate_ghx.validate(packed_sparse)["actual_notes"]==len(chords)
+        # Exercise both outcomes of the extra trial on Zstandard 1.5.7.
+        # Other library versions may produce different frames.
+        for rows,period in TAP_CASES:
+            taps=root/f"taps-{rows}-{period}.json"
+            target=taps.with_suffix(".ghx")
+            section={"sectionNotes":list(irregular_taps(rows,period))}
+            taps.write_text(json.dumps({"song":{"notes":[section]}}),encoding="utf-8")
+            run("pack",taps,target)
+            assert ghx.verify(target,taps)==rows
+            with ghx.Reader(target) as reader:
+                codec,n,size,_,packet=reader.block_payload(0)
+                assert (codec,n)==(8,rows)
+                fixture.write_bytes(ghx.decompress(codec,packet,size))
+                initial=taps.with_suffix(".bin")
+                subprocess.run([args.encoder_test.resolve(),"--encode","8",fixture,initial],
+                               check=True,timeout=60)
+                assert len(packet)<=initial.stat().st_size
+        # Compare with this native library's level-9 frame. A smaller
+        # first packet can make the complete file larger.
+        shifted=root/"offsets.json"
+        shifted.write_text(json.dumps(offset_chart(522)),encoding="utf-8")
+        for workers in (1,2):
+            target=root/f"offsets-{workers}.ghx"
+            run("pack",shifted,target,"--workers",workers)
+        assert target.read_bytes()==(root/"offsets-1.ghx").read_bytes()
+        assert ghx.verify(target,shifted)==110416
+        assert validate_ghx.validate(target)["actual_notes"]==110416
+        with ghx.Reader(target) as reader:
+            codec,rows,size,_,packet=reader.block_payload(0)
+            assert (codec,rows)==(8,110413)
+            fixture.write_bytes(ghx.decompress(codec,packet,size))
+            prior=root/"level9.bin"
+            subprocess.run([str(args.encoder_test.resolve()),"--encode","8",fixture,prior],
+                           check=True,timeout=60)
+            assert two_block_size(reader,packet)<=two_block_size(reader,prior.read_bytes())
+        # The same first block can win with a different spelling of the
+        # second block's bounds. Measure both layouts with this library.
+        changed=bound_offset_chart()
+        shifted.write_text(json.dumps(changed),encoding="utf-8")
+        target=root/"changed-bounds.ghx"
+        run("pack",shifted,target)
+        assert ghx.verify(target,shifted)==110416
+        changed["song"]["notes"].pop()
+        shifted.write_text(json.dumps(changed),encoding="utf-8")
+        run("pack",shifted,root/"first.ghx")
+        with ghx.Reader(target) as reader, ghx.Reader(root/"first.ghx") as first:
+            frames=(prior.read_bytes(),first.block_payload(0)[4])
+            tables=([["0","110412e0","110412e0"],["6212e1","12035e1","12035e1"]],
+                    [["0","110412","110412"],["62120","120350","120350"]])
+            assert target.stat().st_size==min(two_block_size(reader,p,t) for t in tables for p in frames)
+        # Even if the first frame keeps its old size, the last frame
+        # must match an isolated automatic encode on this native library.
+        final=final_frame_chart()
+        pair=root/"pair.json"
+        pair.write_text(json.dumps(final),encoding="utf-8")
+        notes=final["song"]["notes"][0]["sectionNotes"]
+        del notes[:len(notes)//2]
+        single=root/"single.json"
+        single.write_text(json.dumps(final),encoding="utf-8")
+        run("pack",single,root/"single.ghx")
+        for workers in (1,2):
+            target=root/f"pair-{workers}.ghx"
+            run("pack",pair,target,"--workers",workers)
+        assert target.read_bytes()==(root/"pair-1.ghx").read_bytes()
+        assert ghx.verify(target,pair)==220826
+        with ghx.Reader(target) as reader, ghx.Reader(root/"single.ghx") as isolated:
+            assert len(reader.offsets)==2 and len(isolated.offsets)==1
+            assert reader.block_payload(1)==isolated.block_payload(0)
+            assert target.stat().st_size<=two_block_size(reader,prior.read_bytes())
+        # A mixed pair would defeat the adjacent decoded-window cache.
+        pair.write_text(json.dumps(final_frame_chart(repeated=True)),encoding="utf-8")
+        target=root/"identical.ghx"
+        run("pack",pair,target,"--workers",2)
+        assert ghx.verify(target,pair)==220826
+        with ghx.Reader(target) as reader:
+            assert len(reader.offsets)==2
+            assert reader.block_payload(0)==reader.block_payload(1)
+        check_shared_spill(binary, root)
         # Repeated headers must preserve section membership, schema and
         # node budgets. Include punctuation inside a string for the fallback.
         repeat=root/"headers.json"

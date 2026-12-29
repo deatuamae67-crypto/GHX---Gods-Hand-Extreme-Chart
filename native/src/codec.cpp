@@ -283,6 +283,23 @@ struct Predictor {
         return buffer.format(value,scale);
     }
 };
+// A common tap has two scale-zero tokens, a one-byte lane difference
+// and a zero hold. Consume both only after checking the complete pair.
+// The ordinary lane predictor uses only last[0] for this scale. The
+// ordinary hold predictor is independent of every previous value.
+char read_tap_lane(Cursor& keys,Cursor& holds,Predictor& lane) {
+    auto key=keys.data.substr(keys.pos,2);
+    if(key.size()!=2 || key[0]!=0 || holds.data.substr(holds.pos,2)!=V("\0\0",2))return 0;
+    auto delta=static_cast<unsigned char>(key[1]);
+    if(delta>=128)return 0;
+    // History is bounded by 10^18 and the signed delta by [-64, 63].
+    const I next=lane.last[0]+signed_var(delta);
+    if(next<0 || next>9)return 0;
+    keys.pos+=2;
+    holds.pos+=2;
+    lane.last[0]=next;
+    return char('0'+next);
+}
 struct HighPredictor {
     Cursor cur;unsigned mode,order=0;U row=0;
     std::array<detail::History,208> state{};
@@ -537,14 +554,15 @@ S restore(U rows,const std::array<V,5>& views,std::size_t n,int cross=-1,bool ex
         check(tail.empty() || tail.front()==',',"invalid suffix");
         plain_tail=plain_tail && (tail.empty() || tail==",null" || tail==",0");
         NumberText stamp,key,hold;
-        auto lane=l.decode(c[2],key);
+        const char tap=cross<0?read_tap_lane(c[2],c[3],l):0;
+        auto lane=tap?V(&tap,1):l.decode(c[2],key);
         unsigned ctx=0;
         if(cross>=0){
             ctx=extended?detail::combined_context(lane,tail,prior,unsigned(cross)):detail::lane_context(lane,15);
             prior=detail::lane_context(lane,15);
         }
         auto time=(cross<0?t:times[ctx]).decode(c[1],stamp);
-        auto sustain=(cross<0?s:sustains[ctx]).decode(c[3],hold);
+        auto sustain=tap?V("0"):(cross<0?s:sustains[ctx]).decode(c[3],hold);
         const auto size=4+time.size()+lane.size()+sustain.size()+tail.size();
         // Check the whole unit record before writing into the fixed output.
         check(size<=max_note && 8+size<=n-written,"restored length exceeds bound");
@@ -557,10 +575,16 @@ S restore(U rows,const std::array<V,5>& views,std::size_t n,int cross=-1,bool ex
         *dest++='[';
         dest=std::copy(time.begin(),time.end(),dest);
         *dest++=',';
-        dest=std::copy(lane.begin(),lane.end(),dest);
-        *dest++=',';
-        dest=std::copy(sustain.begin(),sustain.end(),dest);
-        dest=std::copy(tail.begin(),tail.end(),dest);
+        if(tap){
+            *dest++=tap;
+            *dest++=',';
+            *dest++='0';
+        }else{
+            dest=std::copy(lane.begin(),lane.end(),dest);
+            *dest++=',';
+            dest=std::copy(sustain.begin(),sustain.end(),dest);
+        }
+        if(!tail.empty())dest=std::copy(tail.begin(),tail.end(),dest);
         *dest=']';
         written+=8+size;
     }

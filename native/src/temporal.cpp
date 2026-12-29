@@ -1,5 +1,6 @@
 #include "ghx/temporal.hpp"
 #include "ghx/codec.hpp"
+#include "automatic.hpp"
 #include <algorithm>
 #include <charconv>
 #include <future>
@@ -329,6 +330,20 @@ std::array<std::string,3> temporal_bounds(V raw) {
         return (t.sign<0?std::string("-"):std::string())+t.digits+"e"+std::to_string(exponent);
     };
     return {spelling(lo),spelling(hi),spelling(end)};
+}
+std::string detail::plain_bound(V token) {
+    auto t=Time::parse(token);
+    if(!t.sign)return "0";
+    const auto n=static_cast<std::int64_t>(t.digits.size());
+    // Test the full width before adding any zeroes. A valid exponent
+    // can be as large as a billion in either direction.
+    const auto width=t.point<=0?2-t.point+n:t.point<n?n+1:t.point;
+    if(width+(t.sign<0)>static_cast<std::int64_t>(token.size()))return std::string(token);
+    if(t.point<=0)t.digits.insert(0,"0."+std::string(static_cast<std::size_t>(-t.point),'0'));
+    else if(t.point<n)t.digits.insert(static_cast<std::size_t>(t.point),1,'.');
+    else t.digits.append(static_cast<std::size_t>(t.point-n),'0');
+    if(t.sign<0)t.digits.insert(0,1,'-');
+    return t.digits;
 }
 void validate_temporal_bounds(const std::array<std::string,3>& b) {
     auto lo=Time::parse(b[0]),hi=Time::parse(b[1]),end=Time::parse(b[2]);
