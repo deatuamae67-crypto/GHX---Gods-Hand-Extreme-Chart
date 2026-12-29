@@ -11,10 +11,10 @@ from ghx_split_offset_trial import OffsetDirectory
 MAGIC=b"GXT2"
 LEGACY=b"GXT1"
 
-def write_container(stream,words,*,block_words=1024):
+def write_container(stream,words,*,block_words=1024,workers=1,window=4):
     stream.seek(0)
     stream.write(bytes(HEADER.size))
-    meta=write_payload(stream,words,block_words=block_words)
+    meta=write_payload(stream,words,block_words=block_words,workers=workers,window=window)
     old=OffsetDirectory(meta["directory"],meta["payload_bytes"])
     directory=encode_directory(old.span(i)[1] for i in range(old.count))
     tail=directory+meta["digests"]
