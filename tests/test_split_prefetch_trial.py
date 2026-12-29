@@ -26,3 +26,13 @@ class PrefetchTest(unittest.TestCase):
 
     def test_empty(self):
         self.assertEqual(list(decode_blocks([])),[])
+
+    def test_backend_equivalence(self):
+        from ghx_split_entropy_trial import encode
+        expected = [[0, 1, 1], [7, 0], [(1<<64)-1]]
+        blocks = [encode(words) for words in expected]
+        for backend in ("serial", "thread", "process"):
+            with self.subTest(backend=backend):
+                self.assertEqual(list(decode_blocks(blocks, backend=backend)), expected)
+        with self.assertRaises(ValueError):
+            list(decode_blocks([], backend="invalid"))
