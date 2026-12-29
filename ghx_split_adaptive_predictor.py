@@ -34,7 +34,11 @@ class Predictor:
             delta=target-p
             step=(abs(delta)+31)//32
             t[k]=max(1,min(65535,p+(step if delta>0 else -step)))
-            self.weights[i]=max(32,min(2048,self.weights[i]+(mean-errors[i])//1024))
+            advantage=mean-errors[i]
+            adjustment=abs(advantage)//1024
+            if advantage<0:
+                adjustment=-adjustment
+            self.weights[i]=max(32,min(2048,self.weights[i]+adjustment))
         self.prefix=self.prefix*2+bit
         if self.prefix>=256:
             self.prev=self.prefix-256
