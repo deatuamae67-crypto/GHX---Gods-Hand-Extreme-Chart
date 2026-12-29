@@ -138,3 +138,22 @@ The 88-byte overhead includes the source and directory digests. The cache
 is not authenticated. Never trust a sidecar supplied by a chart author.
 The one-million-row synthetic test uses 31,344 bytes on disk and requires
 zero source.at calls at reopen. The initial import still scans every note.
+
+## Resident engine profile
+
+Use write_chart(rows, metadata) in gxt_writer.hpp to produce a ZIP named
+*.gxt.ghx. The writer emits zlib blocks with a fixed directory, reads back
+all fields and returns bytes. It is not the adaptive Python encoder.
+Use binary64 millisecond bits for time and duration. Duration must fit
+binary32 exactly. Rows must be ordered by section with raw lanes 0..2047
+and one-based string type IDs (zero means no type). Limit one million rows.
+
+The engine adapter requires song.json (inner song object), sections.json
+(array of objects), types.json (string array), and optionally events.json.
+Keep notes and sectionNotes absent or empty. Put the stage name in song.json.
+Separate chart.json and stage.json are unsupported by this profile.
+The adapter passes times and holds to the existing StreamedNotes pipeline.
+It does not drive a second audio clock.
+
+    g++ -std=c++20 -I"$SRC" interop/gxt_engine_test.cpp "$SRC/json.cpp" "$SRC/count.cpp" -lz -lcrypto -o /tmp/gxt-engine-test
+    /tmp/gxt-engine-test
