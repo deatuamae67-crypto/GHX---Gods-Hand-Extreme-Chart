@@ -6,6 +6,7 @@ import ghx_rans
 import ghx_arithmetic
 import ghx_split_rans_interleaved
 import ghx_split_rans_context_trial
+import ghx_split_rans_order1_trial
 from ghx_split_entropy_trial import encode,decode
 from ghx_split_transform_trial import xor_words
 from ghx_split_temporal import transform
@@ -18,7 +19,7 @@ def exhaustive(words):
                    else xor_words(words) if mode==3 else transform(words,mode))
         raw=b"".join(struct.pack("<Q",v) for v in residuals)
         codecs=(zlib.compress,ghx_rans.encode,ghx_arithmetic.encode,
-                ghx_split_rans_interleaved.encode,ghx_split_rans_context_trial.encode) if raw else (zlib.compress,)
+                ghx_split_rans_interleaved.encode,ghx_split_rans_context_trial.encode,ghx_split_rans_order1_trial.encode) if raw else (zlib.compress,)
         for tag,codec in enumerate(codecs):
             candidates.append(bytes([tag,mode])+struct.pack("<I",len(words))+codec(raw))
     return min(candidates,key=len)
