@@ -3,17 +3,24 @@ import struct
 import zlib
 import ghx_rans
 import ghx_arithmetic
-from ghx_split_transform_trial import choose, decode as decode_transform
+from ghx_split_transform_trial import choose, decode as decode_transform, xor_words, MAX_WORDS
+from ghx_split_temporal import transform
+from ghx_split_algebra import bitplanes, lifting
+from itertools import islice
 
 def encode(words):
-    baseline = choose(words)
-    best = b"\x00" + baseline
-    # Compare entropy coding of the selected transform's raw residual bytes.
-    raw = zlib.decompress(baseline[5:])
-    if raw:
-        for tag, codec in ((1,ghx_rans),(2,ghx_arithmetic)):
-            candidate = bytes([tag])+baseline[:5]+codec.encode(raw)
-            if len(candidate)<len(best):
+    words = list(islice(words, MAX_WORDS+1))
+    if len(words)>MAX_WORDS:
+        raise ValueError("block exceeds word budget")
+    best = None
+    for mode in range(6):
+        residuals = bitplanes(words) if mode==4 else lifting(words) if mode==5 else xor_words(words) if mode==3 else transform(words,mode)
+        raw = b"".join(struct.pack("<Q",w) for w in residuals)
+        header = bytes([mode])+struct.pack("<I",len(words))
+        codecs = ((0,zlib.compress),(1,ghx_rans.encode),(2,ghx_arithmetic.encode)) if raw else ((0,zlib.compress),)
+        for tag, compress in codecs:
+            candidate = bytes([tag])+header+compress(raw)
+            if best is None or len(candidate)<len(best):
                 best = candidate
     return best
 
