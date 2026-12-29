@@ -6,6 +6,7 @@ import ghx_rans
 import ghx_arithmetic
 import ghx_split_rans_interleaved
 import ghx_split_rans_context_trial
+import ghx_split_rans_order1_trial
 from ghx_split_entropy_trial import decode
 from ghx_split_transform_trial import xor_words
 from ghx_split_temporal import transform
@@ -19,7 +20,7 @@ class DirectEntropyTest(unittest.TestCase):
                        else xor_words(words) if mode==3 else transform(words,mode))
             raw=b"".join(struct.pack("<Q",v) for v in residuals)
             for tag,encoder in enumerate((zlib.compress,ghx_rans.encode,
-                    ghx_arithmetic.encode,ghx_split_rans_interleaved.encode,ghx_split_rans_context_trial.encode)):
+                    ghx_arithmetic.encode,ghx_split_rans_interleaved.encode,ghx_split_rans_context_trial.encode,ghx_split_rans_order1_trial.encode)):
                 with self.subTest(mode=mode,tag=tag):
                     block=bytes([tag,mode])+struct.pack("<I",len(words))+encoder(raw)
                     with patch("ghx_split_entropy_trial.zlib.compress",
