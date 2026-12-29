@@ -72,3 +72,31 @@ field-for-field. For Note(i*125,i%4,0,i//16,0), i in [0,512), the member
 remains 934 bytes (previous native export 959). For 512 explicit
 Note(1,2,3,4,5) entries it remains 303 bytes (previous export 330).
 These measurements exclude the outer ZIP and metadata.
+
+## Whole-bundle C++20 adapter
+
+Compile with an authorised external God's Hand source checkout. The adapter
+uses the engine's json::Document and does not bundle engine sources.
+
+    SRC=/path/to/engine/src
+    g++ -std=c++20 -O2 -Wall -Wextra -Werror -I"$SRC" interop/gxt_bundle_check.cpp "$SRC/json.cpp" -lz -lcrypto -o /tmp/bundle
+    GHX_BUNDLE_CHECK=/tmp/bundle python -m unittest discover -s tests -p test_split_bundle_native.py
+
+Tested on Linux against engine 1c239465bc497c93165ed620b3c09d9b24672093.
+The tests skip without GHX_BUNDLE_CHECK. The harness limits archives to
+64 MiB and one million notes. It verifies all rows before printing in
+reverse order to exercise indexed access.
+
+Construct ghx_trial::Bundle with immutable archive bytes and caller-defined
+note and archive limits. Keep the underlying storage alive and unchanged.
+Use one instance per thread. metadata() retains the exact original JSON
+bytes. at(i) checks the zero-based section and the type ID (zero is default).
+Call verify() before trusting all records. Opening checks CRCs, so it scans
+the stored note member even when only one note will be used.
+
+Only the contiguous ZIP layout emitted by write_bundle is targeted.
+No split archives, comments, data descriptors or ZIP64 central directories.
+The local ZIP64 size field for the stored note member is accepted.
+Metadata is capped at 8 MiB uncompressed. The archive must fit in a
+32-bit byte length. This is a reader for explicit GXT2 notes, not a
+conversion of Maximum stacks or a gameplay scheduler.
