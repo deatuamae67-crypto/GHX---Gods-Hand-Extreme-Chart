@@ -48,11 +48,11 @@ class FileWords:
     def _load(self,block):
         return self._validate(block,decode(self._read(block)))
 
-    def iter_words(self, *, workers=2, window=4):
+    def iter_words(self, *, workers=2, window=4, backend="thread"):
         """Sequential scan with bounded concurrent decoding; do not share stream concurrently."""
         blocks=(self._read(i) for i in range(self.directory.count))
         for i,words in enumerate(decode_blocks(blocks,workers=workers,window=window,
-                                               max_block_bytes=self.max_block_bytes)):
+                                               max_block_bytes=self.max_block_bytes, backend=backend)):
             yield from self._validate(i,words)
 
     def __getitem__(self,ordinal):
