@@ -1,15 +1,17 @@
 """Read independent entropy blocks using a validated external directory."""
 from ghx_split_offset_trial import OffsetDirectory
+from ghx_split_index_selector import open_directory
 from ghx_split_cache_trial import WordCache
 from ghx_split_entropy_trial import decode
 from ghx_split_integrity_trial import verify_block
 
 class FileWords:
     def __init__(self, stream, directory, *, payload_start, payload_bytes,
-                 count, block_words, cache_words=4096, max_block_bytes=2<<20, digests=None):
+                 count, block_words, cache_words=4096, max_block_bytes=2<<20, digests=None, adaptive_directory=False):
         if not 1<=block_words<=65536 or count<0 or payload_start<0 or not 1<=max_block_bytes<=8<<20:
             raise ValueError("invalid reader dimensions")
-        self.directory=OffsetDirectory(directory,payload_bytes)
+        self.directory=(open_directory(directory,payload_bytes) if adaptive_directory
+                        else OffsetDirectory(directory,payload_bytes))
         if self.directory.count!=(count+block_words-1)//block_words:
             raise ValueError("directory count mismatch")
         self.digests = None if digests is None else bytes(digests)
