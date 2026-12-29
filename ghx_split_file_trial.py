@@ -2,15 +2,19 @@
 from ghx_split_offset_trial import OffsetDirectory
 from ghx_split_cache_trial import WordCache
 from ghx_split_entropy_trial import decode
+from ghx_split_integrity_trial import verify_block
 
 class FileWords:
     def __init__(self, stream, directory, *, payload_start, payload_bytes,
-                 count, block_words, cache_words=4096, max_block_bytes=2<<20):
+                 count, block_words, cache_words=4096, max_block_bytes=2<<20, digests=None):
         if not 1<=block_words<=65536 or count<0 or payload_start<0 or not 1<=max_block_bytes<=8<<20:
             raise ValueError("invalid reader dimensions")
         self.directory=OffsetDirectory(directory,payload_bytes)
         if self.directory.count!=(count+block_words-1)//block_words:
             raise ValueError("directory count mismatch")
+        self.digests = None if digests is None else bytes(digests)
+        if self.digests is not None and len(self.digests)!=32*self.directory.count:
+            raise ValueError("invalid digest directory")
         self.stream=stream
         self.start=payload_start
         self.count=count
@@ -29,6 +33,8 @@ class FileWords:
         data=self.stream.read(size)
         if len(data)!=size:
             raise ValueError("truncated block")
+        if self.digests is not None:
+            verify_block(block,data,self.digests[32*block:32*(block+1)])
         words=decode(data)
         if len(words)!=min(self.block_words,self.count-block*self.block_words):
             raise ValueError("decoded block length mismatch")
