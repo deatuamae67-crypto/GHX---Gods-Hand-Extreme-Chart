@@ -6,7 +6,7 @@ No engine sources or chart assets are included. From the GHX root run
 
     python -m interop.check_maximum /path/to/engine/src
 
-The test builds temporary adapters and generates six single-cell streams.
+The test builds temporary adapters and generates six single-cell streams and one multi-cell stream.
 It checks native round trips, Python header decoding, emitted prefix bytes
 before arithmetic termination and a second native pass over all cells.
 Output columns give declared notes, payload bytes and compared prefix bytes.
@@ -26,3 +26,12 @@ Use only trusted files and binaries. This is not a sandbox.
 The engine decodes row and place data. Python independently checks the
 envelope and declared totals. Aggregated place sizes cannot establish
 individual record provenance, so notes_verified remains false.
+
+The seventh fixture contains 5,242,892 declared notes in seven cells,
+three lanes and three rows across three sections. The middle section is
+empty. The native round trip compares each key, section, channel and
+place size, plus the optional events and chart metadata. The Python
+driver checks the same summary for raw, stored ZIP and deflated ZIP
+inputs. It also requires rejection of trailing bytes with a recomputed
+CRC. The engine may print a trailing-data diagnostic during this negative
+test. A successful driver exits with status zero.
