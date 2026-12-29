@@ -1,5 +1,6 @@
 """Bounded decoded-word LRU cache; budget excludes Python object overhead."""
 from collections import OrderedDict
+from array import array
 
 class WordCache:
     def __init__(self, max_words):
@@ -12,10 +13,10 @@ class WordCache:
     def get(self, key, loader):
         if key in self.entries:
             self.entries.move_to_end(key)
-            return self.entries[key]
-        value = tuple(loader(key))
+            return memoryview(self.entries[key]).toreadonly()
+        value = array('Q', loader(key))
         if len(value) > self.max_words:
-            return value
+            return memoryview(value).toreadonly()
         while self.entries and (self.words + len(value) > self.max_words or len(self.entries) >= self.max_words):
             _, old = self.entries.popitem(last=False)
             self.words -= len(old)
