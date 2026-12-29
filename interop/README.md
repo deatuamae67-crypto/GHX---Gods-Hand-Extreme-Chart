@@ -121,3 +121,20 @@ a monotonic clock between seeks. A false callback leaves the event pending.
 Pause stops delivery. The host must freeze its clock during a pause to
 avoid catching up on resume. This schedules note starts only. Sustains,
 judgement and audio synchronisation remain the host's responsibility.
+
+### Local timeline cache for ordered input
+
+Timeline::build(source, archive_bytes, clock_id, max_entries, decode)
+validates the ordered source once and returns a byte vector. Store this
+privately alongside the import cache. Timeline::open takes those same
+arguments followed by the cached bytes. Pass the exact immutable archive
+backing the source and change clock_id whenever the clock conversion changes.
+On invalid_argument discard the stale cache and rebuild from the source.
+Unordered sources still need the regular Playback constructor.
+
+Reopening hashes all compressed archive bytes and validates the local
+directory without decoding every note. This is not constant-time startup.
+The 88-byte overhead includes the source and directory digests. The cache
+is not authenticated. Never trust a sidecar supplied by a chart author.
+The one-million-row synthetic test uses 31,344 bytes on disk and requires
+zero source.at calls at reopen. The initial import still scans every note.

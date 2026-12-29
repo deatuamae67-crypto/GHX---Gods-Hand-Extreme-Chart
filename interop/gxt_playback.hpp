@@ -5,11 +5,12 @@
 #include <vector>
 #include <functional>
 #include <limits>
+#include <utility>
 
 namespace ghx_trial {
 // Source (e.g. Bundle) must outlive the cursor and remain immutable.
 // Decode maps opaque time bits to signed integer ticks in the caller's clock.
-// Indexing is eager; no expansion of stacks or reordering of stored records.
+// Default indexing is eager; no expansion of stacks or reordering of stored records.
 template<class Source>
 class Playback {
     using U = std::uint64_t;
@@ -58,6 +59,22 @@ public:
             if ((i+1)%page==0 || i+1==n) ends.push_back(tick);
             previous=tick;
         }
+    }
+
+    // Only use with validated page ends from this immutable source and clock.
+    struct Indexed {};
+    template<class Decode>
+    Playback(Indexed, Source& input, U max_entries, Decode clock,
+             std::vector<Tick> verified) :
+        source(input), ends(std::move(verified)), decode(clock), n(input.count()) {
+        if (n>max_entries || ends.size()!=n/page+(n%page!=0) ||
+            !std::is_sorted(ends.begin(),ends.end()))
+            throw std::invalid_argument("invalid playback page directory");
+    }
+
+    const std::vector<Tick>& page_ends() const {
+        if (!index.empty()) throw std::logic_error("unordered source has no page directory");
+        return ends;
     }
 
     U index_bytes() const {
