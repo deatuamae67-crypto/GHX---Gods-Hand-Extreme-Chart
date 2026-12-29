@@ -22,6 +22,7 @@ class NativeTests(unittest.TestCase):
         src, dst = io.BytesIO(), io.BytesIO()
         write_notes(src, rows, max_notes=4, block_notes=2)
         self.assertEqual(export_native(src, dst, max_notes=4), len(rows))
+        self.assertEqual(src.getvalue(), dst.getvalue())
         self.assertEqual(list(Notes(dst, max_notes=4).scan()), rows)
         return dst.getvalue()
 
@@ -64,3 +65,42 @@ class NativeTests(unittest.TestCase):
         src.write(bytes([old[0]^1]))
         with self.assertRaises(ValueError):
             export_native(src, io.BytesIO(), max_notes=4)
+
+    @unittest.skipUnless(os.getenv("GHX_GXT_DUMP"), "native executable required")
+    def test_direct_adaptive_matrix(self):
+        import ghx_split_entropy_trial as entropy
+        from ghx_split_index_selector import pack_offsets, compact, elias
+        import random
+        rng = random.Random(251)
+        rows = self.rows + [Note(*(rng.getrandbits(64) for _ in range(5))) for _ in range(31)]
+        codecs = [zlib.compress, entropy.ghx_rans.encode, entropy.ghx_arithmetic.encode,
+                  entropy.ghx_split_rans_interleaved.encode,
+                  entropy.ghx_split_rans_context_trial.encode,
+                  entropy.ghx_split_rans_order1_trial.encode,
+                  entropy.ghx_split_rans_hybrid_trial.encode,
+                  entropy.ghx_split_adaptive_codec.encode]
+        for tag, codec in enumerate(codecs):
+            def force(words):
+                raw = struct.pack("<%dQ" % len(words), *words)
+                return struct.pack("<BBI", tag, 0, len(words)) + codec(raw)
+            for index, encode in enumerate((pack_offsets, compact, elias)):
+                def directory(lengths):
+                    return bytes([index]) + encode(lengths)
+                with self.subTest(tag=tag, index=index), \
+                     patch("ghx_split_writer_trial.encode", force), \
+                     patch("ghx_split_container_trial.encode_directory", directory):
+                    src = io.BytesIO()
+                    write_notes(src, rows, max_notes=len(rows), block_notes=9)
+                    self.check_native(src.getvalue(), rows)
+                    self.assertEqual(list(Notes(src, max_notes=len(rows)).scan()), rows)
+
+    @unittest.skipUnless(os.getenv("GHX_GXT_DUMP"), "native executable required")
+    def test_bad_streams_with_valid_digest(self):
+        from ghx_split_integrity_trial import block_digest
+        from ghx_split_container_trial import HEADER, MAGIC
+        from ghx_split_index_selector import encode_directory
+        for tag in range(8):
+            block = struct.pack("<BBI", tag, 0, 1) + bytes(33)
+            directory = encode_directory([len(block)])
+            header = HEADER.pack(MAGIC, 5, 1, len(block), len(directory))
+            self.check_native(header + block + directory + block_digest(0, block), None)

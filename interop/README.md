@@ -46,10 +46,12 @@ decoded cells. This does not verify each note individually.
 
 ## Experimental GXT2 native reader
 
-Use ghx_split_native_trial.export_native(source, target, max_notes=limit)
-on the GXNOTES1.gxt member with distinct seekable files. Use a disposable
-target until export succeeds. This retains GXT2 framing with the fixed
-offset directory and zlib blocks. It does not convert Maximum stacks.
+Read the stored GXNOTES1.gxt member directly. The reader accepts all
+eight current entropy tags and fixed, compact or Elias-Fano directories.
+The optional ghx_split_native_trial.export_native helper verifies each
+block and rebuilds the adaptive directory without recompressing payloads.
+Use distinct seekable streams and a disposable output until success.
+This does not convert Maximum stacks.
 
 Build the Linux cross-check with C++20, zlib and OpenSSL development headers:
 
@@ -67,6 +69,6 @@ metadata references. The console tool is a Linux test harness, not a player.
 
 Two 512-note synthetic inputs (256 notes per block) were read back
 field-for-field. For Note(i*125,i%4,0,i//16,0), i in [0,512), the member
-grew from 934 to 959 bytes. For 512 explicit Note(1,2,3,4,5) entries it grew
-from 303 to 330 bytes. Keep native export opt-in until the adaptive
-directory and entropy codecs are supported by the native reader.
+remains 934 bytes (previous native export 959). For 512 explicit
+Note(1,2,3,4,5) entries it remains 303 bytes (previous export 330).
+These measurements exclude the outer ZIP and metadata.
