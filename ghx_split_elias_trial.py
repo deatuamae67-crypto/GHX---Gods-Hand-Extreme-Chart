@@ -11,11 +11,15 @@ def encode_offsets(lengths):
     low=max(0,(total//n).bit_length()-1)
     lows=bytearray((n*low+7)//8)
     highs=bytearray(((total>>low)+n+7)//8)
+    mask=(1<<low)-1
     for i,v in enumerate(values):
-        for j in range(low):
-            if (v>>j)&1:
-                k=i*low+j
-                lows[k//8]|=1<<(k%8)
+        if low:
+            k=i*low
+            start=k//8
+            shift=k%8
+            packed=((v&mask)<<shift).to_bytes((shift+low+7)//8,"little")
+            for j,b in enumerate(packed):
+                lows[start+j]|=b
         k=(v>>low)+i
         highs[k//8]|=1<<(k%8)
     return struct.pack("<IBQ",n,low,total)+lows+highs
