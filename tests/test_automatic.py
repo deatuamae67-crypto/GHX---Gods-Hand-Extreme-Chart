@@ -28,6 +28,11 @@ def sparse_chords(count, jitter=True):
         yield [125 * tick + delta, i % 4, 0]
 
 
+# The first pair can skip the longer search or tie on some builds. The
+# additional cases cover a strict win and a rejected trial on our build.
+TAP_CASES = ((30000, 301), (6000, 24), (8000, 24), (6000, 18))
+
+
 def irregular_taps(count, period):
     rng = random.Random(437)
     for i in range(count):
@@ -45,6 +50,12 @@ def offset_chart(period):
     return {"song": {"song": "test", "bpm": 190, "notes": sections}}
 
 
+def bound_offset_chart():
+    chart = offset_chart(522)
+    chart["song"]["notes"][-1]["sectionNotes"] = [[62120, 1, 1], [62120, 1, 1], [120350, 0, 0]]
+    return chart
+
+
 def final_frame_chart(repeated=False):
     # Two full automatic windows. The title also occurs in the old
     # offset table with Zstandard 1.5.7, making it cheaper to compress.
@@ -57,14 +68,40 @@ def final_frame_chart(repeated=False):
     return {"song": {"song": "[8,538]", "bpm": 130, "notes": sections}}
 
 
-def two_block_size(reader, payload):
+def two_block_size(reader, payload, temporal=None):
     """Rebuild the envelope for a replacement first packet."""
     first, second = reader.offsets
     offset = first + ghx.BLOCK.size + len(payload)
     meta = dict(reader.manifest, blocks=[first, offset])
+    if temporal is not None:
+        meta["temporal"] = temporal
     out = io.BytesIO()
     ghx.write_manifest(out, ghx.encode_json(meta).encode(), True, dictionary=True)
     return offset + (reader.end - second) + out.tell()
+
+
+def check_bound_envelopes(source, target, pack, original):
+    # Reusing a spelling from metadata can make the longer text cheaper.
+    # These three labels produce a win, a tie and a loss on zlib 1.3.1.
+    for label in ("test", ",".join(original), original):
+        song = {"song": "test", "label": label,
+                "notes": [{"sectionNotes": [[10, 0, 0], [1400, 1, 0]]}]}
+        source.write_text(json.dumps({"song": song}), encoding="utf-8")
+        target.unlink(missing_ok=True)
+        pack(source, target)
+        assert ghx.verify(target, source) == validate_ghx.validate(target)["actual_notes"] == 2
+        with ghx.Reader(target) as reader:
+            assert reader.chart["song"]["label"] == label
+            assert reader.temporal == [(10, 1400, 1400)]
+
+            def cost(entry):
+                meta = dict(reader.manifest, temporal=[entry])
+                out = io.BytesIO()
+                ghx.write_manifest(out, ghx.encode_json(meta).encode(), True, dictionary=True)
+                return out.tell()
+
+            expected = min((original, ["10", "1400", "1400"]), key=cost)
+            assert reader.manifest["temporal"] == [expected]
 
 
 class AutomaticTests(unittest.TestCase):
@@ -162,6 +199,44 @@ class AutomaticTests(unittest.TestCase):
         ghx.pack(self.source, self.output)
         self.assertEqual(ghx.verify(self.output, self.source), 1)
         self.assertEqual(validate_ghx.validate(self.output)["actual_notes"], 1)
+
+    def test_exact_temporal_spelling(self):
+        check_bound_envelopes(self.source, self.output, ghx.pack, ["1E+1", "1.4E+3", "1.4E+3"])
+        with localcontext() as ctx:
+            ctx.prec = 2
+            self.assertEqual(ghx._plain_bound("-1.234567890123456789e+20"), "-123456789012345678900")
+            self.assertEqual(ghx._plain_bound("1E+1000000000"), "1E+1000000000")
+            self.assertEqual(ghx._plain_bound("1E-1000000000"), "1E-1000000000")
+
+    def test_temporal_trial_limits(self):
+        # Count only the triples inside the array. Check both inclusive
+        # limits and one byte beyond each without depending on zlib ratios.
+        digits = "1" * 32761
+        for extra, padding in ((0, 0), (1, 0), (0, 1)):
+            bounds = [["1E+1", digits, digits + "1" * extra]]
+            self.assertEqual(len(ghx.encode_json(bounds)) - 2, (64 << 10) + extra)
+            meta = {"chart": "", "temporal": bounds}
+            meta["chart"] = "x" * ((1 << 20) + padding - len(ghx.encode_json(meta)))
+            raw = ghx.encode_json(meta).encode()
+            with patch.object(ghx, "_stored_manifest", wraps=ghx._stored_manifest) as search:
+                ghx._flat_envelope(meta, raw, True, True)
+                self.assertEqual(search.call_count, 1 if extra or padding else 2)
+
+    @unittest.skipIf(ghx.zstd is None, "optional Zstandard module")
+    def test_temporal_spelling_can_change_the_winning_offsets(self):
+        self.source.write_text(json.dumps(bound_offset_chart()), encoding="utf-8")
+        ghx.pack(self.source, self.output)
+        self.assertEqual(ghx.verify(self.output, self.source), 110416)
+        with ghx.Reader(self.output) as reader:
+            packet = reader.block_payload(0)[4]
+            data = ghx.zstd.ZstdDecompressor().decompress(packet[4:])
+            frames = [packet[:4] + ghx.zstd.ZstdCompressor(level=k).compress(data)
+                      for k in (9, 22)]
+            self.assertTrue(256 <= len(frames[0]) < 512)
+            entries = (["6.212E+4", "1.2035E+5", "1.2035E+5"], ["62120", "120350", "120350"])
+            sizes = [two_block_size(reader, frame, [["0", "110412", "110412"], entry])
+                     for entry in entries for frame in (frames[0], min(frames, key=len))]
+            self.assertEqual(self.output.stat().st_size, min(sizes))
 
     def test_ordinary_codecs_and_optional_dependency(self):
         rng = random.Random(437)
@@ -274,10 +349,9 @@ class AutomaticTests(unittest.TestCase):
 
     @unittest.skipIf(ghx.zstd is None, "optional Zstandard module")
     def test_marginal_column_refinement(self):
-        # With Zstandard 1.5.7 the long-match trial wins the first case
-        # and loses the second. Compare complete packets on this library.
+        # Compare complete packets on the installed library.
         zstd = ghx.zstd
-        for count, period in ((30000, 301), (6000, 24)):
+        for count, period in TAP_CASES:
             with self.subTest(count=count):
                 notes = (json.dumps(row, separators=(",", ":")).encode()
                          for row in irregular_taps(count, period))

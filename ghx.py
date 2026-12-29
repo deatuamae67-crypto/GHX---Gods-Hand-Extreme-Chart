@@ -847,6 +847,33 @@ def write_manifest(out, raw, compressed=False, *, dictionary=False):
     return _emit_manifest(out, *_stored_manifest(raw, compressed, dictionary))
 
 
+def _plain_bound(text):
+    # Bounds.values() already prints ordinary fractions in fixed point.
+    # Check the width before formatting, even for exponents near 10**9.
+    if "+" in text:
+        value = Decimal(text)
+        if value.adjusted() + 1 + value.is_signed() <= len(text):
+            return format(value, "f")
+    return text
+
+
+def _flat_envelope(meta, raw, compressed, automatic):
+    tag, stored = _stored_manifest(raw, compressed, automatic)
+    if automatic and compressed and len(raw) <= 1 << 20 and "temporal" in meta:
+        bounds = meta["temporal"]
+        # Numeric strings are ASCII. Each triple adds six quotes, two
+        # brackets, two commas and a separator except after the last row.
+        if (any("+" in t for entry in bounds for t in entry) and
+                sum(11 + sum(map(len, entry)) for entry in bounds) - 1 <= 64 << 10):
+            plain = [[_plain_bound(t) for t in entry] for entry in bounds]
+            if plain != bounds:
+                trial = encode_json(dict(meta, temporal=plain)).encode("utf-8")
+                other_tag, other = _stored_manifest(trial, True, True)
+                if len(other) < len(stored):
+                    return other_tag, other, True
+    return tag, stored, False
+
+
 def _emit_flat_tail(scratch, out, use_prior, expected):
     """Replay one layout from a shared sequence of temporary frame pairs."""
     end = scratch.tell()
@@ -993,7 +1020,7 @@ def pack(source, destination, profile="auto", block_size=None, indexed=None,
         if indexed:
             meta["temporal"] = temporal
         manifest = encode_json(meta).encode("utf-8")
-        tag, stored = _stored_manifest(manifest, compressed_manifest, profile == "auto")
+        tag, stored, plain = _flat_envelope(meta, manifest, compressed_manifest, profile == "auto")
         if tail is not None:
             # The prefix and footer lengths are identical. Compare the
             # complete suffixes, including each compressed offset table.
@@ -1005,10 +1032,11 @@ def pack(source, destination, profile="auto", block_size=None, indexed=None,
                 meta["blocks"] = prior_offsets
                 previous = encode_json(meta).encode("utf-8")
                 if len(previous) <= manifest_budget():
-                    old_tag, old_stored = _stored_manifest(previous, True, True)
-                    # Only an independent final saving used to break a tie.
+                    old_tag, old_stored, old_plain = _flat_envelope(meta, previous, True, True)
+                    # Preserve the old spelling first, then the old layout tie rule.
                     cost = len(old_stored) + saved
-                    if cost < len(stored) or (cost == len(stored) and (not prior or paired_frame)):
+                    prefer_previous = not old_plain if old_plain != plain else (not prior or paired_frame)
+                    if cost < len(stored) or (cost == len(stored) and prefer_previous):
                         tag, stored, use_prior = old_tag, old_stored, True
                         if paired_frame:
                             last_frame = paired_frame

@@ -208,7 +208,7 @@ S compress_manifest(V raw,unsigned prefix=4,ManifestMode mode=ManifestMode::stan
             stop=stop==last ? raw.size() : last;
     }
 }
-struct FlatManifest {S tag,bytes;};
+struct FlatManifest {S tag,bytes;bool plain_bounds=false;};
 FlatManifest flat_manifest(S meta,const WriterOptions& options){
     S footer="GHXE";
     if(options.compressed_manifest) {
@@ -770,7 +770,8 @@ struct Writer::Impl {
     U cached_rows=0;
     std::vector<Result> cached_results;
     std::shared_future<std::vector<Result>> cached_future;
-    S offsets,index;
+    S offsets,index,plain_index;
+    static constexpr std::size_t trial_index_limit=64u<<10;
     std::unique_ptr<FlatChoice> choice;
     std::unique_ptr<PageSpool> spool;
     std::unique_ptr<SectionSpool> section_spool;
@@ -815,8 +816,16 @@ struct Writer::Impl {
         if(!offsets.empty()) append_bounded(offsets,",");
         append_bounded(offsets,std::to_string(offset));
         if(options.indexed) {
-            if(!index.empty()) append_bounded(index,",");
-            append_bounded(index,"[\""+result.bounds[0]+"\",\""+result.bounds[1]+"\",\""+result.bounds[2]+"\"]");
+            auto append=[&](S& table){
+                if(!table.empty())append_bounded(table,",");
+                append_bounded(table,"[\""+result.bounds[0]+"\",\""+result.bounds[1]+"\",\""+result.bounds[2]+"\"]");
+            };
+            append(index);
+            if(options.profile==CompressionProfile::automatic && options.compressed_manifest &&
+               index.size()<=trial_index_limit){
+                for(auto& token:result.bounds)token=detail::plain_bound(token);
+                append(plain_index);
+            }
         }
         if(!choice)write(result.bytes);
     }
@@ -1015,20 +1024,42 @@ U Writer::finish(V skeleton) {
             previous=meta;
             previous.replace(offset_start,p.offsets.size(),p.choice->prior_offsets);
         }
-        auto stored=flat_manifest(std::move(meta),p.options);
+        // The two offset tables can favor different spellings. Only the
+        // generated temporal array changes, never the source skeleton.
+        auto envelope=[&](S raw){
+            S trial;
+            if(!p.plain_index.empty() && p.index.size()<=Impl::trial_index_limit &&
+               p.plain_index!=p.index && raw.size()<=(1u<<20)){
+                trial=raw;
+                // The temporal array is the final field, followed by ]}.
+                trial.replace(raw.size()-2-p.index.size(),p.index.size(),p.plain_index);
+            }
+            auto best=flat_manifest(std::move(raw),p.options);
+            if(!trial.empty()){
+                auto other=flat_manifest(std::move(trial),p.options);
+                if(other.bytes.size()<best.bytes.size()){
+                    other.plain_bounds=true;
+                    return other;
+                }
+            }
+            return best;
+        };
+        auto stored=envelope(std::move(meta));
         if(p.choice){
             auto& choice=*p.choice;
             bool use_prior=false;
             const auto saved=choice.tail.prior_bytes-choice.tail.refined_bytes+
                 (choice.paired?choice.last_prior.size()-choice.last.size():0);
             if(!previous.empty() && saved<stored.bytes.size()){
-                auto original=flat_manifest(std::move(previous),p.options);
+                auto original=envelope(std::move(previous));
                 // Preserve the previous whole-file winner on a tie. Only
                 // an independent final saving used to break this tie.
                 const auto budget=stored.bytes.size()-saved;
                 const bool independent=!choice.last_prior.empty() && !choice.paired;
+                const bool prefer_original=original.plain_bounds!=stored.plain_bounds?
+                    !original.plain_bounds:!independent;
                 if(original.bytes.size()<budget ||
-                   (original.bytes.size()==budget && !independent)){
+                   (original.bytes.size()==budget && prefer_original)){
                     stored=std::move(original);
                     use_prior=true;
                     if(choice.paired)choice.last=std::move(choice.last_prior);
