@@ -44,3 +44,37 @@ class MaximumRangeReader:
     @property
     def spent(self):
         return self.position == len(self.data)
+
+
+class MaximumRangeWriter:
+    """Inverse arithmetic primitive. The caller supplies the model decisions."""
+
+    def __init__(self, *, decision_budget):
+        if type(decision_budget) is not int or decision_budget < 0:
+            raise ValueError("invalid decision budget")
+        self.remaining = decision_budget
+        self._prefix = bytearray()
+        self._base = 0
+        self._span = 2**32
+
+    def bit(self, probability, decision):
+        if type(probability) is not int or not 1 <= probability <= 65535:
+            raise ValueError("invalid probability")
+        if type(decision) is not int or decision not in (0, 1):
+            raise ValueError("invalid binary decision")
+        if self.remaining == 0:
+            raise ValueError("decision budget exhausted")
+        self.remaining -= 1
+        left = 1 + ((self._span - 1) * probability >> 16)
+        if decision:
+            self._span = left
+        else:
+            self._base += left
+            self._span -= left
+        while (self._base >> 24) == ((self._base + self._span - 1) >> 24):
+            self._prefix.append(self._base >> 24)
+            self._base = (self._base & 0xffffff) << 8
+            self._span <<= 8
+
+    def finish(self):
+        return bytes(self._prefix) + bytes([self._base >> 24])
