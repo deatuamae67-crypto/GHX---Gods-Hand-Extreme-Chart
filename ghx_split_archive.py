@@ -2,7 +2,7 @@
 import argparse
 import json
 import zipfile
-from ghx_split_header import read_declared_totals
+from ghx_split_header import read_stream_totals
 
 def inspect_archive(path, *, max_bytes=64 << 20):
     if not 10 <= max_bytes <= 1 << 31:
@@ -16,16 +16,12 @@ def inspect_archive(path, *, max_bytes=64 << 20):
             if member.file_size > max_bytes or member.flag_bits & 1:
                 raise ValueError("member exceeds budget or is encrypted")
             with archive.open(member) as stream:
-                data = stream.read(max_bytes + 1)
-            if len(data) != member.file_size or len(data) > max_bytes:
+                result = read_stream_totals(stream, max_bytes=max_bytes)
+            if result["bytes"] != member.file_size:
                 raise ValueError("invalid member size")
-        result = read_declared_totals(data, max_bytes=max_bytes)
         return dict(result, container="zip")
     with open(path, "rb") as stream:
-        data = stream.read(max_bytes + 1)
-    if len(data) > max_bytes:
-        raise ValueError("byte budget exceeded")
-    return dict(read_declared_totals(data, max_bytes=max_bytes), container="raw")
+        return dict(read_stream_totals(stream, max_bytes=max_bytes), container="raw")
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
