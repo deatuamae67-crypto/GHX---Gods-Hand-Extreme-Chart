@@ -100,3 +100,18 @@ The local ZIP64 size field for the stored note member is accepted.
 Metadata is capped at 8 MiB uncompressed. The archive must fit in a
 32-bit byte length. This is a reader for explicit GXT2 notes, not a
 conversion of Maximum stacks or a gameplay scheduler.
+
+## Experimental playback cursor
+
+Playback<Bundle> borrows a bundle and builds a time/ordinal index with a
+caller-supplied maximum number of entries. Budget roughly 16 bytes per
+note plus the source and decoder cache. Construction reads all records
+and sorts only when required. This is unsuitable for huge Maximum stacks.
+Supply a checked conversion from the source time bits to signed clock
+ticks. The bundle harness uses unsigned ordering for synthetic tests only.
+
+seek(t) includes all events at t. Call drain(now, budget, callback) with
+a monotonic clock between seeks. A false callback leaves the event pending.
+Pause stops delivery. The host must freeze its clock during a pause to
+avoid catching up on resume. This schedules note starts only. Sustains,
+judgement and audio synchronisation remain the host's responsibility.
