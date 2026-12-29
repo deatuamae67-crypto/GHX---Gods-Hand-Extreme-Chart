@@ -1,0 +1,41 @@
+"""Read independent entropy blocks using a validated external directory."""
+from ghx_split_offset_trial import OffsetDirectory
+from ghx_split_cache_trial import WordCache
+from ghx_split_entropy_trial import decode
+
+class FileWords:
+    def __init__(self, stream, directory, *, payload_start, payload_bytes,
+                 count, block_words, cache_words=4096, max_block_bytes=2<<20):
+        if not 1<=block_words<=65536 or count<0 or payload_start<0 or not 1<=max_block_bytes<=8<<20:
+            raise ValueError("invalid reader dimensions")
+        self.directory=OffsetDirectory(directory,payload_bytes)
+        if self.directory.count!=(count+block_words-1)//block_words:
+            raise ValueError("directory count mismatch")
+        self.stream=stream
+        self.start=payload_start
+        self.count=count
+        self.block_words=block_words
+        self.max_block_bytes=max_block_bytes
+        self.cache=WordCache(cache_words)
+        stream.seek(0,2)
+        if stream.tell()<payload_start+payload_bytes:
+            raise ValueError("truncated payload")
+
+    def _load(self,block):
+        offset,size=self.directory.span(block)
+        if size>self.max_block_bytes:
+            raise ValueError("compressed block exceeds budget")
+        self.stream.seek(self.start+offset)
+        data=self.stream.read(size)
+        if len(data)!=size:
+            raise ValueError("truncated block")
+        words=decode(data)
+        if len(words)!=min(self.block_words,self.count-block*self.block_words):
+            raise ValueError("decoded block length mismatch")
+        return words
+
+    def __getitem__(self,ordinal):
+        if not isinstance(ordinal,int) or not 0<=ordinal<self.count:
+            raise IndexError("ordinal outside chart")
+        block,local=divmod(ordinal,self.block_words)
+        return self.cache.get(block,self._load)[local]
