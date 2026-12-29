@@ -4,6 +4,7 @@ import unittest
 import zlib
 import ghx_rans
 import ghx_arithmetic
+import ghx_split_adaptive_codec
 import ghx_split_rans_interleaved
 import ghx_split_rans_context_trial
 import ghx_split_rans_order1_trial
@@ -21,6 +22,8 @@ def exhaustive(words):
         raw=b"".join(struct.pack("<Q",v) for v in residuals)
         codecs=(zlib.compress,ghx_rans.encode,ghx_arithmetic.encode,
                 ghx_split_rans_interleaved.encode,ghx_split_rans_context_trial.encode,ghx_split_rans_order1_trial.encode,ghx_split_rans_hybrid_trial.encode) if raw else (zlib.compress,)
+        if 0 < len(raw) <= 4096:
+            codecs += (ghx_split_adaptive_codec.encode,)
         for tag,codec in enumerate(codecs):
             candidates.append(bytes([tag,mode])+struct.pack("<I",len(words))+codec(raw))
     return min(candidates,key=len)
