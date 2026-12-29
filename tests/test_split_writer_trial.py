@@ -24,3 +24,18 @@ class WriterTrialTest(unittest.TestCase):
         self.assertEqual(meta["count"],0)
         with self.assertRaises(IndexError):
             reader[0]
+
+    def test_parallel_exact_bytes(self):
+        words = [3, 3, 7, 0, 9, (1<<64)-1, 0]
+        serial, parallel = io.BytesIO(), io.BytesIO()
+        a = write_payload(serial, iter(words), block_words=2)
+        b = write_payload(parallel, iter(words), block_words=2, workers=2, window=2)
+        self.assertEqual(a, b)
+        self.assertEqual(serial.getvalue(), parallel.getvalue())
+        reader = FileWords(parallel, payload_start=0, **b)
+        self.assertEqual(list(reader.iter_words()), words)
+
+    def test_invalid_parallel_limits(self):
+        for kwargs in (dict(workers=0), dict(workers=9), dict(window=0), dict(window=17)):
+            with self.assertRaises(ValueError):
+                write_payload(io.BytesIO(), [], **kwargs)
