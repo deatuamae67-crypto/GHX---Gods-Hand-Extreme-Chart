@@ -4,6 +4,7 @@ from ghx_split_index_selector import open_directory
 from ghx_split_cache_trial import WordCache
 from ghx_split_entropy_trial import decode
 from ghx_split_integrity_trial import verify_block
+from ghx_split_prefetch_trial import decode_blocks
 
 class FileWords:
     def __init__(self, stream, directory, *, payload_start, payload_bytes,
@@ -27,7 +28,7 @@ class FileWords:
         if stream.tell()<payload_start+payload_bytes:
             raise ValueError("truncated payload")
 
-    def _load(self,block):
+    def _read(self,block):
         offset,size=self.directory.span(block)
         if size>self.max_block_bytes:
             raise ValueError("compressed block exceeds budget")
@@ -37,10 +38,22 @@ class FileWords:
             raise ValueError("truncated block")
         if self.digests is not None:
             verify_block(block,data,self.digests[32*block:32*(block+1)])
-        words=decode(data)
+        return data
+
+    def _validate(self,block,words):
         if len(words)!=min(self.block_words,self.count-block*self.block_words):
             raise ValueError("decoded block length mismatch")
         return words
+
+    def _load(self,block):
+        return self._validate(block,decode(self._read(block)))
+
+    def iter_words(self, *, workers=2, window=4):
+        """Sequential scan with bounded concurrent decoding; do not share stream concurrently."""
+        blocks=(self._read(i) for i in range(self.directory.count))
+        for i,words in enumerate(decode_blocks(blocks,workers=workers,window=window,
+                                               max_block_bytes=self.max_block_bytes)):
+            yield from self._validate(i,words)
 
     def __getitem__(self,ordinal):
         if not isinstance(ordinal,int) or not 0<=ordinal<self.count:
