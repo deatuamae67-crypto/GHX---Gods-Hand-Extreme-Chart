@@ -27,3 +27,19 @@ class PublishTests(unittest.TestCase):
                 publish(path, lambda: iter([1, 2]), max_records=1)
             self.assertEqual(path.read_bytes(), b"original")
             self.assertEqual(list(Path(folder).iterdir()), [path])
+
+    def test_parallel_publication(self):
+        words = [0, 7, 7, (1<<64)-1, 0]
+        with tempfile.TemporaryDirectory() as folder:
+            serial = Path(folder)/"serial.gxt"
+            parallel = Path(folder)/"parallel.gxt"
+            a = publish(serial, lambda: iter(words), max_records=5, block_words=2)
+            b = publish(parallel, lambda: iter(words), max_records=5, block_words=2,
+                        workers=2, window=2)
+            self.assertEqual(a, b)
+            self.assertEqual(serial.read_bytes(), parallel.read_bytes())
+            sources = iter((words, list(reversed(words))))
+            with self.assertRaises(ValueError):
+                publish(parallel, lambda: iter(next(sources)), max_records=5,
+                        block_words=2, workers=2, window=2)
+            self.assertEqual(serial.read_bytes(), parallel.read_bytes())
