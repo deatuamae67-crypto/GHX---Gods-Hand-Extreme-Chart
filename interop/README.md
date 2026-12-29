@@ -146,7 +146,7 @@ Use write_chart(rows, metadata) in gxt_writer.hpp to produce a ZIP named
 all fields and returns bytes. It is not the adaptive Python encoder.
 Use binary64 millisecond bits for time and duration. Duration must fit
 binary32 exactly. Rows must be ordered by section with raw lanes 0..2047
-and one-based string type IDs (zero means no type). Limit one million rows.
+and one-based string type IDs (zero means no type). The directory holds up to 65536 blocks of 65536 words each. ZIP size and available RAM also constrain capacity.
 
 The engine adapter requires song.json (inner song object), sections.json
 (array of objects), types.json (string array), and optionally events.json.

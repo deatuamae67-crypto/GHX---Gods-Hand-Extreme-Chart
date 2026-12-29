@@ -11,7 +11,7 @@ using Row = std::array<uint64_t,5>;
 using Buffer = std::vector<unsigned char>;
 inline Buffer write_chart(std::span<const Row> rows, const std::map<std::string,std::string>& meta) {
     auto check=[](bool ok){if(!ok) throw std::invalid_argument("invalid GXT export");};
-    check(rows.size()<=1000000 && meta.size()<=6 && !meta.contains("GXNOTES1.gxt"));
+    check(rows.size()<=(uint64_t(65536)*65536-1)/5 && meta.size()<=6 && !meta.contains("GXNOTES1.gxt"));
     size_t budget=8u<<20;
     for(const auto& [name,text]:meta) {
         check(name.size()<=16 && text.size()<=budget);
@@ -28,7 +28,8 @@ inline Buffer write_chart(std::span<const Row> rows, const std::map<std::string,
         for(int i=0;i<n;++i) b.push_back(static_cast<unsigned char>(v>>(8*i)));
     };
     auto append=[](Buffer& out,const auto& data){out.insert(out.end(),data.begin(),data.end());};
-    constexpr size_t width=1280;
+    size_t width=1280;
+    while (5*rows.size()/width>=65536) width=std::min<size_t>(width*2,65536);
     size_t words=1+5*rows.size(), blocks=(words+width-1)/width;
     Buffer payload, hashes, directory;
     put(directory,0,1); put(directory,blocks,4); put(directory,0,8);
@@ -50,14 +51,17 @@ inline Buffer write_chart(std::span<const Row> rows, const std::map<std::string,
         put(digest_input,i,8); put(digest_input,data.size(),8); append(digest_input,data);
         std::array<unsigned char,32> hash{};
         check(SHA256(digest_input.data(),digest_input.size(),hash.data())!=nullptr);
+        check(data.size()<UINT32_MAX-payload.size());
         append(hashes,hash); append(payload,data); put(directory,payload.size(),8);
     }
+    check(uint64_t(payload.size())+hashes.size()+directory.size()+28<UINT32_MAX);
     Buffer notes={'G','X','T','2'};
     put(notes,width,4); put(notes,words,8); put(notes,payload.size(),8);
     put(notes,directory.size(),4);
     append(notes,payload); append(notes,directory); append(notes,hashes);
     Buffer zip, central;
     auto member=[&](std::string name,const Buffer& data){
+        check(uint64_t(zip.size())+30+name.size()+data.size()<UINT32_MAX);
         auto offset=zip.size();
         Buffer fields;
         put(fields,20,2); put(fields,0,6); put(fields,33,2);
@@ -71,10 +75,11 @@ inline Buffer write_chart(std::span<const Row> rows, const std::map<std::string,
     member("GXNOTES1.gxt",notes);
     for(const auto& [key,value]:meta) member(key,Buffer(value.begin(),value.end()));
     auto offset=zip.size();
+    check(uint64_t(offset)+central.size()+22<UINT32_MAX);
     append(zip,central); put(zip,0x06054b50,4); put(zip,0,4);
     put(zip,meta.size()+1,2); put(zip,meta.size()+1,2);
     put(zip,central.size(),4); put(zip,offset,4); put(zip,0,2);
-    Bundle verified(zip,1000000,64u<<20);
+    Bundle verified(zip,rows.size(),zip.size());
     check(verified.metadata()==meta && verified.count()==rows.size());
     for(size_t i=0;i<rows.size();++i) check(verified.at(i)==rows[i]);
     return zip;
