@@ -249,49 +249,90 @@ public:
         check(!std::ferror(f_.get()),"page spool read failed");return got;
     }
 };
-// Only the suffix starting at the first changed frame needs to wait for
-// the compressed offset tables. Keep small archives entirely in memory.
+// One sequential scratch stream for both layouts. Each entry holds the
+// alternative payload length (zero for a shared frame), the refined BLK1
+// frame and, when present, just the alternative payload. Only its stored
+// length differs in the header. Nothing here changes the archive format.
 struct FlatTail {
+    static constexpr std::size_t header=52, length_at=16;
     S buffer;
     std::unique_ptr<Spool> disk;
-    U bytes=0;
-    void append(V frame){
-        check(frame.size()<=std::numeric_limits<U>::max()-bytes,"flat suffix overflow");
-        if(!disk && buffer.size()+frame.size()>(1u<<20)){
+    U bytes=0,prior_bytes=0,refined_bytes=0;
+    void put(V data){
+        check(data.size()<=std::numeric_limits<U>::max()-bytes,"flat suffix overflow");
+        if(!disk && buffer.size()+data.size()>(2u<<20)){
             disk=std::make_unique<Spool>();
             disk->write(buffer);
             S{}.swap(buffer);
         }
-        if(disk)disk->write(frame);
-        else buffer.append(frame);
-        bytes+=frame.size();
+        if(disk)disk->write(data);
+        else buffer.append(data);
+        bytes+=data.size();
     }
-    template<class Write>
-    void emit(Write write){
-        if(!disk){write(buffer);return;}
-        disk->rewind();
-        std::array<char,65536> buf{};
-        U copied=0;
-        while(auto n=disk->read(buf.data(),buf.size())){write(V(buf.data(),n));copied+=n;}
-        check(copied==bytes,"flat suffix size mismatch");
+    void append(V frame,V alternative){
+        put(alternative.empty()?V("\0\0\0\0",4):alternative.substr(length_at,4));
+        put(frame);
+        if(!alternative.empty())put(alternative.substr(header));
+        prior_bytes+=alternative.empty()?frame.size():alternative.size();
+        refined_bytes+=frame.size();
+    }
+    template<class Write> void emit(bool prior,Write write){
+        if(disk)disk->rewind();
+        V memory=buffer;
+        std::array<char,65536> buf;
+        U remaining=bytes,emitted=0;
+        auto take=[&](std::size_t n)->V{
+            check(n<=remaining && n<=buf.size(),"invalid flat suffix extent");
+            remaining-=n;
+            if(disk){
+                check(disk->read(buf.data(),n)==n,"truncated flat suffix");
+                return {buf.data(),n};
+            }
+            auto part=memory.substr(0,n);memory.remove_prefix(n);return part;
+        };
+        auto transfer=[&](U n,bool keep){
+            while(n){
+                auto chunk=take(static_cast<std::size_t>(std::min<U>(n,buf.size())));
+                if(keep)write(chunk);
+                n-=chunk.size();
+            }
+        };
+        auto length=[](V field){
+            U value=0;
+            for(unsigned i=0;i<4;++i)value|=U(static_cast<unsigned char>(field[i]))<<(8*i);
+            return value;
+        };
+        while(remaining){
+            auto entry=take(4+header);
+            auto frame=entry.substr(4);
+            auto old=length(entry),refined=length(frame.substr(length_at));
+            check(refined && refined<=max_block && old<=max_block,"invalid flat payload length");
+            const bool replace=prior && old;
+            if(replace){
+                write(frame.substr(0,length_at));
+                write(entry.substr(0,4));
+                write(frame.substr(length_at+4));
+            }else write(frame);
+            transfer(refined,!replace);
+            transfer(old,replace);
+            emitted+=header+(replace?old:refined);
+        }
+        check(emitted==(prior?prior_bytes:refined_bytes),"flat suffix size mismatch");
     }
 };
 struct FlatChoice {
     S prior_offsets;
-    FlatTail prior,refined;
+    FlatTail tail;
     S last,last_prior;
     bool paired=false;
 
     // A frame affects later offsets only once it has a successor.
-    // Keep the newest frame out of both suffixes until then.
+    // Keep the newest frame out of scratch until then.
     void stage(S frame,S alternative){
         // Adjacent identical packets share the reader's decoded window.
         // Keep their representation in sync if the first trial loses.
         paired=!alternative.empty() && alternative==last_prior;
-        if(!last.empty()){
-            prior.append(last_prior.empty()?last:last_prior);
-            refined.append(last);
-        }
+        if(!last.empty())tail.append(last,last_prior);
         last=std::move(frame);
         last_prior=std::move(alternative);
     }
@@ -765,11 +806,11 @@ struct Writer::Impl {
         auto offset=position;
         if(choice){
             choice->stage(std::move(result.bytes),std::move(result.prior));
-            check(choice->prior.bytes<=std::numeric_limits<U>::max()-position,"flat offset overflow");
+            check(choice->tail.prior_bytes<=std::numeric_limits<U>::max()-position,"flat offset overflow");
             auto& previous=choice->prior_offsets;
             if(!previous.empty())previous+=',';
-            previous+=std::to_string(position+choice->prior.bytes);
-            offset+=choice->refined.bytes;
+            previous+=std::to_string(position+choice->tail.prior_bytes);
+            offset+=choice->tail.refined_bytes;
         }
         if(!offsets.empty()) append_bounded(offsets,",");
         append_bounded(offsets,std::to_string(offset));
@@ -968,7 +1009,7 @@ U Writer::finish(V skeleton) {
         }
         append_bounded(meta,"}");
         S previous;
-        if(p.choice && p.choice->prior.bytes-p.choice->refined.bytes<meta.size() &&
+        if(p.choice && p.choice->tail.prior_bytes-p.choice->tail.refined_bytes<meta.size() &&
            p.choice->prior_offsets!=p.offsets &&
            p.choice->prior_offsets.size()-p.offsets.size()<=limits::manifest_bytes()-meta.size()){
             previous=meta;
@@ -977,8 +1018,8 @@ U Writer::finish(V skeleton) {
         auto stored=flat_manifest(std::move(meta),p.options);
         if(p.choice){
             auto& choice=*p.choice;
-            auto* winner=&choice.refined;
-            const auto saved=choice.prior.bytes-choice.refined.bytes+
+            bool use_prior=false;
+            const auto saved=choice.tail.prior_bytes-choice.tail.refined_bytes+
                 (choice.paired?choice.last_prior.size()-choice.last.size():0);
             if(!previous.empty() && saved<stored.bytes.size()){
                 auto original=flat_manifest(std::move(previous),p.options);
@@ -989,11 +1030,11 @@ U Writer::finish(V skeleton) {
                 if(original.bytes.size()<budget ||
                    (original.bytes.size()==budget && !independent)){
                     stored=std::move(original);
-                    winner=&choice.prior;
+                    use_prior=true;
                     if(choice.paired)choice.last=std::move(choice.last_prior);
                 }
             }
-            winner->emit([&](V bytes){p.write(bytes);});
+            choice.tail.emit(use_prior,[&](V bytes){p.write(bytes);});
             p.write(choice.last);
             p.choice.reset();
         }

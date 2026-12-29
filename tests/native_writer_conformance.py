@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import random
 import subprocess
+import sys
 import tempfile
 import zlib
 from unittest.mock import patch
@@ -21,6 +22,31 @@ import ghx_cross
 from test_context import forced as force_context, fixture_rows as context_rows, forced_plane as context_plane
 from test_cross import fixture_rows as cross_rows, choose as cross_choose
 from test_entropy import forced as force_entropy, forced_models
+
+
+def check_shared_spill(binary, root):
+    # Three large shared frames after an eligible ID 8 packet. With the
+    # input and output open there is room for just one scratch file.
+    chart = offset_chart(230)
+    rng = random.Random(437)
+    tail = [[0, 1, 1, rng.randbytes(320000).hex()] for _ in range(10)]
+    chart["song"]["notes"][-1]["sectionNotes"] = tail
+    source, target = root / "spill.json", root / "spill.ghx"
+    source.write_text(json.dumps(chart, separators=(",", ":")), encoding="utf-8")
+    command = [binary, "pack", source, target]
+    if sys.platform.startswith("linux"):
+        import resource
+
+        def limit_files():
+            resource.setrlimit(resource.RLIMIT_NOFILE, (6, 6))
+
+        subprocess.run(command, check=True, timeout=120, preexec_fn=limit_files)
+    else:
+        subprocess.run(command, check=True, timeout=120)
+    assert ghx.verify(target, source) == 110423
+    with ghx.Reader(target) as reader:
+        assert len(reader.offsets) == 5
+        assert reader.offsets[-1] - reader.offsets[0] > 2 << 20
 
 
 def main():
@@ -211,6 +237,7 @@ def main():
         with ghx.Reader(target) as reader:
             assert len(reader.offsets)==2
             assert reader.block_payload(0)==reader.block_payload(1)
+        check_shared_spill(binary, root)
         # Repeated headers must preserve section membership, schema and
         # node budgets. Include punctuation inside a string for the fallback.
         repeat=root/"headers.json"

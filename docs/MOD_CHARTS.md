@@ -96,7 +96,7 @@ At `da0e9a5` the comparison could retain two compressed suffixes during packing.
 
 ### Keeping the final frame
 
-The [flat writer](AUTOMATIC.md#counting-the-compressed-offsets) can keep the smaller final packet even when the previous packet makes the compressed offset table larger. In `final_frame_chart()` the original native packets took 478 and 289 bytes. Refining both gave 477 and 279 bytes but added two manifest bytes. Keeping 478 and 279 restored the cheaper offset table. The complete file went from 1,062 bytes on main to 1,053 at `da0e9a5` and 1,052 here. Python measured 1,061, 1,052 and 1,051 bytes respectively.
+The [flat writer at `1a7fb9f`](https://github.com/deatuamae67-crypto/GHX---Gods-Hand-Extreme-Chart/commit/1a7fb9f62a47069dcfb8fad0eae42525dee024cc) could keep the smaller final packet even when the previous packet made the compressed offset table larger. In `final_frame_chart()` the original native packets took 478 and 289 bytes. Refining both gave 477 and 279 bytes but added two manifest bytes. Keeping 478 and 279 restored the cheaper offset table. The complete file went from 1,062 bytes on main to 1,053 at `da0e9a5` and 1,052 at `1a7fb9f`. Python measured 1,061, 1,052 and 1,051 bytes respectively.
 
 We checked all four combinations of the two encoded packets with their matching manifests and fixed-width footers. In order of no refinement, last only, first only and both, the native archives took 1,062, 1,052, 1,063 and 1,053 bytes. With lane period 524 in the second block they took 1,253, 1,251, 1,254 and 1,252 bytes. Both writers matched their respective smallest archives byte for byte in both cases.
 
@@ -120,7 +120,7 @@ Against `da0e9a5` the ten final-frame cases took 340.67 → 346.15 ms to open an
 
 We instrumented the native writer to count the bytes appended to both temporary suffixes. On real charts this fell from 484,649 to 390,624 bytes (−19.4%). On synthetic inputs it fell from 10,011,631 to 8,007,707 bytes. These counts measure data copied into the suffixes, including in-memory writes. They do not measure peak memory or physical disk traffic. The four-worker instrumented archives exactly matched the serial outputs.
 
-On the four-text-row case below, the native CLI at `da0e9a5` failed to create a temporary file with a Linux limit of five open file descriptors. Both suffixes had crossed 1 MiB. The updated command wrote the same 1,330,793 bytes at limits of five, six and 64. Python also went from two temporary files on disk to zero. With seven text rows, the earlier frames alone exceed the threshold. Both native versions still require more than five descriptors and produce 2,328,837 bytes at 64. The change trades the final writes for keeping one pending frame and its optional alternative in memory. An injected copy error in Python left the original destination intact.
+On the four-text-row case below, the native CLI at `da0e9a5` failed to create a temporary file with a Linux limit of five open file descriptors. Both suffixes had crossed 1 MiB. At `1a7fb9f` the command wrote the same 1,330,793 bytes at limits of five, six and 64. Python also went from two temporary files on disk to zero. With seven text rows, the earlier frames alone exceeded the threshold. Both versions required more than five descriptors and produced 2,328,837 bytes at 64. The change trades the final writes for keeping one pending frame and its optional alternative in memory. An injected copy error in Python left the original destination intact.
 
 The ten additional inputs use these variations of the [automatic fixtures](../tests/test_automatic.py) alongside the previous 24 synthetic cases.
 
@@ -128,6 +128,37 @@ The ten additional inputs use these variations of the [automatic fixtures](../te
 - Double the first section's rows in `offset_chart(522)`. Keep the final three records for one input and empty the final section for another.
 - Prepend 139,810 copies of `[2,0,0]` as individual rows to the first section of `offset_chart(230)`. Use BPM 120, the two extra empty sections from the earlier tie fixture and final timestamps −3, −3 and 9.
 - In `offset_chart(230)` replace the final section's rows with four arrays `[0,1,1,rng.randbytes(320000).hex()]`, starting with a fresh `random.Random(437)`. Also test the same tail with lane period 522, title `538,9983961` and BPM 269. For the last case append the first three text rows to the four in the period-230 case.
+
+### One temporary stream for both layouts
+
+The [automatic flat writers](AUTOMATIC.md#counting-the-compressed-offsets) previously buffered two copies of every unchanged frame between the first successful level-22 trial and the last block. The shared stream now stages each such frame once. For a changed block the two packets share a 52-byte header. Each entry costs four bytes for the alternative length, so even a pair of different packets saves 48 temporary bytes. The two candidate offset tables still count full physical frames independently.
+
+On Linux we repeated the seven-text-row test with soft and hard `RLIMIT_NOFILE` limits of 5, 6, 7 and 64. We also appended the first three or the first six rows of that tail to reach 10 or 13 rows. A separate 10-row case uses period 522, title `538,9983961` and BPM 269 so that the original offset table wins after spilling. The [native regression test](../tests/native_writer_conformance.py) uses 10 independently drawn text fields at a limit of six.
+
+| Text rows | Lowest working limit tested at `1a7fb9f` | Lowest now | Native archive bytes |
+|---|---:|---:|---:|
+| 7 | 6 | 5 | 2,328,837 |
+| 10 | 7 | 5 | 3,326,887 |
+| 13 | 7 | 6 | 4,327,190 |
+
+Two 1 MiB thresholds became one 2 MiB threshold. With 7 rows no temporary file was needed. With 10 the native writer could defer the spill until the input closed. With 13 it needed one extra descriptor during input and still failed at five. Python kept the existing destination and closed the temporary file when we injected a short read or an I/O error during replay. The threshold covers staged bytes only. Buffer capacity, pending frames and the manifest add to peak memory. Replay walks the whole stream and can read both payloads from disk even when only one is selected.
+
+The [pack list at `da49eb5`](https://github.com/deatuamae67-crypto/Gods-Hand-of-Principality-And-Demise/blob/da49eb5114095e01f3e434760aec9f7274a0d38a/modpacks/packs.txt) still named the same 14 folders and PulseForge revision. The 8,702,284-byte source was still unavailable. The 155 retrieved charts matched the two fingerprints in the [previous run](#keeping-the-final-frame). We added the three longer cases above to the same 34 synthetic inputs.
+
+The four-worker native run measured **390,624 → 365,411 bytes** staged across the real charts (−6.45%) and **27,982,324 → 14,001,686 bytes** across the synthetic inputs, relative to `1a7fb9f`. The real sample used memory only. The number of temporary files across the synthetic sample fell from eight to three. Smaller writes increased the number of append calls from 84 to 122 and 66 to 85 respectively. These byte totals include the in-memory data and the temporary length fields. Physical disk traffic and peak memory can differ.
+
+Both the serial and four-worker native outputs matched `1a7fb9f` byte for byte on all 192 inputs. The Python writer also reproduced its own previous outputs. The table measures the whole PR against main at `0b52d57` with the same three rotating pack rounds, 12 paired verified opens and 100,000 seeded lookups per open as above.
+
+| Native sample | Notes | Complete bytes | CLI pack (s) | Verified open (ms) | Resident position (ns) |
+|---|---:|---:|---:|---:|---:|
+| 155 real | 4,580,658 | 626,148 → 622,470 | 31.597 → 39.161 | 1,160.563 → 1,175.962 | 55.186 → 55.139 |
+| 37 synthetic | 3,713,055 | 16,233,846 → 16,233,535 | 39.225 → 40.805 | 625.983 → 622.265 | 71.225 → 76.837 |
+
+The PR shrank 18 real and 13 synthetic native files. The rest were byte-identical to main. Python measured 626,197 → 622,520 real bytes and 16,234,031 → 16,233,720 synthetic bytes. The source checks covered metadata, sections, duplicates and every ordered note. Independent validation and native record comparisons passed. All 8,293,713 shuffled native lookups across 281 blocks matched the sequential section and JSON bytes with zero extra decodes.
+
+Native packing took 23.9% longer than main on real inputs and 4.0% longer on synthetic inputs. Against `1a7fb9f` the increases were 0.5% and 4.1%. Four more alternating pairs on the 18 changed real inputs went from 24.732 to 24.782 s, with the shared stream faster in 31 of 72 packs.
+
+Real verified opens cost 1.33% more than main in the first run. On the 18 changed files, 36 more pairs in reverse chart order measured 1,056.16 → 1,047.24 ms for opening and 172.65 → 170.59 ns for resident positions. The largest initial opening regression, 50.01 → 57.43 ms on a 254,319-note chart, did not recur (66.25 → 66.07 ms). The synthetic median lookup cost rose 7.88% initially. Repeating all 37 synthetic cases for 36 pairs gave 92.18 → 89.94 ns, with each version faster in 18 rounds. Some individual costs rose, including a 135.33 → 162.83 ns lookup on the 130,000-note sparse case in that repeat. Cache allocations matched throughout. The results do not establish a playback speedup.
 
 ## Section headers in the GHXD manifest
 

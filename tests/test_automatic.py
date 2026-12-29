@@ -4,6 +4,7 @@ import io
 import json
 from pathlib import Path
 import random
+import struct
 import subprocess
 import sys
 import tempfile
@@ -290,7 +291,7 @@ class AutomaticTests(unittest.TestCase):
     @unittest.skipIf(ghx.zstd is None, "optional Zstandard module")
     def test_last_frame_has_no_offset_cost(self):
         self.source.write_text(json.dumps(final_frame_chart()), encoding="utf-8")
-        # Record the size of each temporary suffix before it closes.
+        # Both candidates share a header. The last frame stays out of scratch.
         sizes = []
 
         class Suffix(io.BytesIO):
@@ -316,7 +317,28 @@ class AutomaticTests(unittest.TestCase):
             self.assertEqual(self.output.stat().st_size,
                              min(two_block_size(reader, p) for p in (frames[0], min(frames, key=len))))
             if len(frames[1]) < len(frames[0]):
-                self.assertCountEqual(sizes, [ghx.BLOCK.size + len(p) for p in frames])
+                self.assertEqual(sizes, [4 + ghx.BLOCK.size + sum(map(len, frames))])
+
+    def test_shared_tail_replays_both_layouts_across_a_spill(self):
+        # A shared payload crosses the copy buffer boundary. Neither of the
+        # surrounding alternative packets can bleed into it on replay.
+        pairs = [(b"a", b"alpha"), (b"x" * 65537, b""), (b"b", b"beta")]
+
+        def frame(payload):
+            return ghx.BLOCK.pack(b"BLK1", 8, bytes(3), 1, 100000, len(payload), bytes(32)) + payload
+
+        with tempfile.SpooledTemporaryFile(max_size=128) as scratch:
+            for packet, old in pairs:
+                scratch.write(struct.pack("<I", len(old)) + frame(packet) + old)
+            for use_prior in (True, False):
+                out = io.BytesIO()
+                expected = b"".join(frame(old if use_prior and old else packet) for packet, old in pairs)
+                ghx._emit_flat_tail(scratch, out, use_prior, len(expected))
+                self.assertEqual(out.getvalue(), expected)
+            scratch.truncate(scratch.tell() - 1)
+            scratch.seek(0, 2)
+            with self.assertRaisesRegex(ghx.GHXError, "truncated"):
+                ghx._emit_flat_tail(scratch, io.BytesIO(), False, len(expected))
 
     @unittest.skipIf(ghx.zstd is None, "optional Zstandard module")
     def test_equal_final_frames_preserve_native_decode_reuse(self):
