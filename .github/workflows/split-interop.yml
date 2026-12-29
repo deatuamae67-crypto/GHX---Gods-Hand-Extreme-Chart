@@ -1,0 +1,22 @@
+name: Split interoperability
+on:
+  pull_request:
+    paths:
+      - ghx_split_probe.py
+      - tests/test_split_probe.py
+      - .github/workflows/split-interop.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  envelope:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s tests -p test_split_probe.py
