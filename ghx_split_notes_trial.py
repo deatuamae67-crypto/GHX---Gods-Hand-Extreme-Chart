@@ -64,7 +64,7 @@ class Notes:
         if type(ordinal) is not int or not 0 <= ordinal < self.count:
             raise IndexError("invalid note ordinal")
         start = 1 + WIDTH * ordinal
-        return Note(*(self._words[start + i] for i in range(WIDTH)))
+        return Note(*self._words.read_record(start, WIDTH))
 
     def scan(self, *, workers=1):
         words = iter(self._words.iter_words(workers=workers,

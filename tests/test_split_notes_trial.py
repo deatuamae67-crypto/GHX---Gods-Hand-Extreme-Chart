@@ -41,3 +41,16 @@ class NoteTests(unittest.TestCase):
         with archive_notes(data, "notes", max_notes=3, max_bytes=4096) as reader:
             self.assertEqual(reader[1], self.rows[1])
             self.assertEqual(list(reader.scan()), self.rows)
+
+    def test_one_fetch_per_block_without_cache_space(self):
+        from unittest.mock import patch
+        reader = Notes(self.stream, max_notes=3, cache_words=1)
+        with patch.object(reader._words, "_load", wraps=reader._words._load) as load:
+            self.assertEqual(reader[0], self.rows[0])
+            self.assertEqual(load.call_count, 1)
+            load.reset_mock()
+            self.assertEqual(reader[1], self.rows[1])
+            self.assertEqual(load.call_count, 2)
+        for start, width in [(-1, 1), (0, 0), (0, 65), (15, 2)]:
+            with self.assertRaises(IndexError):
+                reader._words.read_record(start, width)

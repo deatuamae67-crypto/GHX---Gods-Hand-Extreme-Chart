@@ -60,3 +60,19 @@ class FileWords:
             raise IndexError("ordinal outside chart")
         block,local=divmod(ordinal,self.block_words)
         return self.cache.get(block,self._load)[local]
+
+    def read_record(self, start, width):
+        """Read a small fixed-width record, fetching each touched block once."""
+        if (type(start) is not int or type(width) is not int or
+                not 1 <= width <= 64 or not 0 <= start <= self.count - width):
+            raise IndexError("invalid record span")
+        block, local = divmod(start, self.block_words)
+        words = self.cache.get(block, self._load)
+        if local + width <= len(words):
+            return words[local:local + width]
+        result = list(words[local:])
+        while len(result) < width:
+            block += 1
+            words = self.cache.get(block, self._load)
+            result.extend(words[:width - len(result)])
+        return result
