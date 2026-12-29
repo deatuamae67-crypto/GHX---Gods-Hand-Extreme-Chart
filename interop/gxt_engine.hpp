@@ -61,6 +61,8 @@ inline void import_chart(Bundle& b, std::string& skeleton, gh::StreamedNotes& de
                   row[1]<2048);
             note.length=float(length);
             note.setNoteData(int(row[1]));
+            ++sn.dataCount[row[1]];
+            sn.maxData=std::max(sn.maxData,int(row[1]));
             note.setTypeIdx(uint16_t(row[4]));
             sn.notes.push_back(note);
             ++ordinal;
