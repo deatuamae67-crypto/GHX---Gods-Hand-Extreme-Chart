@@ -40,24 +40,40 @@ def arrays(raw):
     return count
 
 
-def inspect(data, executable):
+def inspect(data, executable, *, max_notes=1 << 44, timeout=90):
+    if type(max_notes) is not int or not 1 <= max_notes < 2**64:
+        raise ValueError("invalid native note budget")
+    if type(timeout) is not int or not 1 <= timeout <= 3600:
+        raise ValueError("invalid native timeout")
     info = read_declared_totals(data, max_bytes=LIMIT)
+    if info["declared_notes"] > max_notes:
+        raise ValueError("native note budget exceeded")
     payload = data[5:-4]
 
     def run(arg):
-        return subprocess.check_output([str(Path(executable).resolve()), arg],
-                                       input=payload, timeout=90)
+        return subprocess.check_output([str(Path(executable).resolve()), arg, str(max_notes)],
+                                       input=payload, timeout=timeout)
 
     count = arrays(run("sections"))
-    total, cells, rows = map(int, run(str(count)).split())
+    total, cells, rows, singles, extra, largest = map(int, run(str(count)).split())
     if (total, cells) != (info["declared_notes"], info["declared_cells"]):
         raise ValueError("native and Python totals disagree")
-    return dict(info, arrays=count, rows=rows, native_cells_checked=cells)
+    first = total - extra * (1 << 20)
+    if not (0 <= singles <= cells and 0 <= rows <= cells and bool(rows) == bool(cells)
+            and 0 <= largest <= total and largest * cells >= total and extra >= 0
+            and 2*cells - singles <= total and cells <= first <= cells * (1 << 20)):
+        raise ValueError("invalid native cell summary")
+    return dict(info, arrays=count, rows=rows, native_cells_checked=cells,
+                single_note_cells=singles, stacked_cells=cells-singles,
+                continuation_blocks=extra, largest_cell=largest)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable")
     parser.add_argument("chart")
+    parser.add_argument("--max-notes", type=int, default=1 << 44)
+    parser.add_argument("--timeout", type=int, default=90)
     args = parser.parse_args()
-    print(json.dumps(inspect(load(args.chart), args.executable)))
+    print(json.dumps(inspect(load(args.chart), args.executable,
+                             max_notes=args.max_notes, timeout=args.timeout)))

@@ -18,7 +18,7 @@ int main(int argc, char** argv) try {
     _setmode(_fileno(stdin), _O_BINARY);
     _setmode(_fileno(stdout), _O_BINARY);
 #endif
-    if (argc != 2) throw std::runtime_error("expected sections or array count");
+    if (argc != 2 && argc != 3) throw std::runtime_error("expected sections or array count");
     std::string payload;
     char buffer[65536];
     while (std::cin.read(buffer, sizeof buffer) || std::cin.gcount()) {
@@ -29,7 +29,8 @@ int main(int argc, char** argv) try {
     gh::Count notes;
     uint64_t cells;
     r.counts(notes, cells);
-    if (cells > 1000000 || !notes.fits64() || notes.sat64() > (1ULL<<44))
+    const uint64_t limit = argc == 3 ? std::stoull(argv[2]) : (1ULL<<44);
+    if (cells > 1000000 || !notes.fits64() || notes.sat64() > limit)
         throw std::runtime_error("reference work limit");
     std::string data;
     for (auto p : {Part::song, Part::stage, Part::sections, Part::events, Part::chart, Part::types}) {
@@ -43,7 +44,7 @@ int main(int argc, char** argv) try {
     if (arrays > 1000000) throw std::runtime_error("array limit");
     r.kinds(65536);
     auto rows = r.rows(arrays, cells);
-    uint64_t seen = 0, total = 0;
+    uint64_t seen = 0, total = 0, singles = 0, extra = 0, largest = 0;
     std::vector<cm::Place> places;
     for (uint64_t i=0; i<rows; ++i) {
         uint64_t key, array;
@@ -53,12 +54,16 @@ int main(int argc, char** argv) try {
             if (++seen > cells || !place.n.fits64() || !place.n.sat64() ||
                 place.n.sat64() > notes.sat64()-total)
                 throw std::runtime_error("invalid place");
-            total += place.n.sat64();
+            const auto size = place.n.sat64();
+            singles += size == 1;
+            extra += (size - 1) / cm::kBlockNotes;
+            if (size > largest) largest = size;
+            total += size;
         }
     }
     r.finish();
     if (total != notes.sat64() || seen != cells) throw std::runtime_error("total mismatch");
-    std::cout << total << ' ' << seen << ' ' << rows << '\n';
+    std::cout << total << ' ' << seen << ' ' << rows << ' ' << singles << ' ' << extra << ' ' << largest << '\n';
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
     return 1;

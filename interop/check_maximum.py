@@ -48,6 +48,11 @@ def verify(lines, reader):
         info = inspect(envelope, reader)
         if (info["rows"], info["arrays"]) != (rows, arrays) or info["notes_verified"]:
             raise ValueError("invalid row summary")
+        expected_stats = ((2, 5, 3, 2*block+3) if cells > 1 else
+                          (int(size == 1), int(size > 1), (size-1)//block, size))
+        fields = ("single_note_cells", "stacked_cells", "continuation_blocks", "largest_cell")
+        if tuple(info[key] for key in fields) != expected_stats:
+            raise ValueError("cell statistics mismatch")
         if cells > 1:
             with tempfile.TemporaryDirectory() as tmp:
                 path = Path(tmp) / "fixture.ghx"
@@ -60,7 +65,7 @@ def verify(lines, reader):
             try:
                 inspect(bad + zlib.crc32(bad).to_bytes(4, "little"), reader)
             except subprocess.CalledProcessError as error:
-                if error.returncode != 1 or error.cmd[-1] != str(arrays):
+                if error.returncode != 1 or error.cmd[1] != str(arrays):
                     raise
             else:
                 raise ValueError("trailing data accepted")

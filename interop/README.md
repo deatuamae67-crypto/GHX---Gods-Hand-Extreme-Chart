@@ -35,3 +35,11 @@ driver checks the same summary for raw, stored ZIP and deflated ZIP
 inputs. It also requires rejection of trailing bytes with a recomputed
 CRC. The engine may print a trailing-data diagnostic during this negative
 test. A successful driver exits with status zero.
+
+For large trusted inputs, raise the default limits explicitly, for example
+`--max-notes 10617916831682878 --timeout 420`. The time limit applies to
+each pass. Both readers enforce the note budget. Rebuild the adapter when
+updating the Python driver. The statistics distinguish single-note cells,
+stacked cells, the largest cell and the number of continuation blocks
+(excluding each cell's first block). The native total is summed over
+decoded cells. This does not verify each note individually.
