@@ -13,16 +13,16 @@ class WordCache:
     def get(self, key, loader):
         if key in self.entries:
             self.entries.move_to_end(key)
-            return memoryview(self.entries[key]).toreadonly()
-        value = array('Q', loader(key))
+            return self.entries[key][:]
+        value = memoryview(array('Q', loader(key)).tobytes()).cast('Q')
         if len(value) > self.max_words:
-            return memoryview(value).toreadonly()
+            return value[:]
         while self.entries and (self.words + len(value) > self.max_words or len(self.entries) >= self.max_words):
             _, old = self.entries.popitem(last=False)
             self.words -= len(old)
         self.entries[key] = value
         self.words += len(value)
-        return value
+        return value[:]
 
     def clear(self):
         self.entries.clear()
