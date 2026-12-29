@@ -3,6 +3,8 @@
 #include <cstdint>
 #include <stdexcept>
 #include <vector>
+#include <functional>
+#include <limits>
 
 namespace ghx_trial {
 // Source (e.g. Bundle) must outlive the cursor and remain immutable.
@@ -15,33 +17,71 @@ class Playback {
     struct Event { Tick time; U ordinal; };
     Source& source;
     std::vector<Event> index;
-    std::size_t next = 0;
-    bool paused = false;
-public:
-    template<class Decode>
-    Playback(Source& input, U max_entries, Decode decode) : source(input) {
-        const U n = input.count();
-        if (n > max_entries || n > index.max_size())
-            throw std::length_error("playback index budget exceeded");
-        index.reserve(n);
-        for (U i=0; i<n; ++i) {
-            Tick tick{decode(input.at(i)[0])};
-            index.push_back({tick, i});
+    static constexpr U page=256;
+    std::vector<Tick> ends;
+    std::function<Tick(U)> decode;
+    U n, next=0;
+    bool paused=false;
+    mutable U cached=UINT64_MAX;
+    mutable Tick cached_time=0;
+
+    Tick time_at(U i) const {
+        if (!index.empty()) return index[i].time;
+        if (cached!=i) {
+            cached_time=decode(source.at(i)[0]);
+            cached=i;
         }
-        auto before=[](Event a, Event b) {
-            return a.time < b.time || (a.time == b.time && a.ordinal < b.ordinal);
-        };
-        if (!std::is_sorted(index.begin(), index.end(), before))
-            std::sort(index.begin(), index.end(), before);
+        return cached_time;
+    }
+public:
+    // Decode must remain deterministic and valid for the cursor lifetime.
+    template<class Decode>
+    Playback(Source& input, U max_entries, Decode clock,
+             U max_dense=UINT64_MAX) : source(input), decode(clock), n(input.count()) {
+        if (n>max_entries || n/page+(n%page!=0)>ends.max_size())
+            throw std::length_error("playback scan budget exceeded");
+        ends.reserve(n/page+(n%page!=0));
+        Tick previous=std::numeric_limits<Tick>::min();
+        for (U i=0;i<n;++i) {
+            Tick tick=decode(source.at(i)[0]);
+            if (tick<previous) {
+                if (n>max_dense || n>index.max_size())
+                    throw std::length_error("unsorted playback index exceeds budget");
+                std::vector<Tick>().swap(ends);
+                index.reserve(n);
+                for (U j=0;j<n;++j) index.push_back({decode(source.at(j)[0]),j});
+                std::sort(index.begin(),index.end(),[](Event a, Event b) {
+                    return a.time<b.time || (a.time==b.time && a.ordinal<b.ordinal);
+                });
+                return;
+            }
+            if ((i+1)%page==0 || i+1==n) ends.push_back(tick);
+            previous=tick;
+        }
     }
 
+    U index_bytes() const {
+        return ends.capacity()*sizeof(Tick)+index.capacity()*sizeof(Event);
+    }
     void pause(bool value) { paused=value; }
     void seek(Tick tick) {
-        next=std::lower_bound(index.begin(),index.end(),tick,
-            [](Event e, Tick t){ return e.time<t; }) - index.begin();
+        if (!index.empty()) {
+            next=std::lower_bound(index.begin(),index.end(),tick,
+                [](Event e, Tick t){ return e.time<t; }) - index.begin();
+            return;
+        }
+        auto it=std::lower_bound(ends.begin(),ends.end(),tick);
+        if (it==ends.end()) { next=n; return; }
+        U lo=U(it-ends.begin())*page, hi=lo+std::min(page,n-lo);
+        while (lo<hi) {
+            U mid=lo+(hi-lo)/2;
+            if (time_at(mid)<tick) lo=mid+1;
+            else hi=mid;
+        }
+        next=lo;
     }
     bool due(Tick now) const {
-        return !paused && next<index.size() && index[next].time<=now;
+        return !paused && next<n && time_at(next)<=now;
     }
     // Return false from emit for backpressure. Failed events stay pending.
     // The callback must not re-enter or mutate the cursor.
@@ -49,7 +89,7 @@ public:
     U drain(Tick now, U budget, Emit emit) {
         U sent=0;
         while (sent<budget && due(now)) {
-            const auto e=index[next];
+            const Event e=index.empty() ? Event{time_at(next),next} : index[next];
             if (!emit(e.time,e.ordinal,source.at(e.ordinal))) break;
             ++next;
             ++sent;

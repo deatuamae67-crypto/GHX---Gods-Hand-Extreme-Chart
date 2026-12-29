@@ -42,4 +42,29 @@ int main() {
     Cursor zero(empty,0,decode);
     zero.seek(0);
     assert(!zero.due(0));
+    Input sorted;
+    for (U i=0;i<1025;++i)
+        sorted.rows.push_back({i<255 ? i : i<800 ? 255 : i,0,0,0,0});
+    Cursor sparse(sorted,1025,decode,0);
+    assert(sparse.index_bytes()<=5*sizeof(std::int64_t));
+    sparse.seek(240);
+    U expected=255;
+    auto receive=[&](auto, U id, Row row){
+        assert(id==expected++ && row==sorted.at(id));
+        return true;
+    };
+    while (sparse.due(240)) sparse.drain(240,7,receive);
+    assert(expected==800);
+    sparse.seek(241);
+    assert(sparse.drain(785,1,receive)==1);
+    sparse.seek(1009);
+    expected=1024;
+    assert(sparse.drain(1009,2,receive)==1);
+    sparse.seek(INT64_MAX);
+    assert(!sparse.due(INT64_MAX));
+    sparse.seek(INT64_MIN);
+    expected=0;
+    assert(sparse.drain(-15,1,receive)==1);
+    try { Cursor invalid(src,4,decode,0); return 1; }
+    catch (const std::length_error&) {}
 }

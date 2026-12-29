@@ -103,10 +103,16 @@ conversion of Maximum stacks or a gameplay scheduler.
 
 ## Experimental playback cursor
 
-Playback<Bundle> borrows a bundle and builds a time/ordinal index with a
-caller-supplied maximum number of entries. Budget roughly 16 bytes per
-note plus the source and decoder cache. Construction reads all records
-and sorts only when required. This is unsuitable for huge Maximum stacks.
+Playback<Bundle> borrows a bundle. max_entries limits the initial scan.
+For sorted input it stores the final tick of each 256-note page and
+binary searches the first matching page, including ties across pages.
+One million sorted synthetic records used 31256 bytes of index storage
+on Linux x64. This excludes the source, cache and cursor object.
+Construction still reads every note. Out-of-order input triggers a
+second scan and a sorted index of about 16 bytes per note. The optional
+fourth argument max_dense limits this fallback (zero disables it).
+Use a deterministic clock converter whose captures outlive the cursor.
+This does not make Maximum stacks individually addressable.
 Supply a checked conversion from the source time bits to signed clock
 ticks. The bundle harness uses unsigned ordering for synthetic tests only.
 
