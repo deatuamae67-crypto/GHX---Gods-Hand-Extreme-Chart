@@ -18,6 +18,9 @@ def encode(words):
     if len(words)>MAX_WORDS:
         raise ValueError("block exceeds word budget")
     best = None
+    # Minimum payload sizes follow the existing wire headers.
+    # Only skip candidates that cannot strictly improve the incumbent.
+    minimum = {1: 9, 3: 21, 7: 5}
     seen = set()
     for mode in range(6):
         residuals = bitplanes(words) if mode==4 else lifting(words) if mode==5 else xor_words(words) if mode==3 else transform(words,mode)
@@ -30,9 +33,12 @@ def encode(words):
         for tag, compress in codecs:
             if tag == 7 and len(raw) > 4096:
                 continue
-            candidate = bytes([tag])+header+compress(raw)
-            if best is None or len(candidate)<len(best):
-                best = candidate
+            if best is not None and tag in minimum and len(best) <= 6 + minimum[tag]:
+                continue
+            payload = compress(raw)
+            if best is None or 6 + len(payload) < len(best):
+                best = bytes([tag])+header+payload
+
     return best
 
 def decode(block):
