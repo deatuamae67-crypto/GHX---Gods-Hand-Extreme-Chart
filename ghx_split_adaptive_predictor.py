@@ -31,7 +31,9 @@ class Predictor:
         errors=[abs(target-p) for p in ps]
         mean=sum(errors)//3
         for i,(t,k,p) in enumerate(zip((self.base,self.position,self.previous),keys,ps)):
-            t[k]=max(1,min(65535,p+(target-p)//32))
+            delta=target-p
+            step=(abs(delta)+31)//32
+            t[k]=max(1,min(65535,p+(step if delta>0 else -step)))
             self.weights[i]=max(32,min(2048,self.weights[i]+(mean-errors[i])//1024))
         self.prefix=self.prefix*2+bit
         if self.prefix>=256:
