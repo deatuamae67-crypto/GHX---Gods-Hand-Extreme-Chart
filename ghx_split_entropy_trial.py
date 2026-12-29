@@ -4,8 +4,8 @@ import zlib
 import ghx_rans
 import ghx_arithmetic
 import ghx_split_rans_interleaved
-from ghx_split_transform_trial import choose, decode as decode_transform, xor_words, MAX_WORDS
-from ghx_split_temporal import transform
+from ghx_split_transform_trial import choose, decode as decode_transform, xor_words, undo_xor, MAX_WORDS
+from ghx_split_temporal import transform, inverse
 from ghx_split_algebra import bitplanes, lifting
 from itertools import islice
 
@@ -38,4 +38,12 @@ def decode(block):
         raise ValueError("invalid transform dimensions")
     codec = (ghx_rans,ghx_arithmetic,ghx_split_rans_interleaved)[tag-1]
     raw = codec.decode(block[6:],count*8)
-    return decode_transform(block[1:6]+zlib.compress(raw))
+    if len(raw)!=count*8:
+        raise ValueError("invalid residual length")
+    mode=block[1]
+    words=(v[0] for v in struct.iter_unpack("<Q",raw))
+    if mode==4:
+        return bitplanes(words,inverse=True)
+    if mode==5:
+        return lifting(words,inverse=True)
+    return list(undo_xor(words) if mode==3 else inverse(words,mode))
