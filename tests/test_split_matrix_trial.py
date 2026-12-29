@@ -34,3 +34,9 @@ class MatrixTests(unittest.TestCase):
         for bad in [b._replace(segment=0),b._replace(masks=b'\x10'),b._replace(kinds=())]:
             with self.assertRaises(ValueError):
                 list(decode([bad],self.t))
+
+    def test_wide(self):
+        for lanes in (1, 4, 9, 32, 64, 2048):
+            notes = [Note(1000, lane, 0, 0, 0) for lane in (0, lanes-1, lanes-1)]
+            blocks = list(encode(notes, self.t, lanes=lanes))
+            self.assertEqual(list(decode(blocks, self.t, lanes=lanes)), notes)

@@ -40,12 +40,38 @@ inline Buffer write_chart(std::span<const Row> rows, const std::map<std::string,
             size_t k=i*width+j;
             put(raw,k?rows[(k-1)/5][(k-1)%5]:0x315345544f4e5847ULL,8);
         }
-        uLongf len=compressBound(raw.size());
-        Buffer data;
-        put(data,0,2); put(data,n,4);
-        data.resize(6+len);
-        check(compress2(data.data()+6,&len,raw.data(),raw.size(),6)==Z_OK);
-        data.resize(6+len);
+        auto compress=[&](const Buffer& input,unsigned mode){
+            uLongf len=compressBound(input.size());
+            Buffer data;
+            put(data,0,1); put(data,mode,1); put(data,n,4);
+            data.resize(6+len);
+            check(compress2(data.data()+6,&len,input.data(),input.size(),6)==Z_OK);
+            data.resize(6+len);
+            return data;
+        };
+        Buffer data=compress(raw,0);
+        // Keep one leading word and any incomplete tail unchanged. Each
+        // complete record still owns one slot in each of five columns.
+        if (width%5==0 && n>=6) {
+            const size_t count=(n-1)/5, base=i*width/5;
+            Buffer columns(raw.begin(),raw.begin()+8);
+            for(size_t j=0;j<count;++j) put(columns,rows[base+j][0],8);
+            std::vector<uint64_t> masks(count);
+            size_t start=0;
+            for(size_t j=0;j<count;++j) {
+                const auto& row=rows[base+j];
+                const auto lane=row[1];
+                if(j==0 || row[0]!=rows[base+j-1][0] || row[3]!=rows[base+j-1][3] ||
+                   lane<=rows[base+j-1][1] || lane/32!=rows[base+j-1][1]/32) start=j;
+                masks[start]|=((lane/32)<<32) | (uint64_t(1)<<(lane%32));
+            }
+            for(auto mask:masks) put(columns,mask,8);
+            for(unsigned k=2;k<5;++k)
+                for(size_t j=0;j<count;++j) put(columns,rows[base+j][k],8);
+            columns.insert(columns.end(),raw.begin()+8*(1+5*count),raw.end());
+            auto candidate=compress(columns,6);
+            if(candidate.size()<data.size()) data.swap(candidate);
+        }
         constexpr char label[]="GHX-trial-block";
         Buffer digest_input(label,label+sizeof label);
         put(digest_input,i,8); put(digest_input,data.size(),8); append(digest_input,data);

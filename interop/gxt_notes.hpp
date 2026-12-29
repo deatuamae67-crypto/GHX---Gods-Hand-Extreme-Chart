@@ -1,6 +1,7 @@
 #pragma once
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstdlib>
 #include <cstdint>
 #include <cstring>
@@ -29,6 +30,30 @@ class Notes {
         return v;
     }
     static void invert(std::vector<U>& v, unsigned mode) {
+        if (mode==6) {
+            require(v.size()>=6);
+            const size_t count=(v.size()-1)/5;
+            auto out=v;
+            U mask=0,base=0;
+            for(size_t j=0;j<count;++j) {
+                for(unsigned k=0;k<5;++k) out[1+5*j+k]=v[1+count*k+j];
+                U& lane=out[2+5*j];
+                if(lane) {
+                    require(!mask && (lane>>32)<64);
+                    base=(lane>>32)*32;
+                    mask=lane&0xffffffffu;
+                } else {
+                    require(j && out[1+5*j]==out[1+5*(j-1)] &&
+                            out[4+5*j]==out[4+5*(j-1)]);
+                }
+                require(mask!=0);
+                lane=base+std::countr_zero(mask);
+                mask&=mask-1;
+            }
+            require(!mask);
+            v.swap(out);
+            return;
+        }
         if (!mode) return;
         if (mode <= 3) {
             U prev=0, delta=0;
@@ -234,7 +259,7 @@ class Notes {
         const auto size = offsets[block+1]-offsets[block];
         const auto data = file.subspan(28+offsets[block],size);
         const U n=std::min(width,words-block*width);
-        require(data[0]<=7 && data[1]<=5 && get(data,2,4)==n);
+        require(data[0]<=7 && (data[1]<=5 || (data[0]==0 && data[1]==6)) && get(data,2,4)==n);
         constexpr char label[]="GHX-trial-block";
         std::vector<unsigned char> input(label,label+sizeof label);
         for (U v : {block,size})

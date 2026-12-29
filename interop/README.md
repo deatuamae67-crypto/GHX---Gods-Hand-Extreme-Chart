@@ -157,3 +157,16 @@ It does not drive a second audio clock.
 
     g++ -std=c++20 -I"$SRC" interop/gxt_engine_test.cpp "$SRC/json.cpp" "$SRC/count.cpp" -lz -lcrypto -o /tmp/gxt-engine-test
     /tmp/gxt-engine-test
+
+### Adaptive native matrix
+
+Mode 6 uses zlib over five columns. Keep the leading word and incomplete
+tail verbatim. Each group starts with a 32-bit lane mask in the low word
+and a lane bank (0..63) in the high word. The least significant mask bit
+is the lowest lane in the bank. Subsequent set bits consume one zero slot
+each in the lane column. Restart on duplicate or descending lanes, a bank,
+time or section change or a block boundary. Time and sustain bits stay
+absolute in milliseconds. Section BPM changes remain in the JSON.
+The writer keeps mode 0 on ties or larger compressed blocks.
+The scale test dropped from 2549578 to 1457388 ZIP bytes on Linux.
+Earlier experimental readers need updating before opening mode 6 files.

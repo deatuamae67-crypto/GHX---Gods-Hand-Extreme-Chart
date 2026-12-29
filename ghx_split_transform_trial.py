@@ -38,7 +38,7 @@ def choose(words):
     return best
 
 def decode(block):
-    if len(block) < 5 or block[0] > 5:
+    if len(block) < 5 or block[0] > 6:
         raise ValueError("invalid block header")
     mode = block[0]
     count = struct.unpack_from("<I", block, 1)[0]
@@ -49,8 +49,39 @@ def decode(block):
     if len(raw) != count*8 or not decoder.eof or decoder.unused_data or decoder.unconsumed_tail:
         raise ValueError("invalid compressed block")
     words = (v[0] for v in struct.iter_unpack("<Q", raw))
+    if mode == 6:
+        return restore_matrix(list(words))
     if mode == 4:
         return bitplanes(words, inverse=True)
     if mode == 5:
         return lifting(words, inverse=True)
     return list(undo_xor(words) if mode == 3 else inverse(words, mode))
+
+
+
+def restore_matrix(values):
+    """Native mode 6. A leading word and any incomplete tail stay verbatim."""
+    count = (len(values)-1)//5
+    if count < 1:
+        raise ValueError("short matrix")
+    result = values.copy()
+    mask = base = 0
+    for j in range(count):
+        pos = 1+5*j
+        for k in range(5):
+            result[pos+k] = values[1+count*k+j]
+        entry = result[pos+1]
+        if entry:
+            if mask or entry >> 32 >= 64:
+                raise ValueError("invalid lane group")
+            base = (entry >> 32)*32
+            mask = entry & 0xffffffff
+        elif not j or result[pos] != result[pos-5] or result[pos+3] != result[pos-2]:
+            raise ValueError("mask crosses time or section")
+        if not mask:
+            raise ValueError("missing lane")
+        result[pos+1] = base + (mask & -mask).bit_length()-1
+        mask &= mask-1
+    if mask:
+        raise ValueError("unused lanes")
+    return result

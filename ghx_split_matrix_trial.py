@@ -1,9 +1,9 @@
-"""Experimental four-lane matrix. Times are integer ticks or exact fractions.
+"""Experimental variable-lane matrix. Times are integer ticks or exact fractions.
 Tempo segments use absolute milliseconds. Lane 0 is the most significant bit.
 """
 from bisect import bisect_right
 from fractions import Fraction
-from typing import NamedTuple
+from typing import NamedTuple, Union
 
 
 class Note(NamedTuple):
@@ -44,25 +44,27 @@ class Tempo:
 class Block(NamedTuple):
     segment: int
     timestamps: tuple
-    masks: bytes
+    masks: Union[bytes, tuple]
     durations: tuple
     sections: tuple
     kinds: tuple
 
 
-def encode(notes, tempo, *, max_rows=4096):
+def encode(notes, tempo, *, max_rows=4096, lanes=4):
     """Emit bounded columns in source order. Never sort or merge duplicate notes."""
+    if type(lanes) is not int or not 1 <= lanes <= 2048:
+        raise ValueError("invalid lane count")
     if type(max_rows) is not int or max_rows < 1:
         raise ValueError("invalid row limit")
     segment = previous = None
-    times, masks, durations, sections, kinds = [], bytearray(), [], [], []
+    times, masks, durations, sections, kinds = [], [], [], [], []
 
     def finish():
-        return Block(segment, tuple(times), bytes(masks), tuple(durations),
+        return Block(segment, tuple(times), bytes(masks) if lanes <= 8 else tuple(masks), tuple(durations),
                      tuple(sections), tuple(kinds))
 
     for note in notes:
-        if type(note.lane) is not int or not 0 <= note.lane < 4 or note.duration < 0:
+        if type(note.lane) is not int or not 0 <= note.lane < lanes or note.duration < 0:
             raise ValueError("invalid note")
         current = tempo.segment(note.ms)
         # Within a row bits are visited left to right. Restart the row when
@@ -70,12 +72,12 @@ def encode(notes, tempo, *, max_rows=4096):
         new_row = previous is None or note.ms != previous.ms or note.lane <= previous.lane
         if times and (current != segment or (new_row and len(times) == max_rows)):
             yield finish()
-            times, masks, durations, sections, kinds = [], bytearray(), [], [], []
+            times, masks, durations, sections, kinds = [], [], [], [], []
         segment = current
         if new_row:
             times.append(note.ms)
             masks.append(0)
-        masks[-1] |= 8 >> note.lane
+        masks[-1] |= 1 << (lanes-1-note.lane)
         durations.append(note.duration)
         sections.append(note.section)
         kinds.append(note.kind)
@@ -84,7 +86,9 @@ def encode(notes, tempo, *, max_rows=4096):
         yield finish()
 
 
-def decode(blocks, tempo):
+def decode(blocks, tempo, *, lanes=4):
+    if type(lanes) is not int or not 1 <= lanes <= 2048:
+        raise ValueError("invalid lane count")
     for b in blocks:
         size = sum(mask.bit_count() for mask in b.masks)
         if (not size or len(b.timestamps) != len(b.masks) or
@@ -92,10 +96,10 @@ def decode(blocks, tempo):
             raise ValueError("inconsistent column lengths")
         i = 0
         for ms, mask in zip(b.timestamps, b.masks):
-            if not 1 <= mask <= 15 or tempo.segment(ms) != b.segment:
+            if not 1 <= mask < 1 << lanes or tempo.segment(ms) != b.segment:
                 raise ValueError("invalid tempo segment or mask")
-            for lane in range(4):
-                if mask & (8 >> lane):
+            for lane in range(lanes):
+                if mask & (1 << (lanes-1-lane)):
                     if b.durations[i] < 0:
                         raise ValueError("negative sustain")
                     yield Note(ms, lane, b.durations[i], b.sections[i], b.kinds[i])
