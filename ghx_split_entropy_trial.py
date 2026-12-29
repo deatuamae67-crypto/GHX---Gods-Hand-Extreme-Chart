@@ -5,6 +5,7 @@ import ghx_rans
 import ghx_arithmetic
 import ghx_split_rans_interleaved
 import ghx_split_rans_context_trial
+import ghx_split_rans_order1_trial
 from ghx_split_transform_trial import choose, decode as decode_transform, xor_words, undo_xor, MAX_WORDS
 from ghx_split_temporal import transform, inverse
 from ghx_split_algebra import bitplanes, lifting
@@ -23,7 +24,7 @@ def encode(words):
             continue
         seen.add(raw)
         header = bytes([mode])+struct.pack("<I",len(words))
-        codecs = ((0,zlib.compress),(1,ghx_rans.encode),(2,ghx_arithmetic.encode),(3,ghx_split_rans_interleaved.encode),(4,ghx_split_rans_context_trial.encode)) if raw else ((0,zlib.compress),)
+        codecs = ((0,zlib.compress),(1,ghx_rans.encode),(2,ghx_arithmetic.encode),(3,ghx_split_rans_interleaved.encode),(4,ghx_split_rans_context_trial.encode),(5,ghx_split_rans_order1_trial.encode)) if raw else ((0,zlib.compress),)
         for tag, compress in codecs:
             candidate = bytes([tag])+header+compress(raw)
             if best is None or len(candidate)<len(best):
@@ -36,12 +37,12 @@ def decode(block):
     tag = block[0]
     if tag == 0:
         return decode_transform(block[1:])
-    if tag not in (1,2,3,4):
+    if tag not in (1,2,3,4,5):
         raise ValueError("unknown entropy codec")
     count = struct.unpack_from("<I",block,2)[0]
     if not 0<count<=65536 or block[1]>5:
         raise ValueError("invalid transform dimensions")
-    codec = (ghx_rans,ghx_arithmetic,ghx_split_rans_interleaved,ghx_split_rans_context_trial)[tag-1]
+    codec = (ghx_rans,ghx_arithmetic,ghx_split_rans_interleaved,ghx_split_rans_context_trial,ghx_split_rans_order1_trial)[tag-1]
     raw = codec.decode(block[6:],count*8)
     if len(raw)!=count*8:
         raise ValueError("invalid residual length")
