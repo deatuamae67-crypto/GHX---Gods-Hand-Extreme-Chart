@@ -17,9 +17,11 @@ class Predictor:
             raise ValueError("update required")
         keys=(self.prefix,(self.index&7)*256+self.prefix,
               (self.prev>>4)*256+self.prefix)
-        tables=(self.base,self.position,self.previous)
-        ps=[t[k] for t,k in zip(tables,keys)]
-        p=sum(w*q for w,q in zip(self.weights,ps))//sum(self.weights)
+        a,b,c=keys
+        ps=(self.base[a],self.position[b],self.previous[c])
+        x,y,z=ps
+        w0,w1,w2=self.weights
+        p=(w0*x+w1*y+w2*z)//(w0+w1+w2)
         self.pending=(keys,ps)
         return max(1,min(65535,p))
 
