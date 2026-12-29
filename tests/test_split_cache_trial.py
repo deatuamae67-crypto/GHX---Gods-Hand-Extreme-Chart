@@ -28,3 +28,13 @@ class CacheTest(unittest.TestCase):
         with self.assertRaises(TypeError):
             view[0] = 1
         self.assertEqual(cache.get(0, lambda _: [99])[1], (1<<64)-1)
+
+    def test_view_release_and_backing(self):
+        cache = WordCache(2)
+        view = cache.get(1, lambda _: [5, 6])
+        self.assertIsInstance(view.obj, bytes)
+        view.release()
+        self.assertEqual(tuple(cache.get(1, lambda _: [99])), (5, 6))
+        oversized = cache.get(2, lambda _: [1, 2, 3])
+        self.assertTrue(oversized.readonly)
+        self.assertIsInstance(oversized.obj, bytes)
