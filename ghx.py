@@ -10,7 +10,7 @@ from pathlib import Path
 import struct
 import tempfile
 import zlib
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 
 import ghx_columns
 import ghx_rans
@@ -267,7 +267,7 @@ AUTO_BLOCK = 2 << 20
 PROFILES = ("auto", "fast", "balanced", "legacy-max", "max", "v02-absolute", "v03-absolute", "v04-absolute", "v11-absolute", "v12-absolute", "v13-absolute", "v14-absolute", "v20-absolute", "v21-absolute", "v22-absolute", "v23-absolute", "v25-absolute", "v26-absolute", "v38-absolute", "absolute")
 
 
-def _automatic(raw):
+def _automatic(raw, *, prior=None):
     """Bounded competition among existing GHX1 codecs, with direct decode on close ties."""
     if not 0 < len(raw) <= MAX_BLOCK:
         fail("invalid raw block size")
@@ -393,6 +393,26 @@ def _automatic(raw):
                              zlib.compress(body, 9))
     if best and len(best[1]) + len(best[1]) // 50 < len(direct[1]):
         if decompress(*best, len(raw)) == raw:
+            # Refine only a verified winner, after all earlier decisions.
+            if (best[0] == 8 and 16 << 10 < len(data) <= 1 << 20 and
+                    256 <= len(best[1]) < len(data) // 32):
+                frame = zstandard(data, 22)
+                if 4 + len(frame) < len(best[1]):
+                    # A marginal level-22 win can still miss long matches.
+                    # Keep the original payload for the offset comparison.
+                    size = len(best[1])
+                    if size >= 512 and (size - 4 - len(frame)) * 64 < size:
+                        params = zstd.ZstdCompressionParameters.from_level(
+                            22, source_size=len(data), strategy=zstd.STRATEGY_BTOPT,
+                            search_log=7, target_length=4096)
+                        candidate = zstd.ZstdCompressor(compression_params=params).compress(data)
+                        if len(candidate) < len(frame):
+                            frame = candidate
+                    if decompress(7, frame, len(data)) != data:
+                        fail("ID 8 refinement mismatch")
+                    if prior is not None:
+                        prior.append(best[1])
+                    return 8, prefix + frame
             return best
     if decompress(*direct, len(raw)) != raw:
         fail("automatic encoder roundtrip mismatch")
@@ -793,7 +813,7 @@ def _section_manifest(plain, size):
                      stream.compress(data[last:]), stream.flush()))
 
 
-def write_manifest(out, raw, compressed=False, *, dictionary=False):
+def _stored_manifest(raw, compressed, dictionary):
     """Choose the smallest complete envelope. Keep historical ties stable."""
     if not 0 < len(raw) <= manifest_budget():
         fail("manifest exceeds limit")
@@ -813,10 +833,70 @@ def write_manifest(out, raw, compressed=False, *, dictionary=False):
                     preset = split
             if len(preset) < len(raw):
                 raw, tag = preset, b"GHXD"
+    return tag, raw
+
+
+def _emit_manifest(out, tag, raw):
     offset = out.tell()
     out.write(raw)
     out.write(FOOTER.pack(tag, offset, len(raw), digest(raw)))
     return tag != b"GHXE"
+
+
+def write_manifest(out, raw, compressed=False, *, dictionary=False):
+    return _emit_manifest(out, *_stored_manifest(raw, compressed, dictionary))
+
+
+def _plain_bound(text):
+    # Bounds.values() already prints ordinary fractions in fixed point.
+    # Check the width before formatting, even for exponents near 10**9.
+    if "+" in text:
+        value = Decimal(text)
+        if value.adjusted() + 1 + value.is_signed() <= len(text):
+            return format(value, "f")
+    return text
+
+
+def _flat_envelope(meta, raw, compressed, automatic):
+    tag, stored = _stored_manifest(raw, compressed, automatic)
+    if automatic and compressed and len(raw) <= 1 << 20 and "temporal" in meta:
+        bounds = meta["temporal"]
+        # Numeric strings are ASCII. Each triple adds six quotes, two
+        # brackets, two commas and a separator except after the last row.
+        if (any("+" in t for entry in bounds for t in entry) and
+                sum(11 + sum(map(len, entry)) for entry in bounds) - 1 <= 64 << 10):
+            plain = [[_plain_bound(t) for t in entry] for entry in bounds]
+            if plain != bounds:
+                trial = encode_json(dict(meta, temporal=plain)).encode("utf-8")
+                other_tag, other = _stored_manifest(trial, True, True)
+                if len(other) < len(stored):
+                    return other_tag, other, True
+    return tag, stored, False
+
+
+def _emit_flat_tail(scratch, out, use_prior, expected):
+    """Replay one layout from a shared sequence of temporary frame pairs."""
+    end = scratch.tell()
+    scratch.seek(0)
+    start = out.tell()
+    while scratch.tell() < end:
+        old_size, = struct.unpack("<I", exact_read(scratch, 4))
+        header = exact_read(scratch, BLOCK.size)
+        magic, codec, reserved, rows, raw_size, size, checksum = BLOCK.unpack(header)
+        if not 0 < size <= MAX_BLOCK or old_size > MAX_BLOCK:
+            fail("invalid flat suffix extent")
+        replace = use_prior and old_size != 0
+        if replace:
+            header = BLOCK.pack(magic, codec, reserved, rows, raw_size, old_size, checksum)
+        out.write(header)
+        for remaining, keep in ((size, not replace), (old_size, replace)):
+            while remaining:
+                data = exact_read(scratch, min(remaining, 65536))
+                if keep:
+                    out.write(data)
+                remaining -= len(data)
+    if out.tell() - start != expected:
+        fail("flat suffix size mismatch")
 
 
 def pack(source, destination, profile="auto", block_size=None, indexed=None,
@@ -836,9 +916,20 @@ def pack(source, destination, profile="auto", block_size=None, indexed=None,
     offsets, raw = [], bytearray()
     temporal, bounds = [], ghx_index.Bounds()
     count = total = 0
-    window=ghx_segment.WindowCache(lambda d:compress(d,profile),adaptive,reuse_identical_blocks)
-    with open(source, encoding="utf-8") as src, atomic_output(destination) as out:
+    prior = []
+    def encode(data):
+        if profile != "auto" or not compressed_manifest or adaptive:
+            return compress(data, profile)
+        # A fixed window has one part. A cache hit reuses both packets.
+        prior.clear()
+        return _automatic(data, prior=prior)
+
+    window = ghx_segment.WindowCache(encode, adaptive, reuse_identical_blocks)
+    with open(source, encoding="utf-8") as src, atomic_output(destination) as out, ExitStack() as scratch:
         out.write(HEADER.pack(b"GHX1", 2 if indexed else 1))
+        tail = prior_offsets = None
+        prior_bytes = refined_bytes = 0
+        previous_packet = last_frame = paired_frame = None
 
         def omit_index(error):
             nonlocal indexed
@@ -853,16 +944,46 @@ def pack(source, destination, profile="auto", block_size=None, indexed=None,
             out.write(HEADER.pack(b"GHX1", 1))
             out.seek(position)
 
-        def flush():
-            nonlocal count, bounds
+        def flush(final=False):
+            nonlocal count, bounds, tail, prior_offsets, prior_bytes, refined_bytes
+            nonlocal previous_packet, last_frame, paired_frame
             if not count:
                 return
             data = bytes(raw)
             parts=window.choose(data,count)
             for part,rows,codec,stored in parts:
-                offsets.append(out.tell())
-                out.write(BLOCK.pack(b"BLK1",codec,b"\0"*3,rows,len(part),len(stored),digest(part)))
-                out.write(stored)
+                # Only a smaller non-final frame can move a later offset.
+                if prior and tail is None and not final:
+                    tail = scratch.enter_context(tempfile.SpooledTemporaryFile(max_size=2 << 20))
+                    prior_offsets = offsets.copy()
+                checksum = digest(part)
+
+                def frame(payload):
+                    return BLOCK.pack(b"BLK1", codec, b"\0"*3, rows, len(part), len(payload), checksum), payload
+
+                if tail is None:
+                    offsets.append(out.tell())
+                    out.writelines(frame(stored))
+                else:
+                    prior_offsets.append(out.tell() + prior_bytes)
+                    offsets.append(out.tell() + refined_bytes)
+                    # The final packet cannot move a later offset. Keep
+                    # adjacent identical packets paired for the native cache.
+                    if final:
+                        last_frame = frame(stored)
+                        if prior and prior[0] == previous_packet:
+                            paired_frame = frame(prior[0])
+                    else:
+                        previous_packet = prior[0] if prior else None
+                        # One BLK1 header and payload per physical frame.
+                        # Only a different prior payload needs extra space.
+                        old_size = len(previous_packet) if prior else 0
+                        tail.write(struct.pack("<I", old_size))
+                        tail.writelines(frame(stored))
+                        if prior:
+                            tail.write(previous_packet)
+                        prior_bytes += BLOCK.size + (old_size or len(stored))
+                        refined_bytes += BLOCK.size + len(stored)
                 if indexed:
                     try:
                         entry=bounds.values() if len(parts)==1 else ghx_segment.bounds(part,decode_json,ghx_index.Bounds)
@@ -894,12 +1015,34 @@ def pack(source, destination, profile="auto", block_size=None, indexed=None,
             total += 1
 
         chart = parse_chart(src, emit)
-        flush()
+        flush(final=True)
         meta = {"chart": chart, "blocks": offsets, "notes": total}
         if indexed:
             meta["temporal"] = temporal
         manifest = encode_json(meta).encode("utf-8")
-        write_manifest(out, manifest, compressed_manifest, dictionary=profile == "auto")
+        tag, stored, plain = _flat_envelope(meta, manifest, compressed_manifest, profile == "auto")
+        if tail is not None:
+            # The prefix and footer lengths are identical. Compare the
+            # complete suffixes, including each compressed offset table.
+            saved = prior_bytes - refined_bytes
+            if paired_frame:
+                saved += len(paired_frame[1]) - len(last_frame[1])
+            use_prior = False
+            if saved < len(stored):
+                meta["blocks"] = prior_offsets
+                previous = encode_json(meta).encode("utf-8")
+                if len(previous) <= manifest_budget():
+                    old_tag, old_stored, old_plain = _flat_envelope(meta, previous, True, True)
+                    # Preserve the old spelling first, then the old layout tie rule.
+                    cost = len(old_stored) + saved
+                    prefer_previous = not old_plain if old_plain != plain else (not prior or paired_frame)
+                    if cost < len(stored) or (cost == len(stored) and prefer_previous):
+                        tag, stored, use_prior = old_tag, old_stored, True
+                        if paired_frame:
+                            last_frame = paired_frame
+            _emit_flat_tail(tail, out, use_prior, prior_bytes if use_prior else refined_bytes)
+            out.writelines(last_frame)
+        _emit_manifest(out, tag, stored)
     return total
 
 
