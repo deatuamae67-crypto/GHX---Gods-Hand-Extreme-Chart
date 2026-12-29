@@ -1,6 +1,6 @@
 """Experimental Elias-Fano directory with materialized select positions."""
 import struct
-from array import array
+from ghx_split_select_trial import SampledSelect
 from ghx_split_offset_trial import pack_offsets,MAX_BLOCKS
 
 def encode_offsets(lengths):
@@ -34,16 +34,8 @@ class EliasOffsets:
         self.count=n-1
         self.lows=bytes(data[13:13+size])
         high=data[13+size:]
-        self.select=array("I")
-        for byte_index,byte in enumerate(high):
-            while byte:
-                bit=(byte & -byte).bit_length()-1
-                position=byte_index*8+bit
-                if position>=bits or len(self.select)>=n:
-                    raise ValueError("invalid Elias-Fano select bits")
-                self.select.append(position)
-                byte &= byte-1
-        if len(self.select)!=n or self.offset(0)!=0 or self.offset(n-1)!=u:
+        self.select=SampledSelect(high,bits)
+        if self.select.count!=n or self.offset(0)!=0 or self.offset(n-1)!=u:
             raise ValueError("invalid Elias-Fano endpoints")
         if any(self.offset(i)>=self.offset(i+1) for i in range(n-1)):
             raise ValueError("non-increasing offsets")
