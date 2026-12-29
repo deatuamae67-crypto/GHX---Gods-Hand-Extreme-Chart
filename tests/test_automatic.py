@@ -28,6 +28,13 @@ def sparse_chords(count, jitter=True):
         yield [125 * tick + delta, i % 4, 0]
 
 
+def irregular_taps(count, period):
+    rng = random.Random(437)
+    for i in range(count):
+        delta = rng.randrange(8) if i % period == 0 else 0
+        yield [12 * (1 + i // 4) + 11 * delta, (i + delta) % 4, 0]
+
+
 def offset_chart(period):
     """Fill the first automatic block to within two bytes of its target."""
     rng = random.Random(437)
@@ -263,6 +270,35 @@ class AutomaticTests(unittest.TestCase):
                 frames = [ghx.zstd.ZstdCompressor(level=k).compress(data) for k in levels]
                 self.assertEqual(packet[4:], min(frames, key=len))
                 self.assertEqual(ghx.decompress(codec, packet, len(raw)), raw)
+                self.assertEqual(validate_ghx.decode(codec, packet, len(raw)), raw)
+
+    @unittest.skipIf(ghx.zstd is None, "optional Zstandard module")
+    def test_marginal_column_refinement(self):
+        # With Zstandard 1.5.7 the long-match trial wins the first case
+        # and loses the second. Compare complete packets on this library.
+        zstd = ghx.zstd
+        for count, period in ((30000, 301), (6000, 24)):
+            with self.subTest(count=count):
+                notes = (json.dumps(row, separators=(",", ":")).encode()
+                         for row in irregular_taps(count, period))
+                raw = b"".join(ghx.RECORD.pack(0, len(note)) + note for note in notes)
+                data = ghx_columns.transform(raw)
+                prefix = struct.pack("<I", len(data))
+                packets = [prefix + zstd.ZstdCompressor(level=k).compress(data)
+                           for k in (9, 19, 22)]
+                prior = min(packets[:2], key=len)
+                saving = len(prior) - len(packets[2])
+                eligible = len(prior) >= 512 and 0 < 64 * saving < len(prior)
+                if eligible:
+                    params = zstd.ZstdCompressionParameters.from_level(
+                        22, source_size=len(data), strategy=zstd.STRATEGY_BTOPT,
+                        target_length=4096, search_log=7)
+                    packets.append(prefix + zstd.ZstdCompressor(compression_params=params).compress(data))
+                with patch.object(zstd, "ZstdCompressor", wraps=zstd.ZstdCompressor) as calls:
+                    codec, packet = ghx.compress(raw)
+                self.assertEqual(sum("compression_params" in c.kwargs for c in calls.call_args_list),
+                                 int(eligible))
+                self.assertEqual((codec, packet), (8, min(packets, key=len)))
                 self.assertEqual(validate_ghx.decode(codec, packet, len(raw)), raw)
 
     @unittest.skipIf(ghx.zstd is None, "optional Zstandard module")

@@ -160,6 +160,41 @@ Native packing took 23.9% longer than main on real inputs and 4.0% longer on syn
 
 Real verified opens cost 1.33% more than main in the first run. On the 18 changed files, 36 more pairs in reverse chart order measured 1,056.16 → 1,047.24 ms for opening and 172.65 → 170.59 ns for resident positions. The largest initial opening regression, 50.01 → 57.43 ms on a 254,319-note chart, did not recur (66.25 → 66.07 ms). The synthetic median lookup cost rose 7.88% initially. Repeating all 37 synthetic cases for 36 pairs gave 92.18 → 89.94 ns, with each version faster in 18 rounds. Some individual costs rose, including a 135.33 → 162.83 ns lookup on the 130,000-note sparse case in that repeat. Cache allocations matched throughout. The results do not establish a playback speedup.
 
+### Long matches and tap decoding
+
+We repeated the comparison with the [same pack list](https://github.com/deatuamae67-crypto/Gods-Hand-of-Principality-And-Demise/blob/da49eb5114095e01f3e434760aec9f7274a0d38a/modpacks/packs.txt) and pinned PulseForge revision. The same 155 charts matched both [source fingerprints](#keeping-the-final-frame) and their Git blob IDs. The 8,702,284-byte source remained unavailable and is excluded from all builds.
+
+Of 206 real blocks, 54 qualified for the level-22 trial. For 22 of those the packet started at 512 bytes or more and level 22 saved less than 1/64 of its size. Trying [longer matches](AUTOMATIC.md#how-a-block-is-selected) once after this small win improved eight packets in six files over [the previous PR version](https://github.com/deatuamae67-crypto/GHX---Gods-Hand-Extreme-Chart/commit/b68850413c356fa6c21273b4e672e60653a9abbb). The filtered bytes matched exactly. The packets saved 245 bytes and the compressed manifests cost three extra bytes in total. The complete native files saved **242 more bytes**, bringing the reduction from main to **3,920 bytes (0.626%)**. No measured file grew. The layout comparison protects the original pre-trial layout. It does not search every possible combination of frames.
+
+Replacing level 22 outright with the new search would have made 36 of the 54 packets larger. Raising just the target length to 3,200 improved the aggregate but lost on three packets and took 23.94 seconds of CPU time against 7.33 for level 22. We discarded both replacements. The 22 extra trials took 0.42 seconds in the same isolated Python replay. These settings were selected on this sample and may perform differently on other inputs.
+
+For synthetic coverage, add three cases to the 37 above. Use song name `test`, BPM 120 and one section for [irregular_taps](../tests/test_automatic.py) with arguments `(30000, 301)` and `(6000, 24)`. With Zstandard 1.5.7 the first packet went from 588 to 580 to 551 bytes. The second went from 623 to 617 bytes and rejected a 636-byte trial. For the third case start with 6,000 rows `[5*i,i%10,0]`. At each multiple `j` of 128 replace eight consecutive rows with the following arrays. Split after 2,137 rows and insert an empty section object between the two populated sections.
+
+```python
+[[j,0,0], [j,9,0,None], [j,61,1], [j,7,0], [j,7,0], [-10,250,0], [j,3,2.50], [j,6,0,"α"]]
+```
+
+We used three rotating native CLI pack rounds per input on one CPU. For each reader comparison we alternated the two decoders in one process pinned to another core, using each build's archives. Each of 12 measured pairs after two warm-ups used a fresh fully verified open and 100,000 resident positions from `mt19937_64(437)` modulo the chart length. We report sums of per-chart medians for elapsed packing and thread CPU opening time, and the median of chart medians for thread CPU time per lookup. The two reader comparisons ran separately on a shared Linux host with the input order reversed for the second comparison.
+
+| Native sample and baseline | Complete bytes | CLI pack (s) | Verified open (ms) | Resident position (ns) |
+|---|---:|---:|---:|---:|
+| 155 real vs main `0b52d57` | 626,148 → 622,228 | 38.618 → 47.689 | 1,206.160 → 1,065.741 | 56.839 → 56.405 |
+| 155 real vs `b688504` | 622,470 → 622,228 | 47.574 → 47.689 | 1,280.572 → 1,157.578 | 60.261 → 60.004 |
+| 40 synthetic vs main | 16,236,101 → 16,235,747 | 65.303 → 65.535 | 886.585 → 874.244 | 109.383 → 117.083 |
+| 40 synthetic vs `b688504` | 16,235,776 → 16,235,747 | 67.350 → 65.535 | 869.815 → 858.570 | 124.770 → 118.051 |
+
+The native writer shrank 18 real and 15 synthetic files relative to main. The others were byte-identical. The Python writer measured 626,197 → 622,520 → 622,279 real bytes and 16,236,286 → 16,235,961 → 16,235,932 synthetic bytes in the order main, `b688504`, this change. Only the 30,000-row case shrank further among the synthetic files (741 → 712 bytes in both implementations).
+
+Real packing cost 23.49% more elapsed time than main and 0.24% more than `b688504`. In four additional alternating pairs on the 18 changed real inputs, elapsed time rose from 41.27 to 43.85 s and process CPU time from 37.50 to 37.59 s. The synthetic aggregate masks a cost on the [first 20 synthetic charts](#synthetic-inputs-for-the-id-8-comparison). Their elapsed pack time rose from 5.27 to 8.59 s against main. Large text cases dominated the full synthetic sample.
+
+Real verified opening took **11.64% less time than main** and **9.60% less than `b688504`**, winning 11 of 12 rounds in each comparison. Total resident bytes were unchanged at 144,847,312 for 4,580,658 real notes and 110,940,033 for 3,755,055 synthetic notes. Synthetic lookup took 7.04% longer than main. Repeating all 40 cases in reverse order for 36 pairs measured 122.35 → 124.74 ns (+1.95%). On the 65,536-row mixed fixture, opening rose from 15.39 to 18.61 ms initially and from 15.42 to 15.76 ms in the repeat. Its ID 24 archive was byte-identical. On one real 110,025-note file the initial 130.59 → 126.24 ns lookup reversed to 154.87 → 196.14 ns on retest.
+
+To isolate decoder cost, we replayed the same 54 ID 8 packets from `b688504` (3,238,518 rows) with both versions of `decode_block`. Each result matched the reference bytes. Median total CPU time went from 420.57 to 322.54 ms. The new decoder won all 24 paired rounds after two warm-ups. This measurement excludes opening, indexing and lookups.
+
+We also compared `b688504` with this change on the 18 real files that differ from main. In 36 additional pairs, verified opening fell from 1,550.50 to 1,391.38 ms and resident lookup rose from 347.14 to 353.91 ns. A check with separate, unmodified reader builds used four alternating process pairs per chart and eight timed opens per process. Opening fell from 1,084.44 to 990.94 ms and lookup rose from 259.53 to 263.38 ns. One 110,025-note chart took 31.17 ms to open against 29.96 ms in this repeat. The lookup code is unchanged and we measured no consistent speedup there.
+
+Both the one-worker and four-worker native writers produced identical files for every input. We verified the metadata, section numbers and ordered records against each source, checked both directions with the old and new native readers, and ran the independent validator. A shuffled walk of all 8,335,713 candidate positions across 284 blocks matched the section and exact JSON bytes of sequential decoding without a single cache miss or extra decode. The same walk passed with the previous reader. [O(1) positioning](AUTOMATIC.md#looking-up-individual-notes) requires the ordinal directory and blocks with their summaries in memory. Full verification still reads every record.
+
 ## Section headers in the GHXD manifest
 
 Against [main after PR 22](https://github.com/deatuamae67-crypto/GHX---Gods-Hand-Extreme-Chart/commit/f7576714d8f5963d9363d7b72ac5e5060ee6083a), the [additional DEFLATE trial](AUTOMATIC.md#metadata-compatibility) saved **1,343 bytes (0.206%)** on complete native files. The 54 smaller archives retained byte-identical physical blocks, offsets and expanded manifests. The other 102 files were identical throughout. Stored manifest payloads went from 57,517 to 56,174 bytes. A separate comparison of the Python writers went from 651,580 to 650,250 bytes, with 56 smaller files and 100 identical files.

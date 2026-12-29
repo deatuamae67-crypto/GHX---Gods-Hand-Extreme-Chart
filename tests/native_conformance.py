@@ -81,6 +81,34 @@ def codecs(raw):
             (17,ghx_binary.encode(raw,f,lambda d:min([(0,d),(1,zlib.compress(d))],key=lambda x:len(x[1])),ghx_ieee.candidates))]
 
 
+def check_tap_columns(path, run):
+    # Alternate ordinary taps with wide lane differences, nonzero holds
+    # and literal tokens. A failed lookahead must leave both cursors intact.
+    notes = [b"[1,0,0]", b"[1,9,0,null]", b"[1,9,0,null]", b"[2,10,0]",
+             b"[3,7,0.00]", b"[3,6,0]", b"[3,5,120]", b"[4,-1,0]",
+             b"[5,127,0]", b"[5,0,0]", b"[6,1,1e2]", b"[6,2,0]"]
+    raw = b"".join(struct.pack("<II", i // 6, len(note)) + note
+                   for i, note in enumerate(notes))
+    data = ghx_columns.transform(raw)
+
+    def store(filtered):
+        packet = struct.pack("<I", len(filtered)) + ghx.zstd.ZstdCompressor().compress(filtered)
+        path.write_bytes(archive([(8, raw, packet, len(notes))]))
+
+    store(data)
+    assert run("records", path) == raw
+    # Overlong encodings of the first zero could otherwise produce the
+    # correct raw checksum even though the varint must be rejected.
+    for column in (2, 3):
+        header = ghx_columns.HEAD
+        rows, *sizes = header.unpack_from(data)
+        pos = header.size + sum(sizes[:column]) + 1
+        assert data[pos-1:pos+1] == b"\0\0"
+        sizes[column] += 1
+        store(header.pack(rows, *sizes) + data[header.size:pos] + b"\x80" + data[pos:])
+        run("validate", path, ok=False)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary",type=Path)
@@ -96,6 +124,7 @@ def main():
         return p.stdout
     with tempfile.TemporaryDirectory() as tmp:
         path=Path(tmp)/"forced.ghx"
+        check_tap_columns(path, run)
         cases=codecs(raw)+[(20,force_context(raw)),(21,b"\0"+ghx_lzma.encode(raw)),(21,b"\1"+struct.pack("<I",len(ghx_columns.transform(raw)))+ghx_lzma.encode(ghx_columns.transform(raw))),(22,force_lzma(raw))]
         for codec,packed in cases:
             path.write_bytes(archive([(codec,raw,packed,500)]))

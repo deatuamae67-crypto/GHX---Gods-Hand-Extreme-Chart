@@ -14,7 +14,7 @@ import ghx
 import ghx_edit
 import validate_ghx
 from native_conformance import rows as fixture_rows
-from test_automatic import final_frame_chart, offset_chart, sparse_chords, two_block_size
+from test_automatic import final_frame_chart, irregular_taps, offset_chart, sparse_chords, two_block_size
 from test_ieee import exact_tokens, make_rows, forced as force_ieee
 import ghx_ieee
 import ghx_entropy
@@ -192,6 +192,23 @@ def main():
             assert len(reader.offsets)==1 and reader.block_payload(0)[0]==8
         assert ghx.verify(packed_sparse,sparse)==len(chords)
         assert validate_ghx.validate(packed_sparse)["actual_notes"]==len(chords)
+        # Exercise both outcomes of the extra trial on Zstandard 1.5.7.
+        # Other library versions may produce different frames.
+        for rows,period in ((30000,301),(6000,24)):
+            taps=root/f"taps-{period}.json"
+            target=taps.with_suffix(".ghx")
+            section={"sectionNotes":list(irregular_taps(rows,period))}
+            taps.write_text(json.dumps({"song":{"notes":[section]}}),encoding="utf-8")
+            run("pack",taps,target)
+            assert ghx.verify(target,taps)==rows
+            with ghx.Reader(target) as reader:
+                codec,n,size,_,packet=reader.block_payload(0)
+                assert (codec,n)==(8,rows)
+                fixture.write_bytes(ghx.decompress(codec,packet,size))
+                initial=root/f"taps-{period}.bin"
+                subprocess.run([args.encoder_test.resolve(),"--encode","8",fixture,initial],
+                               check=True,timeout=60)
+                assert len(packet)<=initial.stat().st_size
         # Compare with this native library's level-9 frame. A smaller
         # first packet can make the complete file larger.
         shifted=root/"offsets.json"

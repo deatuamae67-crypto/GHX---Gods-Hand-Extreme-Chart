@@ -16,6 +16,7 @@
 #include <array>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <numeric>
 #include <limits>
 #include <stdexcept>
@@ -145,9 +146,20 @@ S compact_lzma(V input) {
     }
     return best;
 }
-S zstd(V input,int level) {
+S zstd(V input,int level,bool long_matches=false) {
     S out(ZSTD_compressBound(input.size()),'\0');
-    auto n=ZSTD_compress(out.data(),out.size(),input.data(),input.size(),level);
+    std::size_t n;
+    if(long_matches){
+        // Probe longer matches with a shallower search than the ultra preset.
+        std::unique_ptr<ZSTD_CCtx,decltype(&ZSTD_freeCCtx)> ctx(ZSTD_createCCtx(),ZSTD_freeCCtx);
+        if(!ctx)return {};
+        auto set=[&](ZSTD_cParameter key,int value){
+            return !ZSTD_isError(ZSTD_CCtx_setParameter(ctx.get(),key,value));
+        };
+        if(!set(ZSTD_c_compressionLevel,level) || !set(ZSTD_c_strategy,ZSTD_btopt) ||
+           !set(ZSTD_c_searchLog,7) || !set(ZSTD_c_targetLength,4096))return {};
+        n=ZSTD_compress2(ctx.get(),out.data(),out.size(),input.data(),input.size());
+    }else n=ZSTD_compress(out.data(),out.size(),input.data(),input.size(),level);
     check(!ZSTD_isError(n),"Zstandard compression failed");out.resize(n);
     ZSTD_frameHeader header{};
     if(ZSTD_getFrameHeader(&header,out.data(),out.size())!=0 ||
@@ -1107,6 +1119,14 @@ EncodedBlock detail::automatic_block(V raw,S* prior) {
             if(!filtered.empty()){
                 auto frame=zstd(filtered,22);
                 if(!frame.empty() && 4+frame.size()<columns.payload.size()){
+                    // Spend one more trial only on a marginal win. Keep
+                    // the original packet for the full-file comparison.
+                    const auto size=columns.payload.size();
+                    if(size>=512 && (size-4-frame.size())*64<size){
+                        auto candidate=zstd(filtered,22,true);
+                        if(!candidate.empty() && candidate.size()<frame.size())
+                            frame=std::move(candidate);
+                    }
                     check(decode_block(7,frame,filtered.size())==filtered,"ID 8 refinement mismatch");
                     S packet=columns.payload.substr(0,4)+frame;
                     if(prior)*prior=std::move(columns.payload);

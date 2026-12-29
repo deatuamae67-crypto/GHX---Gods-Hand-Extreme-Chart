@@ -398,6 +398,16 @@ def _automatic(raw, *, prior=None):
                     256 <= len(best[1]) < len(data) // 32):
                 frame = zstandard(data, 22)
                 if 4 + len(frame) < len(best[1]):
+                    # A marginal level-22 win can still miss long matches.
+                    # Keep the original payload for the offset comparison.
+                    size = len(best[1])
+                    if size >= 512 and (size - 4 - len(frame)) * 64 < size:
+                        params = zstd.ZstdCompressionParameters.from_level(
+                            22, source_size=len(data), strategy=zstd.STRATEGY_BTOPT,
+                            search_log=7, target_length=4096)
+                        candidate = zstd.ZstdCompressor(compression_params=params).compress(data)
+                        if len(candidate) < len(frame):
+                            frame = candidate
                     if decompress(7, frame, len(data)) != data:
                         fail("ID 8 refinement mismatch")
                     if prior is not None:
