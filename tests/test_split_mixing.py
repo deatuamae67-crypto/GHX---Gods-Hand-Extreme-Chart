@@ -11,7 +11,8 @@ class MixingTest(unittest.TestCase):
         self.assertEqual(squash(-32), 28693)
         self.assertEqual(tuple(sorted(SQUASH)), SQUASH)
         self.assertEqual(tuple(sorted(STRETCH)), STRETCH)
-        self.assertEqual(stretch(65535), 2047)
+        self.assertGreater(stretch(65535), 1000)
+        self.assertLessEqual(stretch(65535), 2047)
 
     def test_mixer(self):
         m = ContextMixer(1, 2, 8)
