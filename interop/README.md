@@ -43,3 +43,30 @@ updating the Python driver. The statistics distinguish single-note cells,
 stacked cells, the largest cell and the number of continuation blocks
 (excluding each cell's first block). The native total is summed over
 decoded cells. This does not verify each note individually.
+
+## Experimental GXT2 native reader
+
+Use ghx_split_native_trial.export_native(source, target, max_notes=limit)
+on the GXNOTES1.gxt member with distinct seekable files. Use a disposable
+target until export succeeds. This retains GXT2 framing with the fixed
+offset directory and zlib blocks. It does not convert Maximum stacks.
+
+Build the Linux cross-check with C++20, zlib and OpenSSL development headers:
+
+    g++ -std=c++20 -Wall -Wextra -Werror -O2 interop/gxt_dump.cpp -o /tmp/gxt -lz -lcrypto
+    GHX_GXT_DUMP=/tmp/gxt python -m unittest discover -s tests -p 'test_split_native_trial.py'
+
+Pass the immutable member bytes and a note budget to ghx_trial::Notes.
+The caller owns the bytes throughout the reader lifetime. Use one reader
+per thread. count() reads the directory count in words minus the marker,
+divided by five. at(i) validates touched blocks and returns time bits,
+lane, duration bits, section and type ID. Read every record before
+claiming complete verification. The SHA-256 directory detects accidental
+corruption but does not authenticate the file. The caller must validate
+metadata references. The console tool is a Linux test harness, not a player.
+
+Two 512-note synthetic inputs (256 notes per block) were read back
+field-for-field. For Note(i*125,i%4,0,i//16,0), i in [0,512), the member
+grew from 934 to 959 bytes. For 512 explicit Note(1,2,3,4,5) entries it grew
+from 303 to 330 bytes. Keep native export opt-in until the adaptive
+directory and entropy codecs are supported by the native reader.
