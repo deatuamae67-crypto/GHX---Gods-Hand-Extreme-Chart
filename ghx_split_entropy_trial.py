@@ -14,9 +14,13 @@ def encode(words):
     if len(words)>MAX_WORDS:
         raise ValueError("block exceeds word budget")
     best = None
+    seen = set()
     for mode in range(6):
         residuals = bitplanes(words) if mode==4 else lifting(words) if mode==5 else xor_words(words) if mode==3 else transform(words,mode)
         raw = b"".join(struct.pack("<Q",w) for w in residuals)
+        if raw in seen:
+            continue
+        seen.add(raw)
         header = bytes([mode])+struct.pack("<I",len(words))
         codecs = ((0,zlib.compress),(1,ghx_rans.encode),(2,ghx_arithmetic.encode),(3,ghx_split_rans_interleaved.encode)) if raw else ((0,zlib.compress),)
         for tag, compress in codecs:
