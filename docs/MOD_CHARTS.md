@@ -232,6 +232,34 @@ We checked source metadata, section membership and every ordered record, includi
 
 The instrumented native writer passed AddressSanitizer and UndefinedBehaviorSanitizer checks with leak detection disabled. We compared 16,001 time values including exponents of ±1,000,000,000, checking exact equality and token length. For one record per block at time 10, the trial reduced a 3,276-block file from 232,602 to 232,540 bytes. The next block pushed the original triples over 64 KiB and the native output stayed byte-identical at 232,673 bytes.
 
+## Byte-aligned fractional timestamps
+
+We compared the [automatic GHX1 writer](AUTOMATIC.md#how-a-block-is-selected) against [main at `85e876c`](https://github.com/deatuamae67-crypto/GHX---Gods-Hand-Extreme-Chart/commit/85e876c5037452523576d500f9b0eb0cc3ade919). We rechecked the [pack list, source revisions and fingerprints](#exact-decimal-time-bounds) and used the same 139 small charts, 16 large charts and 40 synthetic inputs for both builds. The 8,702,284-byte source was unavailable to both. The benchmark includes no mod charts.
+
+The 155 complete native archives shrank by **73,167 bytes (11.764%)**. Across 4,580,658 records that is **1.0862 → 0.9585 bits per record**, counting every header, checksum, index and footer. This ratio divides total bits by total notes. The largest repetitive charts carry more weight. Only 15 charts shrank, by 388 to 11,752 bytes each. The other 140 and all 40 original synthetic files stayed byte-identical.
+
+In 23 of 206 real blocks only the timestamp representation changed. The other four stored streams matched byte for byte. The complete ID 24 packets saved 73,162 bytes. The compressed manifests saved five more (54,739 → 54,734). The new timestamp streams contain one physical residual per row, including zeros. In these blocks, 1,250,314 rows took 5,965,522 → 7,678,724 bytes **before** entropy coding. The extra bytes let repeated sequences line up. The encoder can hold up to 1 MiB of aligned data per worker in addition to the original directory, compressor workspace and the [offset comparison](AUTOMATIC.md#counting-the-compressed-offsets). This comparison groups earlier refinements and does not search every mixed layout.
+
+We discarded a version using raw LZMA2 on every eligible column. It reached 548,433 real bytes but slowed verified opening on the 9,593- and 12,456-row charts by 3.04% and 5.20% in 96 paired trials against main. Using Zstandard level 19 below 64 KiB cost 364 bytes across the two files and measured +1.10% and −0.19% respectively. The other 153 outputs matched the first version. We chose the threshold on this sample.
+
+Both native builds used GCC 14.2, C++17, `-O3`, zlib 1.3.1 and Zstandard 1.5.7 on shared Linux. Packing times are sums of per-chart median process CPU seconds over four alternating single-worker CLI pairs. Each pair used the same CPU. The three large synthetic text cases ran on separate cores. The playback harness linked both decoders to the same reader and alternated their order using each build's own archives. After two warm-up pairs we timed 12 pairs of fresh, fully verified opens with the OS cache available, then 100,000 `visit_note` calls per open at identical positions (`mt19937_64`, seed 437, modulo note count). Open times sum per-chart median thread CPU times. Position times take the median across per-chart medians.
+
+| Native sample | Complete bytes | Pack CPU (s) | Verified open (ms) | Resident position (ns) |
+|---|---:|---:|---:|---:|
+| 155 real | 621,964 → 548,797 | 40.270 → 44.650 | 1,226.821 → 1,213.084 | 61.210 → 60.861 |
+| 15 changed, included above | 263,549 → 190,382 | 15.809 → 19.111 | 478.010 → 478.109 | 115.320 → 97.798 |
+| 40 synthetic | 16,235,781 → 16,235,781 | 53.602 → 54.404 | 916.415 → 924.796 | 121.364 → 122.929 |
+
+Real packing used **10.88% more CPU** overall and 20.89% more on the 15 changed files. Elapsed CLI time rose from 43.386 to 48.508 s on the real sample. The Python writer produced 622,001 → 548,831 real bytes and 16,236,020 bytes in both synthetic runs. The same 15 files shrank. Neither writer grew any file in the sample.
+
+We found no consistent speedup in verified opening. On the real sample it fell 1.12% in the table and rose 0.92% in a repeat with 24 pairs in reverse input order (960.927 → 969.795 ms). One unchanged 400,054-row file accounted for 10.692 ms of that increase. Real resident access measured 50.350 → 50.148 ns in the repeat. Synthetic opening and lookup were slower in both runs, by 0.21% and 3.34% in the repeat. Host load varied between runs. The position lookup code did not change.
+
+On the 15 changed charts, 36 additional pairs gave 412.152 → 407.144 ms for verification and 79.380 → 71.570 ns per position. Six alternating process pairs using the standalone readers with four timed opens each gave 471.863 → 460.078 ms and 74.680 → 73.218 ns. One 172,973-row chart regressed from 33.164 to 40.963 ms in the initial run. The same comparison gave 36.172 → 36.636 ms in the 36-pair run and 43.829 → 43.208 ms in separate processes. Cache storage was identical at 144,847,312 real and 110,940,033 synthetic bytes.
+
+Three additional [fractional chord fixtures](../tests/test_automatic.py) cover exact high-precision timestamps, backwards steps and a duplicate across empty sections. In 36 paired runs, `(9203, 32)` used Zstandard and shrank from 2,196 to 2,105 bytes (2.737 → 2.606 ms, 69.264 → 73.378 ns). `(18145, 40)` used LZMA2 and shrank from 3,243 to 2,871 bytes (4.769 → 4.671 ms, 67.243 → 66.172 ns). `(9203, 12)` rejected the larger packet and kept all 4,447 bytes (3.316 → 3.597 ms, 102.617 → 91.174 ns).
+
+We checked source metadata, section membership and every ordered note with both writers and independently validated the native files. Both native readers agreed on the old and new record streams. One and four workers produced identical bytes on each build. Both readers matched the sequential section and JSON at every one of the 8,335,713 shuffled ordinals across 284 candidate blocks without a miss or another decode. [O(1) lookup](AUTOMATIC.md#looking-up-individual-notes) requires the ordinal index, decoded blocks and summaries in memory. Full verification remains linear.
+
 ## Section headers in the GHXD manifest
 
 Against [main after PR 22](https://github.com/deatuamae67-crypto/GHX---Gods-Hand-Extreme-Chart/commit/f7576714d8f5963d9363d7b72ac5e5060ee6083a), the [additional DEFLATE trial](AUTOMATIC.md#metadata-compatibility) saved **1,343 bytes (0.206%)** on complete native files. The 54 smaller archives retained byte-identical physical blocks, offsets and expanded manifests. The other 102 files were identical throughout. Stored manifest payloads went from 57,517 to 56,174 bytes. A separate comparison of the Python writers went from 651,580 to 650,250 bytes, with 56 smaller files and 100 identical files.

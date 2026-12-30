@@ -345,6 +345,7 @@ def _automatic(raw, *, prior=None):
         direct = shorter(direct, 21, b"\0" + compact(raw))
 
     best = None
+    aligned_time = []
     if len(raw) >= 48 and len(direct[1]) > len(raw) // 16384:
         data = ghx_columns.transform(raw)
         if len(data) <= MAX_BLOCK:
@@ -372,7 +373,8 @@ def _automatic(raw, *, prior=None):
                     best = shorter(best, 21, b"\1" + prefix + compact(data, preset=3))
                 if len(raw) <= AUTO_BLOCK and rows <= 131072 and len(best[1]) > 96:
                     directory = ghx_binary.encode(raw, data, column, patched=True, quick=True,
-                                                  refine_time=refine_time, refine_lane=refine_lane)
+                                                  refine_time=refine_time, refine_lane=refine_lane,
+                                                  aligned_time=aligned_time)
                     binary = ghx_binary.compact_directory(directory)
             # Preserve the level-19 trial if the original directory lost.
             # Compare the refined directory against the strongest challenger.
@@ -393,6 +395,23 @@ def _automatic(raw, *, prior=None):
                              zlib.compress(body, 9))
     if best and len(best[1]) + len(best[1]) // 50 < len(direct[1]):
         if decompress(*best, len(raw)) == raw:
+            # Reuse the four other streams. Keep short columns on a fast
+            # decoder and charge LZMA2 a margin on the complete directory.
+            if best[0] == 24 and aligned_time:
+                length = len(aligned_time[0])
+                if length < 64 << 10 and zstd is not None:
+                    codec, packed = 7, zstandard(aligned_time[0], 19)
+                else:
+                    codec, packed = 21, compact(aligned_time[0], preset=6 | lzma.PRESET_EXTREME)
+                if len(packed) < length:
+                    candidate = ghx_binary.compact_directory(directory, time_packet=(codec, length, packed))
+                    margin = len(candidate) // 20 if codec == 21 else 0
+                    if len(candidate) + margin < len(best[1]):
+                        if decompress(24, candidate, len(raw)) != raw:
+                            fail("aligned time refinement mismatch")
+                        if prior is not None:
+                            prior.append(best[1])
+                        return 24, candidate
             # Refine only a verified winner, after all earlier decisions.
             if (best[0] == 8 and 16 << 10 < len(data) <= 1 << 20 and
                     256 <= len(best[1]) < len(data) // 32):
@@ -971,17 +990,17 @@ def pack(source, destination, profile="auto", block_size=None, indexed=None,
                     # adjacent identical packets paired for the native cache.
                     if final:
                         last_frame = frame(stored)
-                        if prior and prior[0] == previous_packet:
+                        if prior and (codec, prior[0]) == previous_packet:
                             paired_frame = frame(prior[0])
                     else:
-                        previous_packet = prior[0] if prior else None
+                        previous_packet = (codec, prior[0]) if prior else None
                         # One BLK1 header and payload per physical frame.
                         # Only a different prior payload needs extra space.
-                        old_size = len(previous_packet) if prior else 0
+                        old_size = len(prior[0]) if prior else 0
                         tail.write(struct.pack("<I", old_size))
                         tail.writelines(frame(stored))
                         if prior:
-                            tail.write(previous_packet)
+                            tail.write(prior[0])
                         prior_bytes += BLOCK.size + (old_size or len(stored))
                         refined_bytes += BLOCK.size + len(stored)
                 if indexed:

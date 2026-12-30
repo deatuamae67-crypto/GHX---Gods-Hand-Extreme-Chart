@@ -125,6 +125,24 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         path=Path(tmp)/"forced.ghx"
         check_tap_columns(path, run)
+        # Force every whole-byte width, including a partial final chunk.
+        # Rebuild the directory around malformed streams so the outer
+        # extents and checksum cannot mask an inner length error.
+        for stride in range(1,9):
+            value=min(10**18,(1<<(8*stride-1))-1)
+            values=[-value,0,value]*43
+            data=make_rows([str(x).encode() for x in values])
+            numeric=bytearray([0,0,0,0,1])
+            for i,x in enumerate(values):
+                if i%128==0:numeric.append(8*stride)
+                numeric.extend(ghx_columns.signed(x).to_bytes(stride,"little"))
+            for column,ok in ((numeric,True),(numeric[:-1],False),(numeric+b"\0",False)):
+                packet=ghx_binary.compact_directory(forced(data,column))
+                path.write_bytes(archive([(24,data,packet,len(values))]))
+                if ok:
+                    assert run("records",path)==ghx.decompress(24,packet,len(data))==data
+                else:
+                    run("validate",path,ok=False)
         cases=codecs(raw)+[(20,force_context(raw)),(21,b"\0"+ghx_lzma.encode(raw)),(21,b"\1"+struct.pack("<I",len(ghx_columns.transform(raw)))+ghx_lzma.encode(ghx_columns.transform(raw))),(22,force_lzma(raw))]
         for codec,packed in cases:
             path.write_bytes(archive([(codec,raw,packed,500)]))

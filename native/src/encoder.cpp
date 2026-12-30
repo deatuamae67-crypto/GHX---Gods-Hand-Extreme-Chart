@@ -393,7 +393,8 @@ S patched_chunk(const std::vector<U>& values,std::size_t start,std::size_t count
     check(out.size()==best_cost,"patch cost mismatch");
     return out;
 }
-std::vector<S> binary_candidates(const std::vector<V>& tokens,bool patched=false,unsigned field=0) {
+std::vector<S> binary_candidates(const std::vector<V>& tokens,bool patched=false,unsigned field=0,
+                                 S* aligned_time=nullptr) {
     constexpr I limit=1000000000000000000LL;
     std::vector<I> values;
     std::vector<unsigned> scales;
@@ -441,6 +442,29 @@ std::vector<S> binary_candidates(const std::vector<V>& tokens,bool patched=false
         for(auto v:values) {
             residuals.push_back(order==3?(U(v)^U(prev)):zig(v-(order==0?0:order==1?prev:prev+gap)));
             gap=v-prev;prev=v;
+        }
+        // Keep the normal search unchanged. A whole-byte stride can expose
+        // matches hidden by changing bit widths or separate byte planes.
+        // The first chunk may need extra bytes for the absolute timestamp.
+        if(aligned_time && large && field==1 && scale && order==1){
+            const auto middle=residuals.begin()+128;
+            auto width=(bit_width(*std::max_element(middle,residuals.end()))+7)/8;
+            auto first=std::max(width,(bit_width(*std::max_element(residuals.begin(),middle))+7)/8);
+            if(width>=2){
+                S out;
+                for(auto b:{scale,style,order,0u})out.push_back(char(b));
+                var(out,factor);out+=extra;
+                const auto size=out.size()+(values.size()+127)/128+128*first+(values.size()-128)*width;
+                if(size<=(1u<<20)){
+                    out.reserve(size);
+                    for(std::size_t j=0;j<residuals.size();++j){
+                        auto bytes=j<128?first:width;
+                        if(j%128==0)out.push_back(char(bytes*8));
+                        le(out,residuals[j],bytes);
+                    }
+                    *aligned_time=std::move(out);
+                }
+            }
         }
         for(unsigned method=0;method<(patched?4u:3u);++method) {
             // Keep packed residuals and byte planes. A patched decimal
@@ -651,7 +675,7 @@ S best_preset(V data,std::size_t upper) {
     }
     return best;
 }
-S compact_directory(V data,bool preset=false) {
+S compact_directory(V data,bool preset=false,const EncodedBlock* time_packet=nullptr,std::size_t time_size=0) {
     std::size_t p=0;
     auto byte=[&](){check(p<data.size(),"truncated source directory");return unsigned(static_cast<unsigned char>(data[p++]));};
     auto get=[&](){U n=0;for(unsigned i=0;i<10;++i){auto b=byte();check(i<9 || b<=1,"directory integer overflow");n|=U(b&127)<<(7*i);
@@ -666,6 +690,10 @@ S compact_directory(V data,bool preset=false) {
     for(unsigned i=0;i<5;++i){
         auto e=entries[i];check(e.stored<=data.size()-p,"truncated source stream");
         V payload=data.substr(p,static_cast<std::size_t>(e.stored));p+=static_cast<std::size_t>(e.stored);
+        if(i==1 && time_packet){
+            payload=time_packet->payload;
+            e={1,time_packet->codec,time_size,payload.size()};
+        }
         S replacement;
         if(preset && e.codec!=20 && e.codec!=21 && e.stored>5 && e.n<=262144){
             auto raw=decode_block(e.codec,payload,static_cast<std::size_t>(e.n));
@@ -709,6 +737,7 @@ EncodedBlock auto_column(V data) {
 }
 struct AutomaticSearch {
     std::size_t lane_savings=0;
+    S aligned_time;
 };
 S binary_encode(V raw,V filtered,unsigned max_mode=1,bool high=false,bool compact=false,bool patched=false,AutomaticSearch* quick=nullptr) {
     auto choose_high=[&](V input,CompressionProfile profile,bool advanced){
@@ -741,7 +770,8 @@ S binary_encode(V raw,V filtered,unsigned max_mode=1,bool high=false,bool compac
         unsigned mode=0;U length=n;
         if(i>=1 && i<=3) {
             V selected=data;
-            auto candidates=binary_candidates(tokens[i-1],patched,quick?i:0);
+            auto candidates=binary_candidates(tokens[i-1],patched,quick?i:0,
+                                              quick && i==1?&quick->aligned_time:nullptr);
             std::stable_sort(candidates.begin(),candidates.end(),[](const S& a,const S& b){return a.size()<b.size();});
             // Test the four smallest transformed streams and a byte-plane candidate.
             bool plane=false,patch_seen=false;
@@ -766,6 +796,8 @@ S binary_encode(V raw,V filtered,unsigned max_mode=1,bool high=false,bool compac
                         best={21,std::move(compacted)};
                 }
             }
+            if(quick && i==1 && (mode!=1 || (best.codec!=7 && best.codec!=21) || best.payload.size()<1024))
+                quick->aligned_time.clear();
             // One deeper match search for short or highly repetitive lanes.
             // Skip long, noisy streams where the search is expensive.
             if(quick && i==2 && length<=(256u<<10) && best.payload.size()>=32 &&
@@ -1053,7 +1085,8 @@ EncodedBlock detail::automatic_block(V raw,S* prior) {
     check(!raw.empty() && raw.size()<=max_block,"invalid raw block size");
     if(prior)prior->clear();
     EncodedBlock direct{0,S(raw)},columns{};
-    S filtered;
+    S filtered,directory;
+    AutomaticSearch search;
     auto offer=[](EncodedBlock& best,unsigned codec,S bytes) {
         if(!bytes.empty() && (best.payload.empty() || bytes.size()<best.payload.size()))
             best={codec,std::move(bytes)};
@@ -1077,7 +1110,6 @@ EncodedBlock detail::automatic_block(V raw,S* prior) {
             frame(8,zstd(data,9));
             if(small)frame(4,deflate_bytes(data,9));
             const auto rows=read32(data,0);
-            AutomaticSearch search;
             S binary;
             auto prefer_binary=[&](std::size_t n){
                 const auto margin=rows>4096 && columns.codec!=21?n/20:0;
@@ -1092,8 +1124,11 @@ EncodedBlock detail::automatic_block(V raw,S* prior) {
                 }
                 // Bound token storage and avoid expanding a winning
                 // Zstandard stream into binary columns for marginal gains.
-                if(raw.size()<=(2u<<20) && rows<=131072 && columns.payload.size()>96)
-                    binary=compact_directory(binary_encode(raw,data,1,false,false,true,&search));
+                if(raw.size()<=(2u<<20) && rows<=131072 && columns.payload.size()>96){
+                    auto original=binary_encode(raw,data,1,false,false,true,&search);
+                    binary=compact_directory(original);
+                    if(!search.aligned_time.empty())directory=std::move(original);
+                }
             }
             // Preserve the original level-19 budget. A lane improvement must
             // not suppress a whole-column trial that would have run before.
@@ -1116,6 +1151,23 @@ EncodedBlock detail::automatic_block(V raw,S* prior) {
         offer(direct,35,dictionary_records(raw,true));
     if(!columns.payload.empty() && columns.payload.size()+columns.payload.size()/50<direct.payload.size()){
         if(decode_block(columns.codec,columns.payload,raw.size())==raw){
+            // Only refine an existing ID 24 winner. Keep short columns on
+            // Zstandard and charge LZMA2 a margin on the full directory.
+            if(columns.codec==24 && !search.aligned_time.empty()){
+                const auto length=search.aligned_time.size();
+                auto packet=length<(64u<<10)
+                    ? EncodedBlock{7,zstd(search.aligned_time,19)}
+                    : EncodedBlock{21,raw_lzma(search.aligned_time,6u|LZMA_PRESET_EXTREME,0,0,0)};
+                if(!packet.payload.empty() && packet.payload.size()<length){
+                    auto candidate=compact_directory(directory,false,&packet,length);
+                    const auto margin=packet.codec==21?candidate.size()/20:0;
+                    if(candidate.size()+margin<columns.payload.size()){
+                        check(decode_block(24,candidate,raw.size())==raw,"aligned time refinement mismatch");
+                        if(prior)*prior=std::move(columns.payload);
+                        return {24,std::move(candidate)};
+                    }
+                }
+            }
             if(!filtered.empty()){
                 auto frame=zstd(filtered,22);
                 if(!frame.empty() && 4+frame.size()<columns.payload.size()){

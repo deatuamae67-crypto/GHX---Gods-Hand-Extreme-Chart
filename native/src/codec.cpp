@@ -690,6 +690,10 @@ S binary_numeric(V data,U rows,bool patched=false) {
         check(width<=((method==0 || method==3)?64u:method==1?63u:8u),"invalid binary width");
         auto patches=method==3?unpatch(c,n,width):std::vector<U>{};
         V planes=method==2?c.take(static_cast<std::size_t>(n*width)):V{};
+        // A whole-byte packed chunk has no padding. Check its complete
+        // extent once and read one little-endian residual per record.
+        const unsigned stride=method==0 && width%8==0?width/8:0;
+        V words=stride?c.take(static_cast<std::size_t>(n*stride)):V{};
         unsigned acc=0,used=0;
         auto bit=[&]() {
             if(!used) {acc=c.byte();used=8;}
@@ -707,7 +711,11 @@ S binary_numeric(V data,U rows,bool patched=false) {
         };
         for(U j=0;j<n;++j) {
             U residual=0;
-            if(method==3)residual=patches[static_cast<std::size_t>(j)];
+            if(stride){
+                auto p=words.data()+j*stride;
+                for(unsigned b=0;b<stride;++b)
+                    residual|=U(static_cast<unsigned char>(p[b]))<<(8*b);
+            }else if(method==3)residual=patches[static_cast<std::size_t>(j)];
             else if(method==0) residual=read_bits(width);
             else if(method==2) {
                 for(unsigned b=0;b<width;++b) residual|=U(static_cast<unsigned char>(planes[b*n+j]))<<(8*b);

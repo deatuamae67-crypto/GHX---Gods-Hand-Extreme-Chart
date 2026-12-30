@@ -14,8 +14,9 @@ import ghx
 import ghx_edit
 import validate_ghx
 from native_conformance import rows as fixture_rows
-from test_automatic import (TAP_CASES, bound_offset_chart, check_bound_envelopes, final_frame_chart,
-                            irregular_taps, offset_chart, sparse_chords, two_block_size)
+from test_automatic import (FRACTIONAL_CASES, TAP_CASES, bound_offset_chart, check_bound_envelopes,
+                            final_frame_chart, fractional_chords, irregular_taps, offset_chart,
+                            sparse_chords, two_block_size)
 from test_ieee import exact_tokens, make_rows, forced as force_ieee
 import ghx_ieee
 import ghx_entropy
@@ -201,6 +202,18 @@ def main():
             assert len(reader.offsets)==1 and reader.block_payload(0)[0]==8
         assert ghx.verify(packed_sparse,sparse)==len(chords)
         assert validate_ghx.validate(packed_sparse)["actual_notes"]==len(chords)
+        # Compare every original section and decimal token across readers,
+        # including a duplicate on opposite sides of empty sections.
+        for rows,period in FRACTIONAL_CASES:
+            chords_path=root/f"fractional-{period}.json"
+            target=chords_path.with_suffix(".ghx")
+            chords_path.write_text(fractional_chords(rows,period),encoding="utf-8")
+            run("pack",chords_path,target)
+            assert ghx.verify(target,chords_path)==validate_ghx.validate(target)["actual_notes"]==rows
+            with ghx.Reader(target) as reader:
+                codec,n,size,_,packet=reader.block_payload(0)
+                assert (codec,n)==(24,rows)
+                assert run("records",target)==ghx.decompress(codec,packet,size)
         # Exercise both outcomes of the extra trial on Zstandard 1.5.7.
         # Other library versions may produce different frames.
         for rows,period in TAP_CASES:

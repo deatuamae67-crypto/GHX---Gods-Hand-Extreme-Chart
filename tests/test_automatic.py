@@ -40,6 +40,28 @@ def irregular_taps(count, period):
         yield [12 * (1 + i // 4) + 11 * delta, (i + delta) % 4, 0]
 
 
+FRACTIONAL_CASES = ((9203, 32), (9203, 12), (18145, 40))
+
+
+def fractional_chords(count, period):
+    """Keep decimal spellings beyond binary64 precision, including trailing zeros."""
+    rng = random.Random(437)
+    value = 27182818284590452
+    notes = []
+    for i in range(count):
+        if i % 4 == 0:
+            value += 123456789012 + (rng.randrange(10**10) if i % period == 0 else i % 3)
+        if i % 4096 == 4095:
+            value -= 10**12
+        whole, fraction = divmod(value, 10**10)
+        notes.append(f"[{whole}.{fraction:010},{i % 4},0]")
+    split = len(notes) // 3
+    notes[split] = notes[split - 1]
+    return ('{"song":{"song":"test","bpm":120,"notes":[{"sectionNotes":[' +
+            ",".join(notes[:split]) + ']},{},{"sectionNotes":[]},{"mustHitSection":true,"sectionNotes":[' +
+            ",".join(notes[split:]) + ']}]}}')
+
+
 def offset_chart(period):
     """Fill the first automatic block to within two bytes of its target."""
     rng = random.Random(437)
@@ -295,6 +317,75 @@ class AutomaticTests(unittest.TestCase):
         for candidate in ghx_binary.numeric_candidates(tokens, patched=True, field=1):
             self.assertEqual(ghx_binary.expand_numeric(candidate, len(tokens), True),
                              b"".join(bytes([13, len(t)]) + t for t in tokens))
+
+    def test_fractional_delta_widths_and_limits(self):
+        def trial(tokens):
+            aligned = []
+            list(ghx_binary.numeric_candidates(tokens, patched=True, field=1, aligned_time=aligned))
+            return aligned
+
+        # A wider first chunk, scale changes, an out-of-order final record
+        # and a one-record tail. The last delta determines the shared width.
+        tokens = [b"1000000.1", b"1000000.10", b"1000000.11", b"1000000"] * 1024
+        self.assertFalse(trial(tokens))
+        self.assertFalse(trial(tokens + [tokens[0]]))
+        tokens.append(b"999000.99")
+        aligned, = trial(tokens)
+        self.assertEqual(aligned[:5], bytes([2, 2, 1, 0, 1]))
+        start = 5 + (len(tokens) + 1) // 2
+        self.assertEqual(aligned[start], 32)
+        self.assertEqual(aligned[start + 1 + 128 * 4], 24)
+        self.assertEqual(aligned[-4], 24)
+        expected = b"".join(bytes([13, len(t)]) + t for t in tokens)
+        self.assertEqual(ghx_binary.expand_numeric(aligned, len(tokens), True), expected)
+        for bad in (aligned[:-1], aligned + b"\0"):
+            with self.assertRaises(ValueError):
+                ghx_binary.expand_numeric(bad, len(tokens), True)
+        # Eight bytes per row would already fill the budget without headers.
+        self.assertFalse(trial([b"0.1", b"99999999999999999.9"] * 65536))
+
+    @unittest.skipIf(ghx.zstd is None, "optional Zstandard module")
+    def test_fractional_time_competes_after_directory_selection(self):
+        encode = ghx_binary.encode
+
+        def without_alignment(*args, **kwargs):
+            kwargs.pop("aligned_time")
+            return encode(*args, **kwargs)
+
+        # Library versions can change the winning packet. Check the trial
+        # itself and compare against the best local unaligned directory.
+        trials = set()
+        for rows, period in FRACTIONAL_CASES:
+            self.source.write_text(fractional_chords(rows, period), encoding="utf-8")
+            ghx.pack(self.source, self.output)
+            self.assertEqual(ghx.verify(self.output, self.source), rows)
+            with ghx.Reader(self.output) as reader:
+                codec, count, size, _, stored = reader.block_payload(0)
+                self.assertEqual((codec, count), (24, rows))
+                raw = validate_ghx.decode(codec, stored, size)
+            with patch.object(ghx_binary, "encode", side_effect=without_alignment):
+                old_codec, old = ghx._automatic(raw)
+            prior = []
+            compact = ghx_binary.compact_directory
+            with patch.object(ghx_binary, "compact_directory", wraps=compact) as calls:
+                self.assertEqual(ghx._automatic(raw, prior=prior), (old_codec, stored))
+            replaced = [c for c in calls.call_args_list if "time_packet" in c.kwargs]
+            self.assertEqual(len(replaced), 1)
+            trial, = replaced
+            sub, length, _ = trial.kwargs["time_packet"]
+            self.assertEqual(sub, 7 if length < 64 << 10 else 21)
+            trials.add(sub)
+            candidate = compact(*trial.args, **trial.kwargs)
+            self.assertEqual(validate_ghx.decode(codec, candidate, size), raw)
+            margin = len(candidate) // 20 if sub == 21 else 0
+            if len(candidate) + margin < len(old):
+                self.assertEqual(stored, candidate)
+                self.assertEqual(prior, [old])
+                self.assertEqual(validate_ghx.decode(old_codec, old, size), raw)
+            else:
+                self.assertEqual(stored, old)
+                self.assertFalse(prior)
+        self.assertEqual(trials, {7, 21})
 
     def _record_search(self, raw):
         # Record the high-effort input sizes without fixing a library-specific
