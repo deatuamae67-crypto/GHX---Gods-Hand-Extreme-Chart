@@ -24,6 +24,11 @@ def bits(values,width):
 def unbits(cursor,count,width):
     if not 0<=width<=64:raise ValueError("invalid bit width")
     data=cursor.take((count*width+7)//8)
+    if width and width % 8 == 0:
+        stride = width // 8
+        for i in range(0, len(data), stride):
+            yield int.from_bytes(data[i:i+stride], "little")
+        return
     acc=used=p=0
     mask=(1<<width)-1
     for _ in range(count):
@@ -71,7 +76,7 @@ def unpatch(cur,count,width):
     return values
 
 
-def numeric_candidates(tokens,patched=False,*,field=0):
+def numeric_candidates(tokens,patched=False,*,field=0,aligned_time=None):
     parsed=[c.fixed_token(t) for t in tokens]
     if any(v is None for v in parsed):return
     scale=max(s for s,n in parsed)
@@ -101,6 +106,37 @@ def numeric_candidates(tokens,patched=False,*,field=0):
             if order==3:r=(v&MASK)^(prev&MASK)
             else:r=c.signed(v-(0 if order==0 else prev if order==1 else prev+gap))
             res.append(r);gap=v-prev;prev=v
+        # A fixed whole-byte stride exposes matches across chunk boundaries.
+        # The absolute start can widen the first chunk independently.
+        if aligned_time is not None and large and field == 1 and scale and order == 1:
+            width = (max(res[CHUNK:]).bit_length() + 7) // 8
+            first = max(width, (max(res[:CHUNK]).bit_length() + 7) // 8)
+            aligned = bytearray([scale, style, order, 0])
+            c.put(aligned, factor)
+            aligned += extra
+            chunks = (len(res) + CHUNK - 1) // CHUNK
+            size = len(aligned) + chunks + first * CHUNK + (len(res) - CHUNK) * width
+            if width >= 2 and size <= 1 << 20:
+                # One large gap can pad almost every row. On short streams
+                # keep a second layout only from the first narrower chunk.
+                local = None
+                for i in range(0, len(res), CHUNK):
+                    chunk = res[i:i+CHUNK]
+                    stride = width if i else first
+                    if size < 64 << 10:
+                        narrow = max(1, (max(chunk).bit_length() + 7) // 8)
+                        if local is None and narrow < stride:
+                            local = aligned.copy()
+                        if local is not None:
+                            local.append(8 * narrow)
+                            for x in chunk:
+                                local.extend(x.to_bytes(narrow, "little"))
+                    aligned.append(8 * stride)
+                    for x in chunk:
+                        aligned.extend(x.to_bytes(stride, "little"))
+                aligned_time.append(bytes(aligned))
+                if local is not None:
+                    aligned_time.append(bytes(local))
         for method in range(4 if patched else 3):
             if field and (method == 1 or (method == 3 and (large or field != 1))):
                 continue
@@ -209,7 +245,7 @@ def expand_numeric(data,count,patched=False):
 
 
 def encode(raw,filtered,choose,ieee_candidates=None,entropy_candidates=None,patched=False,*,quick=False,
-           refine_time=None,refine_lane=None):
+           refine_time=None,refine_lane=None,aligned_time=None):
     count,*sizes=c.HEAD.unpack_from(filtered)
     tokens=[[] for _ in range(3)]
     p=0
@@ -225,7 +261,8 @@ def encode(raw,filtered,choose,ieee_candidates=None,entropy_candidates=None,patc
         if 1<=i<=3:
             # Try all transforms, but compress only the four shortest plus
             # the best byte-plane candidate; retain original column fallback.
-            candidates=sorted(numeric_candidates(tokens[i-1],patched,field=i if quick else 0),key=len)
+            candidates=sorted(numeric_candidates(tokens[i-1],patched,field=i if quick else 0,
+                                                  aligned_time=aligned_time),key=len)
             # In quick mode the candidate generator already limits the search.
             selected=candidates[:] if quick else candidates[:4]
             plane=next((x for x in candidates if x[3]==2),None)
@@ -251,6 +288,8 @@ def encode(raw,filtered,choose,ieee_candidates=None,entropy_candidates=None,patc
         mode,codec,data,packed=best
         if i==1 and refine_time is not None:
             codec,packed=refine_time(data,codec,packed)
+        if i == 1 and aligned_time and (mode != 1 or codec not in (7, 21) or len(packed) < 1024):
+            aligned_time.clear()
         if i==2 and refine_lane is not None:
             codec,packed=refine_lane(data,codec,packed)
         head.extend((mode,codec));c.put(head,len(data));c.put(head,len(packed))
@@ -258,17 +297,29 @@ def encode(raw,filtered,choose,ieee_candidates=None,entropy_candidates=None,patc
     return bytes(head+body)
 
 
-def compact_directory(data):
-    """Reframe an existing binary directory without re-encoding its streams."""
+def compact_directory(data, *, time_packet=None):
+    """Reframe a binary directory, optionally replacing just the timestamp stream."""
     cur=c.Cursor(data);head=bytearray();count=cur.var();c.put(head,count)
     for i in range(5):
         mode,codec=cur.take(2);n=cur.var();stored=cur.var()
         if mode>3 or codec>31 or not 0<stored<=n<=LIMIT:
             raise ValueError("invalid source directory")
+        if i == 0:
+            sections = stored
+        if i == 1 and time_packet is not None:
+            old_size = stored
+            codec, n, packet = time_packet
+            mode, stored = 1, len(packet)
+            if codec not in (7, 21) or not 0 < stored < n <= LIMIT:
+                raise ValueError("invalid replacement timestamp extent")
         same=n==stored
         head.append(mode<<5|codec|(128 if same else 0))
         if i<4:c.put(head,stored)
         if not same:c.put(head,n)
+    if time_packet is not None:
+        head.extend(cur.take(sections))
+        cur.take(old_size)
+        head.extend(packet)
     return bytes(head)+cur.take(len(data)-cur.pos)
 
 

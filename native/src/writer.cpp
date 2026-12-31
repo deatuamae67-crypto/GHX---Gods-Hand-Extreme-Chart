@@ -249,7 +249,11 @@ public:
         check(!std::ferror(f_.get()),"page spool read failed");return got;
     }
 };
-// One sequential scratch stream for both layouts. Each entry holds the
+enum class FlatLayout { refined, prior, original_time };
+bool restore_prior(FlatLayout layout,V frame){
+    return layout==FlatLayout::prior || (layout==FlatLayout::original_time && frame[4]==24);
+}
+// One sequential scratch stream for all layouts. Each entry holds the
 // alternative payload length (zero for a shared frame), the refined BLK1
 // frame and, when present, just the alternative payload. Only its stored
 // length differs in the header. Nothing here changes the archive format.
@@ -257,7 +261,7 @@ struct FlatTail {
     static constexpr std::size_t header=52, length_at=16;
     S buffer;
     std::unique_ptr<Spool> disk;
-    U bytes=0,prior_bytes=0,refined_bytes=0;
+    U bytes=0,prior_bytes=0,refined_bytes=0,time_saved=0;
     void put(V data){
         check(data.size()<=std::numeric_limits<U>::max()-bytes,"flat suffix overflow");
         if(!disk && buffer.size()+data.size()>(2u<<20)){
@@ -272,11 +276,14 @@ struct FlatTail {
     void append(V frame,V alternative){
         put(alternative.empty()?V("\0\0\0\0",4):alternative.substr(length_at,4));
         put(frame);
-        if(!alternative.empty())put(alternative.substr(header));
+        if(!alternative.empty()){
+            put(alternative.substr(header));
+            if(frame[4]==24)time_saved+=alternative.size()-frame.size();
+        }
         prior_bytes+=alternative.empty()?frame.size():alternative.size();
         refined_bytes+=frame.size();
     }
-    template<class Write> void emit(bool prior,Write write){
+    template<class Write> void emit(FlatLayout layout,Write write){
         if(disk)disk->rewind();
         V memory=buffer;
         std::array<char,65536> buf;
@@ -307,7 +314,7 @@ struct FlatTail {
             auto frame=entry.substr(4);
             auto old=length(entry),refined=length(frame.substr(length_at));
             check(refined && refined<=max_block && old<=max_block,"invalid flat payload length");
-            const bool replace=prior && old;
+            const bool replace=old && restore_prior(layout,frame);
             if(replace){
                 write(frame.substr(0,length_at));
                 write(entry.substr(0,4));
@@ -317,11 +324,13 @@ struct FlatTail {
             transfer(old,replace);
             emitted+=header+(replace?old:refined);
         }
-        check(emitted==(prior?prior_bytes:refined_bytes),"flat suffix size mismatch");
+        const auto expected=layout==FlatLayout::prior?prior_bytes:
+            refined_bytes+(layout==FlatLayout::original_time?time_saved:0);
+        check(emitted==expected,"flat suffix size mismatch");
     }
 };
 struct FlatChoice {
-    S prior_offsets;
+    S prior_offsets,mixed_offsets;
     FlatTail tail;
     S last,last_prior;
     bool paired=false;
@@ -806,12 +815,22 @@ struct Writer::Impl {
         }
         auto offset=position;
         if(choice){
+            const bool earlier_time=choice->tail.time_saved!=0;
             choice->stage(std::move(result.bytes),std::move(result.prior));
-            check(choice->tail.prior_bytes<=std::numeric_limits<U>::max()-position,"flat offset overflow");
+            const auto& tail=choice->tail;
+            check(tail.prior_bytes<=std::numeric_limits<U>::max()-position,"flat offset overflow");
+            offset+=tail.refined_bytes;
+            // Until both codecs have shifted an offset, the ID 8-only
+            // layout shares its prefix with one of the two existing tables.
+            if(tail.time_saved && tail.time_saved<tail.prior_bytes-tail.refined_bytes){
+                auto& mixed=choice->mixed_offsets;
+                if(mixed.empty())mixed=earlier_time?choice->prior_offsets:offsets;
+                mixed+=',';
+                mixed+=std::to_string(offset+tail.time_saved);
+            }
             auto& previous=choice->prior_offsets;
             if(!previous.empty())previous+=',';
-            previous+=std::to_string(position+choice->tail.prior_bytes);
-            offset+=choice->tail.refined_bytes;
+            previous+=std::to_string(position+tail.prior_bytes);
         }
         if(!offsets.empty()) append_bounded(offsets,",");
         append_bounded(offsets,std::to_string(offset));
@@ -1007,24 +1026,19 @@ U Writer::finish(V skeleton) {
             p.write(footer);p.out.flush();check(bool(p.out),"archive flush failed");
             p.finished=true;return p.total;
         }
-        S meta="{\"chart\":";
-        append_bounded(meta,skeleton);
-        append_bounded(meta,",\"blocks\":[");
-        const auto offset_start=meta.size();
-        append_bounded(meta,p.offsets);
-        append_bounded(meta,"],\"notes\":"+std::to_string(p.total));
-        if(p.options.indexed) {
-            append_bounded(meta,",\"temporal\":[");append_bounded(meta,p.index);append_bounded(meta,"]");
-        }
-        append_bounded(meta,"}");
-        S previous;
-        if(p.choice && p.choice->tail.prior_bytes-p.choice->tail.refined_bytes<meta.size() &&
-           p.choice->prior_offsets!=p.offsets &&
-           p.choice->prior_offsets.size()-p.offsets.size()<=limits::manifest_bytes()-meta.size()){
-            previous=meta;
-            previous.replace(offset_start,p.offsets.size(),p.choice->prior_offsets);
-        }
-        // The two offset tables can favor different spellings. Only the
+        auto metadata=[&](V offsets){
+            S meta="{\"chart\":";
+            append_bounded(meta,skeleton);
+            append_bounded(meta,",\"blocks\":[");
+            append_bounded(meta,offsets);
+            append_bounded(meta,"],\"notes\":"+std::to_string(p.total));
+            if(p.options.indexed) {
+                append_bounded(meta,",\"temporal\":[");append_bounded(meta,p.index);append_bounded(meta,"]");
+            }
+            append_bounded(meta,"}");
+            return meta;
+        };
+        // The offset tables can favor different spellings. Only the
         // generated temporal array changes, never the source skeleton.
         auto envelope=[&](S raw){
             S trial;
@@ -1044,28 +1058,36 @@ U Writer::finish(V skeleton) {
             }
             return best;
         };
+        auto meta=metadata(p.offsets);
+        const auto base_size=meta.size();
         auto stored=envelope(std::move(meta));
         if(p.choice){
             auto& choice=*p.choice;
-            bool use_prior=false;
-            const auto saved=choice.tail.prior_bytes-choice.tail.refined_bytes+
-                (choice.paired?choice.last_prior.size()-choice.last.size():0);
-            if(!previous.empty() && saved<stored.bytes.size()){
-                auto original=envelope(std::move(previous));
-                // Preserve the previous whole-file winner on a tie. Only
-                // an independent final saving used to break this tie.
-                const auto budget=stored.bytes.size()-saved;
+            auto selected=FlatLayout::refined;
+            U best_cost=stored.bytes.size();
+            auto consider=[&](FlatLayout layout,const S& table,U extra){
+                if(table.empty())return;
+                if(choice.paired && restore_prior(layout,choice.last))
+                    extra+=choice.last_prior.size()-choice.last.size();
+                if(extra>=best_cost || table==p.offsets ||
+                   table.size()-p.offsets.size()>limits::manifest_bytes()-base_size)return;
+                auto original=envelope(metadata(table));
+                // Preserve the previous tie rules. A mixed layout must win outright.
+                const auto budget=best_cost-extra;
                 const bool independent=!choice.last_prior.empty() && !choice.paired;
                 const bool prefer_original=original.plain_bounds!=stored.plain_bounds?
                     !original.plain_bounds:!independent;
                 if(original.bytes.size()<budget ||
-                   (original.bytes.size()==budget && prefer_original)){
+                   (original.bytes.size()==budget && layout==FlatLayout::prior && prefer_original)){
+                    best_cost=extra+original.bytes.size();
                     stored=std::move(original);
-                    use_prior=true;
-                    if(choice.paired)choice.last=std::move(choice.last_prior);
+                    selected=layout;
                 }
-            }
-            choice.tail.emit(use_prior,[&](V bytes){p.write(bytes);});
+            };
+            consider(FlatLayout::prior,choice.prior_offsets,choice.tail.prior_bytes-choice.tail.refined_bytes);
+            consider(FlatLayout::original_time,choice.mixed_offsets,choice.tail.time_saved);
+            if(choice.paired && restore_prior(selected,choice.last))choice.last=std::move(choice.last_prior);
+            choice.tail.emit(selected,[&](V bytes){p.write(bytes);});
             p.write(choice.last);
             p.choice.reset();
         }

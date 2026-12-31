@@ -1,4 +1,5 @@
 #include "ghx/encoder.hpp"
+#include "../src/automatic.hpp"
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -87,6 +88,14 @@ int main(int argc,char** argv) {
             auto tuned=ghx::encode_block(raw,ghx::CompressionProfile::absolute);
             if(tuned.payload.size()>previous.payload.size())throw std::runtime_error("absolute regression");
             write(argv[3],previous);write(argv[4],tuned);return 0;
+        }
+        if(argc==3 && std::string(argv[1])=="--automatic-sizes"){
+            std::ifstream in(argv[2],std::ios::binary);
+            if(!in)throw std::runtime_error("cannot open automatic fixture");
+            std::string raw(std::istreambuf_iterator<char>(in),{}),prior;
+            auto block=ghx::detail::automatic_block(raw,&prior);
+            std::cout<<block.codec<<" "<<block.payload.size()<<" "<<prior.size()<<"\n";
+            return 0;
         }
         if(argc==5 && std::string(argv[1])=="--encode"){
             std::ifstream in(argv[3],std::ios::binary);

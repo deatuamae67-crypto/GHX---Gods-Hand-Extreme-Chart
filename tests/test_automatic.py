@@ -40,6 +40,95 @@ def irregular_taps(count, period):
         yield [12 * (1 + i // 4) + 11 * delta, (i + delta) % 4, 0]
 
 
+FRACTIONAL_CASES = ((9203, 32), (9203, 12), (18145, 40))
+
+
+def fractional_notes(count, period):
+    """Keep decimal spellings beyond binary64 precision, including trailing zeros."""
+    rng = random.Random(437)
+    value = 27182818284590452
+    notes = []
+    for i in range(count):
+        if i % 4 == 0:
+            value += 123456789012 + (rng.randrange(10**10) if i % period == 0 else i % 3)
+        if i % 4096 == 4095:
+            value -= 10**12
+        whole, fraction = divmod(value, 10**10)
+        notes.append(f"[{whole}.{fraction:010},{i % 4},0]")
+    return notes
+
+
+def fractional_chart(notes):
+    split = len(notes) // 3
+    notes[split] = notes[split - 1]
+    return ('{"song":{"song":"test","bpm":120,"notes":[{"sectionNotes":[' +
+            ",".join(notes[:split]) + ']},{},{"sectionNotes":[]},{"mustHitSection":true,"sectionNotes":[' +
+            ",".join(notes[split:]) + ']}]}}')
+
+
+def fractional_cases():
+    for rows, period in FRACTIONAL_CASES:
+        yield str(period), rows, fractional_chart(fractional_notes(rows, period))
+
+    # Most deltas fit in two bytes. A backwards jump needs three and
+    # the first absolute timestamp needs four. Retain trailing zeroes.
+    rng = random.Random(437)
+    value = 9876543
+    notes = []
+    for i in range(9600):
+        value += 1500 + 7 * rng.randrange(17)
+        if i == 4800:
+            value -= 100000
+        whole, fraction = divmod(value, 100)
+        notes.append(f"[{whole}.{fraction:02},{i % 4},0]")
+    yield "gap", len(notes), fractional_chart(notes)
+
+
+def check_mixed_layouts(source, target, pack, packet_sizes):
+    # Two different refinements move the third offset. With Zstandard
+    # 1.5.7 the title can make the ID 8-only layout cheaper by 1 or 2 bytes.
+    times = fractional_notes(8051, 28)
+    taps = [json.dumps(row, separators=(",", ":")) for row in irregular_taps(13754, 24)]
+    width = sum(ghx.RECORD.size + len(note) for note in times)
+    tail = ["[21023,1,1]", "[21023,1,1]", "[3,1,0]"]
+    packets = {}
+    for label, blocks in (("[8,2009,3266] 0", (times, taps, tail)),
+                          ("[8,2009,3266] 12", (times, taps, tail)),
+                          ("[8,2009,3266]", (times, taps, tail)),
+                          ("test", (times, taps, tail)),
+                          ("[8,2009,3266] 0", (times, taps, taps)),
+                          ("[8,1265,3266] 0", (taps, times, times))):
+        source.write_text('{"song":{"song":' + json.dumps(label) + ',"bpm":120,"notes":[{"sectionNotes":[' +
+                          ",".join(note for block in blocks for note in block) + ']}]}}', encoding="utf-8")
+        target.unlink(missing_ok=True)
+        pack(source, target, width)
+        assert ghx.verify(target, source) == validate_ghx.validate(target)["actual_notes"] == sum(map(len, blocks))
+        with ghx.Reader(target) as reader:
+            assert len(reader.offsets) == 3
+            frames = [reader.block_payload(i) for i in range(3)]
+            paired = blocks[1] is blocks[2]
+            if paired:
+                assert frames[1] == frames[2]
+            for block, (codec, rows, size, _, stored) in zip(blocks[:2], frames):
+                assert codec == (24 if block is times else 8) and rows == len(block)
+                if codec not in packets:
+                    actual, small, old = packet_sizes(ghx.decompress(codec, stored, size))
+                    assert actual == codec
+                    packets[codec] = (small, old or small)
+
+            def cost(restore):
+                offsets = [ghx.HEADER.size]
+                for codec, *_ in frames[:2]:
+                    offsets.append(offsets[-1] + ghx.BLOCK.size + packets[codec][codec in restore])
+                last = offsets[2] - offsets[1] if paired else ghx.BLOCK.size + len(frames[2][4])
+                meta = dict(reader.manifest, blocks=offsets)
+                out = io.BytesIO()
+                ghx.write_manifest(out, ghx.encode_json(meta).encode(), True, dictionary=True)
+                return offsets[2] + last + out.tell()
+
+            assert target.stat().st_size == min(cost(()), cost((8, 24)), cost((24,)))
+
+
 def offset_chart(period):
     """Fill the first automatic block to within two bytes of its target."""
     rng = random.Random(437)
@@ -296,6 +385,106 @@ class AutomaticTests(unittest.TestCase):
             self.assertEqual(ghx_binary.expand_numeric(candidate, len(tokens), True),
                              b"".join(bytes([13, len(t)]) + t for t in tokens))
 
+    @staticmethod
+    def _aligned_trials(tokens):
+        aligned = []
+        list(ghx_binary.numeric_candidates(tokens, patched=True, field=1, aligned_time=aligned))
+        return aligned
+
+    def test_fractional_delta_widths_and_limits(self):
+        trial = self._aligned_trials
+        # A wider first chunk, scale changes, an out-of-order final record
+        # and a one-record tail. The last delta determines the shared width.
+        tokens = [b"1000000.1", b"1000000.10", b"1000000.11", b"1000000"] * 1024
+        self.assertFalse(trial(tokens))
+        self.assertFalse(trial(tokens + [tokens[0]]))
+        tokens.append(b"999000.99")
+        aligned, local = trial(tokens)
+        self.assertEqual(aligned[:5], bytes([2, 2, 1, 0, 1]))
+        start = 5 + (len(tokens) + 1) // 2
+        self.assertEqual(aligned[start], 32)
+        self.assertEqual(aligned[start + 1 + 128 * 4], 24)
+        self.assertEqual(aligned[-4], 24)
+        self.assertEqual(local[:start + 1 + 128 * 4], aligned[:start + 1 + 128 * 4])
+        self.assertEqual(local[start + 1 + 128 * 4], 8)
+        self.assertEqual(local[-4:], aligned[-4:])
+        expected = b"".join(bytes([13, len(t)]) + t for t in tokens)
+        for stream in (aligned, local):
+            self.assertEqual(ghx_binary.expand_numeric(stream, len(tokens), True), expected)
+            for bad in (stream[:-1], stream + b"\0"):
+                with self.assertRaises(ValueError):
+                    ghx_binary.expand_numeric(bad, len(tokens), True)
+
+    def test_local_widths_only_for_distinct_short_streams(self):
+        trial = self._aligned_trials
+        # Exactly 64 KiB with two bytes per row and 255 chunk widths.
+        # A long stream gets only the existing LZMA2 trial.
+        boundary = [b"0.1"] * 32638
+        boundary[128] = b"250"
+        full, = trial(boundary)
+        self.assertEqual(len(full), 64 << 10)
+        short, narrow = trial(boundary[:-1])
+        self.assertEqual(len(short), (64 << 10) - 2)
+        self.assertEqual(narrow[5], 8)
+        self.assertEqual(narrow[5 + 129], 16)
+        self.assertEqual(len(narrow), 5 + 255 + len(boundary) - 1 + 128)
+        # A uniform stride would duplicate the fixed layout.
+        self.assertEqual(len(trial([b"0.1", b"250"] * 2400)), 1)
+        # Eight bytes per row would already fill the budget without headers.
+        self.assertFalse(trial([b"0.1", b"99999999999999999.9"] * 65536))
+
+    @unittest.skipIf(ghx.zstd is None, "optional Zstandard module")
+    def test_fractional_time_competes_after_directory_selection(self):
+        encode = ghx_binary.encode
+
+        def without_alignment(*args, **kwargs):
+            kwargs.pop("aligned_time")
+            return encode(*args, **kwargs)
+
+        # Library versions can change the winning packet. Check the trial
+        # itself and compare against the best local unaligned directory.
+        trials = set()
+        for label, rows, source in fractional_cases():
+            self.source.write_text(source, encoding="utf-8")
+            ghx.pack(self.source, self.output)
+            self.assertEqual(ghx.verify(self.output, self.source), rows)
+            with ghx.Reader(self.output) as reader:
+                codec, count, size, _, stored = reader.block_payload(0)
+                self.assertEqual((codec, count), (24, rows))
+                raw = validate_ghx.decode(codec, stored, size)
+            with patch.object(ghx_binary, "encode", side_effect=without_alignment):
+                old_codec, old = ghx._automatic(raw)
+            prior = []
+            compact = ghx_binary.compact_directory
+            with patch.object(ghx_binary, "compact_directory", wraps=compact) as calls:
+                self.assertEqual(ghx._automatic(raw, prior=prior), (old_codec, stored))
+            replaced = [c for c in calls.call_args_list if "time_packet" in c.kwargs]
+            self.assertIn(len(replaced), (1, 2))
+            lengths, candidates = [], []
+            for trial in replaced:
+                sub, length, _ = trial.kwargs["time_packet"]
+                self.assertEqual(sub, 7 if length < 64 << 10 else 21)
+                trials.add(sub)
+                lengths.append(length)
+                candidate = compact(*trial.args, **trial.kwargs)
+                self.assertEqual(validate_ghx.decode(codec, candidate, size), raw)
+                candidates.append(candidate)
+            if label == "gap":
+                self.assertEqual(lengths, [29009, 19665])
+            if len(lengths) == 2:
+                self.assertLess(lengths[1], lengths[0])
+                self.assertLess(lengths[0], 64 << 10)
+            candidate = min(candidates, key=len)
+            margin = len(candidate) // 20 if lengths[0] >= 64 << 10 else 0
+            if len(candidate) + margin < len(old):
+                self.assertEqual(stored, candidate)
+                self.assertEqual(prior, [old])
+                self.assertEqual(validate_ghx.decode(old_codec, old, size), raw)
+            else:
+                self.assertEqual(stored, old)
+                self.assertFalse(prior)
+        self.assertEqual(trials, {7, 21})
+
     def _record_search(self, raw):
         # Record the high-effort input sizes without fixing a library-specific
         # compressed size or forcing a particular winner.
@@ -429,26 +618,38 @@ class AutomaticTests(unittest.TestCase):
             if len(frames[1]) < len(frames[0]):
                 self.assertEqual(sizes, [4 + ghx.BLOCK.size + sum(map(len, frames))])
 
-    def test_shared_tail_replays_both_layouts_across_a_spill(self):
+    @unittest.skipIf(ghx.zstd is None, "optional Zstandard module")
+    def test_mixed_refinements_keep_the_id8_only_layout(self):
+        def packet_sizes(raw):
+            prior = []
+            codec, packet = ghx._automatic(raw, prior=prior)
+            return codec, len(packet), len(prior[0]) if prior else 0
+
+        def pack(source, target, width):
+            ghx.pack(source, target, block_size=width)
+
+        check_mixed_layouts(self.source, self.output, pack, packet_sizes)
+
+    def test_shared_tail_replays_all_layouts_across_a_spill(self):
         # A shared payload crosses the copy buffer boundary. Neither of the
         # surrounding alternative packets can bleed into it on replay.
-        pairs = [(b"a", b"alpha"), (b"x" * 65537, b""), (b"b", b"beta")]
+        pairs = [(24, b"a", b"alpha"), (8, b"x" * 65537, b""), (8, b"b", b"beta")]
 
-        def frame(payload):
-            return ghx.BLOCK.pack(b"BLK1", 8, bytes(3), 1, 100000, len(payload), bytes(32)) + payload
+        def frame(codec, payload):
+            return ghx.BLOCK.pack(b"BLK1", codec, bytes(3), 1, 100000, len(payload), bytes(32)) + payload
 
         with tempfile.SpooledTemporaryFile(max_size=128) as scratch:
-            for packet, old in pairs:
-                scratch.write(struct.pack("<I", len(old)) + frame(packet) + old)
-            for use_prior in (True, False):
+            for codec, packet, old in pairs:
+                scratch.write(struct.pack("<I", len(old)) + frame(codec, packet) + old)
+            for layout, restore in (("prior", (8, 24)), ("refined", ()), ("original_time", (24,))):
                 out = io.BytesIO()
-                expected = b"".join(frame(old if use_prior and old else packet) for packet, old in pairs)
-                ghx._emit_flat_tail(scratch, out, use_prior, len(expected))
+                expected = b"".join(frame(c, old if c in restore and old else p) for c, p, old in pairs)
+                ghx._emit_flat_tail(scratch, out, layout, len(expected))
                 self.assertEqual(out.getvalue(), expected)
             scratch.truncate(scratch.tell() - 1)
             scratch.seek(0, 2)
             with self.assertRaisesRegex(ghx.GHXError, "truncated"):
-                ghx._emit_flat_tail(scratch, io.BytesIO(), False, len(expected))
+                ghx._emit_flat_tail(scratch, io.BytesIO(), "refined", len(expected))
 
     @unittest.skipIf(ghx.zstd is None, "optional Zstandard module")
     def test_equal_final_frames_preserve_native_decode_reuse(self):

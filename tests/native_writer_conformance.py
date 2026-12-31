@@ -14,8 +14,9 @@ import ghx
 import ghx_edit
 import validate_ghx
 from native_conformance import rows as fixture_rows
-from test_automatic import (TAP_CASES, bound_offset_chart, check_bound_envelopes, final_frame_chart,
-                            irregular_taps, offset_chart, sparse_chords, two_block_size)
+from test_automatic import (TAP_CASES, bound_offset_chart, check_bound_envelopes,
+                            check_mixed_layouts, final_frame_chart, fractional_cases, irregular_taps, offset_chart,
+                            sparse_chords, two_block_size)
 from test_ieee import exact_tokens, make_rows, forced as force_ieee
 import ghx_ieee
 import ghx_entropy
@@ -201,6 +202,18 @@ def main():
             assert len(reader.offsets)==1 and reader.block_payload(0)[0]==8
         assert ghx.verify(packed_sparse,sparse)==len(chords)
         assert validate_ghx.validate(packed_sparse)["actual_notes"]==len(chords)
+        # Compare every original section and decimal token across readers,
+        # including a duplicate on opposite sides of empty sections.
+        for label,rows,chords_json in fractional_cases():
+            chords_path=root/f"fractional-{label}.json"
+            target=chords_path.with_suffix(".ghx")
+            chords_path.write_text(chords_json,encoding="utf-8")
+            run("pack",chords_path,target)
+            assert ghx.verify(target,chords_path)==validate_ghx.validate(target)["actual_notes"]==rows
+            with ghx.Reader(target) as reader:
+                codec,n,size,_,packet=reader.block_payload(0)
+                assert (codec,n)==(24,rows)
+                assert run("records",target)==ghx.decompress(codec,packet,size)
         # Exercise both outcomes of the extra trial on Zstandard 1.5.7.
         # Other library versions may produce different frames.
         for rows,period in TAP_CASES:
@@ -218,6 +231,15 @@ def main():
                 subprocess.run([args.encoder_test.resolve(),"--encode","8",fixture,initial],
                                check=True,timeout=60)
                 assert len(packet)<=initial.stat().st_size
+        def automatic_sizes(raw):
+            fixture.write_bytes(raw)
+            result=subprocess.check_output([args.encoder_test.resolve(),"--automatic-sizes",fixture],timeout=60)
+            return tuple(map(int,result.split()))
+
+        def pack_mixed(source,target,width):
+            run("pack",source,target,"--block-size",width,"--workers",3)
+
+        check_mixed_layouts(root/"mixed.json",root/"mixed.ghx",pack_mixed,automatic_sizes)
         # Compare with this native library's level-9 frame. A smaller
         # first packet can make the complete file larger.
         shifted=root/"offsets.json"
