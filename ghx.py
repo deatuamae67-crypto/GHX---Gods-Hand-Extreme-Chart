@@ -398,20 +398,29 @@ def _automatic(raw, *, prior=None):
             # Reuse the four other streams. Keep short columns on a fast
             # decoder and charge LZMA2 a margin on the complete directory.
             if best[0] == 24 and aligned_time:
-                length = len(aligned_time[0])
-                if length < 64 << 10 and zstd is not None:
-                    codec, packed = 7, zstandard(aligned_time[0], 19)
-                else:
-                    codec, packed = 21, compact(aligned_time[0], preset=6 | lzma.PRESET_EXTREME)
-                if len(packed) < length:
+                winner = None
+                # Only Zstandard gets a second, narrower layout. Keep
+                # the original stride on ties and run LZMA2 at most once.
+                streams = aligned_time if zstd is not None else aligned_time[:1]
+                for stream in streams:
+                    length = len(stream)
+                    if length < 64 << 10 and zstd is not None:
+                        codec, packed = 7, zstandard(stream, 19)
+                    else:
+                        codec, packed = 21, compact(stream, preset=6 | lzma.PRESET_EXTREME)
+                    if len(packed) >= length:
+                        continue
                     candidate = ghx_binary.compact_directory(directory, time_packet=(codec, length, packed))
                     margin = len(candidate) // 20 if codec == 21 else 0
-                    if len(candidate) + margin < len(best[1]):
-                        if decompress(24, candidate, len(raw)) != raw:
-                            fail("aligned time refinement mismatch")
-                        if prior is not None:
-                            prior.append(best[1])
-                        return 24, candidate
+                    if (len(candidate) + margin < len(best[1]) and
+                            (winner is None or len(candidate) < len(winner))):
+                        winner = candidate
+                if winner is not None:
+                    if decompress(24, winner, len(raw)) != raw:
+                        fail("aligned time refinement mismatch")
+                    if prior is not None:
+                        prior.append(best[1])
+                    return 24, winner
             # Refine only a verified winner, after all earlier decisions.
             if (best[0] == 8 and 16 << 10 < len(data) <= 1 << 20 and
                     256 <= len(best[1]) < len(data) // 32):

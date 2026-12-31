@@ -58,13 +58,30 @@ def fractional_notes(count, period):
     return notes
 
 
-def fractional_chords(count, period):
-    notes = fractional_notes(count, period)
+def fractional_chart(notes):
     split = len(notes) // 3
     notes[split] = notes[split - 1]
     return ('{"song":{"song":"test","bpm":120,"notes":[{"sectionNotes":[' +
             ",".join(notes[:split]) + ']},{},{"sectionNotes":[]},{"mustHitSection":true,"sectionNotes":[' +
             ",".join(notes[split:]) + ']}]}}')
+
+
+def fractional_cases():
+    for rows, period in FRACTIONAL_CASES:
+        yield str(period), rows, fractional_chart(fractional_notes(rows, period))
+
+    # Most deltas fit in two bytes. A backwards jump needs three and
+    # the first absolute timestamp needs four. Retain trailing zeroes.
+    rng = random.Random(437)
+    value = 9876543
+    notes = []
+    for i in range(9600):
+        value += 1500 + 7 * rng.randrange(17)
+        if i == 4800:
+            value -= 100000
+        whole, fraction = divmod(value, 100)
+        notes.append(f"[{whole}.{fraction:02},{i % 4},0]")
+    yield "gap", len(notes), fractional_chart(notes)
 
 
 def check_mixed_layouts(source, target, pack, packet_sizes):
@@ -368,29 +385,51 @@ class AutomaticTests(unittest.TestCase):
             self.assertEqual(ghx_binary.expand_numeric(candidate, len(tokens), True),
                              b"".join(bytes([13, len(t)]) + t for t in tokens))
 
-    def test_fractional_delta_widths_and_limits(self):
-        def trial(tokens):
-            aligned = []
-            list(ghx_binary.numeric_candidates(tokens, patched=True, field=1, aligned_time=aligned))
-            return aligned
+    @staticmethod
+    def _aligned_trials(tokens):
+        aligned = []
+        list(ghx_binary.numeric_candidates(tokens, patched=True, field=1, aligned_time=aligned))
+        return aligned
 
+    def test_fractional_delta_widths_and_limits(self):
+        trial = self._aligned_trials
         # A wider first chunk, scale changes, an out-of-order final record
         # and a one-record tail. The last delta determines the shared width.
         tokens = [b"1000000.1", b"1000000.10", b"1000000.11", b"1000000"] * 1024
         self.assertFalse(trial(tokens))
         self.assertFalse(trial(tokens + [tokens[0]]))
         tokens.append(b"999000.99")
-        aligned, = trial(tokens)
+        aligned, local = trial(tokens)
         self.assertEqual(aligned[:5], bytes([2, 2, 1, 0, 1]))
         start = 5 + (len(tokens) + 1) // 2
         self.assertEqual(aligned[start], 32)
         self.assertEqual(aligned[start + 1 + 128 * 4], 24)
         self.assertEqual(aligned[-4], 24)
+        self.assertEqual(local[:start + 1 + 128 * 4], aligned[:start + 1 + 128 * 4])
+        self.assertEqual(local[start + 1 + 128 * 4], 8)
+        self.assertEqual(local[-4:], aligned[-4:])
         expected = b"".join(bytes([13, len(t)]) + t for t in tokens)
-        self.assertEqual(ghx_binary.expand_numeric(aligned, len(tokens), True), expected)
-        for bad in (aligned[:-1], aligned + b"\0"):
-            with self.assertRaises(ValueError):
-                ghx_binary.expand_numeric(bad, len(tokens), True)
+        for stream in (aligned, local):
+            self.assertEqual(ghx_binary.expand_numeric(stream, len(tokens), True), expected)
+            for bad in (stream[:-1], stream + b"\0"):
+                with self.assertRaises(ValueError):
+                    ghx_binary.expand_numeric(bad, len(tokens), True)
+
+    def test_local_widths_only_for_distinct_short_streams(self):
+        trial = self._aligned_trials
+        # Exactly 64 KiB with two bytes per row and 255 chunk widths.
+        # A long stream gets only the existing LZMA2 trial.
+        boundary = [b"0.1"] * 32638
+        boundary[128] = b"250"
+        full, = trial(boundary)
+        self.assertEqual(len(full), 64 << 10)
+        short, narrow = trial(boundary[:-1])
+        self.assertEqual(len(short), (64 << 10) - 2)
+        self.assertEqual(narrow[5], 8)
+        self.assertEqual(narrow[5 + 129], 16)
+        self.assertEqual(len(narrow), 5 + 255 + len(boundary) - 1 + 128)
+        # A uniform stride would duplicate the fixed layout.
+        self.assertEqual(len(trial([b"0.1", b"250"] * 2400)), 1)
         # Eight bytes per row would already fill the budget without headers.
         self.assertFalse(trial([b"0.1", b"99999999999999999.9"] * 65536))
 
@@ -405,8 +444,8 @@ class AutomaticTests(unittest.TestCase):
         # Library versions can change the winning packet. Check the trial
         # itself and compare against the best local unaligned directory.
         trials = set()
-        for rows, period in FRACTIONAL_CASES:
-            self.source.write_text(fractional_chords(rows, period), encoding="utf-8")
+        for label, rows, source in fractional_cases():
+            self.source.write_text(source, encoding="utf-8")
             ghx.pack(self.source, self.output)
             self.assertEqual(ghx.verify(self.output, self.source), rows)
             with ghx.Reader(self.output) as reader:
@@ -420,14 +459,23 @@ class AutomaticTests(unittest.TestCase):
             with patch.object(ghx_binary, "compact_directory", wraps=compact) as calls:
                 self.assertEqual(ghx._automatic(raw, prior=prior), (old_codec, stored))
             replaced = [c for c in calls.call_args_list if "time_packet" in c.kwargs]
-            self.assertEqual(len(replaced), 1)
-            trial, = replaced
-            sub, length, _ = trial.kwargs["time_packet"]
-            self.assertEqual(sub, 7 if length < 64 << 10 else 21)
-            trials.add(sub)
-            candidate = compact(*trial.args, **trial.kwargs)
-            self.assertEqual(validate_ghx.decode(codec, candidate, size), raw)
-            margin = len(candidate) // 20 if sub == 21 else 0
+            self.assertIn(len(replaced), (1, 2))
+            lengths, candidates = [], []
+            for trial in replaced:
+                sub, length, _ = trial.kwargs["time_packet"]
+                self.assertEqual(sub, 7 if length < 64 << 10 else 21)
+                trials.add(sub)
+                lengths.append(length)
+                candidate = compact(*trial.args, **trial.kwargs)
+                self.assertEqual(validate_ghx.decode(codec, candidate, size), raw)
+                candidates.append(candidate)
+            if label == "gap":
+                self.assertEqual(lengths, [29009, 19665])
+            if len(lengths) == 2:
+                self.assertLess(lengths[1], lengths[0])
+                self.assertLess(lengths[0], 64 << 10)
+            candidate = min(candidates, key=len)
+            margin = len(candidate) // 20 if lengths[0] >= 64 << 10 else 0
             if len(candidate) + margin < len(old):
                 self.assertEqual(stored, candidate)
                 self.assertEqual(prior, [old])

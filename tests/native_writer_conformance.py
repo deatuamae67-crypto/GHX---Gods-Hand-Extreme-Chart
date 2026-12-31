@@ -14,8 +14,8 @@ import ghx
 import ghx_edit
 import validate_ghx
 from native_conformance import rows as fixture_rows
-from test_automatic import (FRACTIONAL_CASES, TAP_CASES, bound_offset_chart, check_bound_envelopes,
-                            check_mixed_layouts, final_frame_chart, fractional_chords, irregular_taps, offset_chart,
+from test_automatic import (TAP_CASES, bound_offset_chart, check_bound_envelopes,
+                            check_mixed_layouts, final_frame_chart, fractional_cases, irregular_taps, offset_chart,
                             sparse_chords, two_block_size)
 from test_ieee import exact_tokens, make_rows, forced as force_ieee
 import ghx_ieee
@@ -204,10 +204,10 @@ def main():
         assert validate_ghx.validate(packed_sparse)["actual_notes"]==len(chords)
         # Compare every original section and decimal token across readers,
         # including a duplicate on opposite sides of empty sections.
-        for rows,period in FRACTIONAL_CASES:
-            chords_path=root/f"fractional-{period}.json"
+        for label,rows,chords_json in fractional_cases():
+            chords_path=root/f"fractional-{label}.json"
             target=chords_path.with_suffix(".ghx")
-            chords_path.write_text(fractional_chords(rows,period),encoding="utf-8")
+            chords_path.write_text(chords_json,encoding="utf-8")
             run("pack",chords_path,target)
             assert ghx.verify(target,chords_path)==validate_ghx.validate(target)["actual_notes"]==rows
             with ghx.Reader(target) as reader:

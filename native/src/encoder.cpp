@@ -394,7 +394,7 @@ S patched_chunk(const std::vector<U>& values,std::size_t start,std::size_t count
     return out;
 }
 std::vector<S> binary_candidates(const std::vector<V>& tokens,bool patched=false,unsigned field=0,
-                                 S* aligned_time=nullptr) {
+                                 std::vector<S>* aligned_time=nullptr) {
     constexpr I limit=1000000000000000000LL;
     std::vector<I> values;
     std::vector<unsigned> scales;
@@ -457,12 +457,26 @@ std::vector<S> binary_candidates(const std::vector<V>& tokens,bool patched=false
                 const auto size=out.size()+(values.size()+127)/128+128*first+(values.size()-128)*width;
                 if(size<=(1u<<20)){
                     out.reserve(size);
-                    for(std::size_t j=0;j<residuals.size();++j){
-                        auto bytes=j<128?first:width;
-                        if(j%128==0)out.push_back(char(bytes*8));
-                        le(out,residuals[j],bytes);
+                    S local;
+                    for(std::size_t i=0;i<residuals.size();i+=128){
+                        const auto end=std::min(i+128,residuals.size());
+                        const auto stride=i?width:first;
+                        auto append_chunk=[&](S& dst,unsigned bytes){
+                            dst.push_back(char(bytes*8));
+                            for(auto j=i;j<end;++j)le(dst,residuals[j],bytes);
+                        };
+                        // Avoid padding a short stream for a rare large gap.
+                        // Both layouts keep at least one byte per residual.
+                        if(size<(64u<<10)){
+                            const auto high=*std::max_element(residuals.begin()+i,residuals.begin()+end);
+                            const auto narrow=std::max(1u,(bit_width(high)+7)/8);
+                            if(local.empty() && narrow<stride)local=out;
+                            if(!local.empty())append_chunk(local,narrow);
+                        }
+                        append_chunk(out,stride);
                     }
-                    *aligned_time=std::move(out);
+                    aligned_time->push_back(std::move(out));
+                    if(!local.empty())aligned_time->push_back(std::move(local));
                 }
             }
         }
@@ -737,7 +751,7 @@ EncodedBlock auto_column(V data) {
 }
 struct AutomaticSearch {
     std::size_t lane_savings=0;
-    S aligned_time;
+    std::vector<S> aligned_time;
 };
 S binary_encode(V raw,V filtered,unsigned max_mode=1,bool high=false,bool compact=false,bool patched=false,AutomaticSearch* quick=nullptr) {
     auto choose_high=[&](V input,CompressionProfile profile,bool advanced){
@@ -1154,18 +1168,23 @@ EncodedBlock detail::automatic_block(V raw,S* prior) {
             // Only refine an existing ID 24 winner. Keep short columns on
             // Zstandard and charge LZMA2 a margin on the full directory.
             if(columns.codec==24 && !search.aligned_time.empty()){
-                const auto length=search.aligned_time.size();
-                auto packet=length<(64u<<10)
-                    ? EncodedBlock{7,zstd(search.aligned_time,19)}
-                    : EncodedBlock{21,raw_lzma(search.aligned_time,6u|LZMA_PRESET_EXTREME,0,0,0)};
-                if(!packet.payload.empty() && packet.payload.size()<length){
+                S winner;
+                for(const auto& stream:search.aligned_time){
+                    const auto length=stream.size();
+                    auto packet=length<(64u<<10)
+                        ? EncodedBlock{7,zstd(stream,19)}
+                        : EncodedBlock{21,raw_lzma(stream,6u|LZMA_PRESET_EXTREME,0,0,0)};
+                    if(packet.payload.empty() || packet.payload.size()>=length)continue;
                     auto candidate=compact_directory(directory,false,&packet,length);
                     const auto margin=packet.codec==21?candidate.size()/20:0;
-                    if(candidate.size()+margin<columns.payload.size()){
-                        check(decode_block(24,candidate,raw.size())==raw,"aligned time refinement mismatch");
-                        if(prior)*prior=std::move(columns.payload);
-                        return {24,std::move(candidate)};
-                    }
+                    if(candidate.size()+margin<columns.payload.size() &&
+                       (winner.empty() || candidate.size()<winner.size()))
+                        winner=std::move(candidate);
+                }
+                if(!winner.empty()){
+                    check(decode_block(24,winner,raw.size())==raw,"aligned time refinement mismatch");
+                    if(prior)*prior=std::move(columns.payload);
+                    return {24,std::move(winner)};
                 }
             }
             if(!filtered.empty()){

@@ -117,12 +117,26 @@ def numeric_candidates(tokens,patched=False,*,field=0,aligned_time=None):
             chunks = (len(res) + CHUNK - 1) // CHUNK
             size = len(aligned) + chunks + first * CHUNK + (len(res) - CHUNK) * width
             if width >= 2 and size <= 1 << 20:
+                # One large gap can pad almost every row. On short streams
+                # keep a second layout only from the first narrower chunk.
+                local = None
                 for i in range(0, len(res), CHUNK):
+                    chunk = res[i:i+CHUNK]
                     stride = width if i else first
+                    if size < 64 << 10:
+                        narrow = max(1, (max(chunk).bit_length() + 7) // 8)
+                        if local is None and narrow < stride:
+                            local = aligned.copy()
+                        if local is not None:
+                            local.append(8 * narrow)
+                            for x in chunk:
+                                local.extend(x.to_bytes(narrow, "little"))
                     aligned.append(8 * stride)
-                    for x in res[i:i+CHUNK]:
+                    for x in chunk:
                         aligned.extend(x.to_bytes(stride, "little"))
                 aligned_time.append(bytes(aligned))
+                if local is not None:
+                    aligned_time.append(bytes(local))
         for method in range(4 if patched else 3):
             if field and (method == 1 or (method == 3 and (large or field != 1))):
                 continue
