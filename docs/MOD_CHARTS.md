@@ -260,6 +260,30 @@ Three additional [fractional chord fixtures](../tests/test_automatic.py) cover e
 
 We checked source metadata, section membership and every ordered note with both writers and independently validated the native files. Both native readers agreed on the old and new record streams. One and four workers produced identical bytes on each build. Both readers matched the sequential section and JSON at every one of the 8,335,713 shuffled ordinals across 284 candidate blocks without a miss or another decode. [O(1) lookup](AUTOMATIC.md#looking-up-individual-notes) requires the ordinal index, decoded blocks and summaries in memory. Full verification remains linear.
 
+### Mixed ID 8 and ID 24 offsets
+
+At [`e089ab7`](https://github.com/deatuamae67-crypto/GHX---Gods-Hand-Extreme-Chart/commit/e089ab78b79c8f1516f9965b758fba40cd002e2d), accepting both packet improvements or rolling back both could miss the smaller file that `85e876c` wrote with ID 8 alone. The [flat writer](AUTOMATIC.md#counting-the-compressed-offsets) now compares that third layout when both kinds of savings change later offsets. It can require one more offset table and one more manifest search. It reuses the same staged packets and adds no reader work or archive fields.
+
+The [mixed fixtures](../tests/test_automatic.py) use automatic packing with a 257,632-byte block target. The first four have the same 21,808 records and differ only in the song title. In the first, the aligned timestamp packet saves two bytes (1,949 → 1,947). Moving the next two offsets from 2,009 and 3,266 to 2,007 and 3,264 adds three bytes to the stored manifest (162 → 165). Restoring both original packets would also give up 35 bytes saved on ID 8. The corrected file keeps that saving. Both implementations produced these complete file sizes on the local libraries.
+
+| Synthetic case | Main | First PR version | Corrected |
+|---|---:|---:|---:|
+| Title `[8,2009,3266] 0` | 3,515 | 3,516 | 3,515 |
+| Title `[8,2009,3266] 12` | 3,515 | 3,517 | 3,515 |
+| Title `[8,2009,3266]` | 3,514 | 3,514 | 3,514 |
+| Title `test` | 3,513 | 3,511 | 3,511 |
+| Identical final ID 8 frames | 4,679 | 4,680 | 4,679 |
+| ID 8 first, identical final ID 24 frames | 5,424 | 5,421 | 5,421 |
+| **Total** | **24,160** | **24,159** | **24,155** |
+
+All three builds used the native setup and seeded access pattern above. For the six cases, 36 paired rounds against main measured 34.856 → 34.408 ms for verified opening and 90.19 → 88.84 ns for resident access. A 48-pair repeat in reverse file order measured 29.037 → 28.244 ms and 79.10 → 81.08 ns (+2.50%). Against the first PR version, the same repeat measured 26.839 → 26.922 ms and 73.62 → 73.57 ns. CLI pack CPU for 12 runs rotating the three builds totalled 4.611 / 5.070 / 5.619 s in table order (sum of per-file medians). A six-run repeat gave 2.927 / 3.610 / 3.396 s. The correction took 10.83% more CPU than the first PR version in one run and 5.92% less in the other.
+
+A separate ten-block stress case forced the temporary stream past 2 MiB. Between the two refinements we inserted seven individual `[0,1,1,text]` records with the same `random.Random(437).randbytes(320000).hex()` field and used the compact JSON of the main offset list followed by a space and `0` as the title. The correction recovered 18 bytes (2,314,917 → 2,314,899), matching main. The initial 24 pairs against the first PR version showed a large cached lookup slowdown (91.11 → 159.67 ns). Two 48-pair repeats showed +1.83% and +11.54%. In 100 pairs with one million visits per open, the same seeded sequence repeated ten times, the medians were 84.30 → 82.44 ns and verified open took 52.62 → 53.06 ms. The slowdown varied with the run and did not persist at the longer batch length.
+
+On the same 155 real inputs, one and four workers reproduced every byte from the first PR version. The 73,167-byte saving against main was unchanged. Two alternating single-worker pairs measured 59.088 → 63.449 s of CLI CPU (+7.38%). Comparing main with the correction over 12 pairs gave 1,425.991 → 1,280.272 ms for verified opens and 61.88 → 61.68 ns per resident lookup. In reverse order the same comparison gave 1,284.526 → 1,291.994 ms (+0.58%) and 63.32 → 64.14 ns (+1.28%). On the 15 changed charts alone, resident access rose 7.62% in the first run and 0.99% in the repeat. Cache storage remained 144,847,312 bytes. Host load varied substantially. These timings do not establish a speedup.
+
+We verified metadata, section membership and every ordered record against the sources, checked the independent decoder and compared native record streams. Both native readers visited all 4,580,658 real positions and all 152,647 positions from the six mixed cases in shuffled order. Every lookup returned the expected section and JSON, hit the cache and required no extra decode. The regression tests recompute the layout sizes with the locally installed compressors. Different versions can select different packets.
+
 ## Section headers in the GHXD manifest
 
 Against [main after PR 22](https://github.com/deatuamae67-crypto/GHX---Gods-Hand-Extreme-Chart/commit/f7576714d8f5963d9363d7b72ac5e5060ee6083a), the [additional DEFLATE trial](AUTOMATIC.md#metadata-compatibility) saved **1,343 bytes (0.206%)** on complete native files. The 54 smaller archives retained byte-identical physical blocks, offsets and expanded manifests. The other 102 files were identical throughout. Stored manifest payloads went from 57,517 to 56,174 bytes. A separate comparison of the Python writers went from 651,580 to 650,250 bytes, with 56 smaller files and 100 identical files.

@@ -893,7 +893,11 @@ def _flat_envelope(meta, raw, compressed, automatic):
     return tag, stored, False
 
 
-def _emit_flat_tail(scratch, out, use_prior, expected):
+def _restore_prior(layout, codec):
+    return layout == "prior" or (layout == "original_time" and codec == 24)
+
+
+def _emit_flat_tail(scratch, out, layout, expected):
     """Replay one layout from a shared sequence of temporary frame pairs."""
     end = scratch.tell()
     scratch.seek(0)
@@ -904,7 +908,7 @@ def _emit_flat_tail(scratch, out, use_prior, expected):
         magic, codec, reserved, rows, raw_size, size, checksum = BLOCK.unpack(header)
         if not 0 < size <= MAX_BLOCK or old_size > MAX_BLOCK:
             fail("invalid flat suffix extent")
-        replace = use_prior and old_size != 0
+        replace = old_size != 0 and _restore_prior(layout, codec)
         if replace:
             header = BLOCK.pack(magic, codec, reserved, rows, raw_size, old_size, checksum)
         out.write(header)
@@ -946,8 +950,9 @@ def pack(source, destination, profile="auto", block_size=None, indexed=None,
     window = ghx_segment.WindowCache(encode, adaptive, reuse_identical_blocks)
     with open(source, encoding="utf-8") as src, atomic_output(destination) as out, ExitStack() as scratch:
         out.write(HEADER.pack(b"GHX1", 2 if indexed else 1))
-        tail = prior_offsets = None
-        prior_bytes = refined_bytes = 0
+        tail = prior_offsets = mixed_offsets = None
+        prior_bytes = refined_bytes = time_saved = 0
+        first_codec = None
         previous_packet = last_frame = paired_frame = None
 
         def omit_index(error):
@@ -965,6 +970,7 @@ def pack(source, destination, profile="auto", block_size=None, indexed=None,
 
         def flush(final=False):
             nonlocal count, bounds, tail, prior_offsets, prior_bytes, refined_bytes
+            nonlocal mixed_offsets, time_saved, first_codec
             nonlocal previous_packet, last_frame, paired_frame
             if not count:
                 return
@@ -975,6 +981,7 @@ def pack(source, destination, profile="auto", block_size=None, indexed=None,
                 if prior and tail is None and not final:
                     tail = scratch.enter_context(tempfile.SpooledTemporaryFile(max_size=2 << 20))
                     prior_offsets = offsets.copy()
+                    first_codec = codec
                 checksum = digest(part)
 
                 def frame(payload):
@@ -984,6 +991,12 @@ def pack(source, destination, profile="auto", block_size=None, indexed=None,
                     offsets.append(out.tell())
                     out.writelines(frame(stored))
                 else:
+                    # The pre-alignment writer refined ID 8 alone. Its offsets
+                    # match an existing table until both codecs move a block.
+                    if 0 < time_saved < prior_bytes - refined_bytes:
+                        if mixed_offsets is None:
+                            mixed_offsets = (prior_offsets if first_codec == 24 else offsets).copy()
+                        mixed_offsets.append(out.tell() + refined_bytes + time_saved)
                     prior_offsets.append(out.tell() + prior_bytes)
                     offsets.append(out.tell() + refined_bytes)
                     # The final packet cannot move a later offset. Keep
@@ -1001,6 +1014,8 @@ def pack(source, destination, profile="auto", block_size=None, indexed=None,
                         tail.writelines(frame(stored))
                         if prior:
                             tail.write(prior[0])
+                            if codec == 24:
+                                time_saved += old_size - len(stored)
                         prior_bytes += BLOCK.size + (old_size or len(stored))
                         refined_bytes += BLOCK.size + len(stored)
                 if indexed:
@@ -1043,23 +1058,30 @@ def pack(source, destination, profile="auto", block_size=None, indexed=None,
         if tail is not None:
             # The prefix and footer lengths are identical. Compare the
             # complete suffixes, including each compressed offset table.
-            saved = prior_bytes - refined_bytes
-            if paired_frame:
-                saved += len(paired_frame[1]) - len(last_frame[1])
-            use_prior = False
-            if saved < len(stored):
-                meta["blocks"] = prior_offsets
+            layout, expected, best_cost = "refined", refined_bytes, len(stored)
+            for trial, table, extent in (("prior", prior_offsets, prior_bytes),
+                                         ("original_time", mixed_offsets, refined_bytes + time_saved)):
+                if table is None:
+                    continue
+                extra = extent - refined_bytes
+                if paired_frame and _restore_prior(trial, previous_packet[0]):
+                    extra += len(paired_frame[1]) - len(last_frame[1])
+                if extra >= best_cost:
+                    continue
+                meta["blocks"] = table
                 previous = encode_json(meta).encode("utf-8")
-                if len(previous) <= manifest_budget():
-                    old_tag, old_stored, old_plain = _flat_envelope(meta, previous, True, True)
-                    # Preserve the old spelling first, then the old layout tie rule.
-                    cost = len(old_stored) + saved
-                    prefer_previous = not old_plain if old_plain != plain else (not prior or paired_frame)
-                    if cost < len(stored) or (cost == len(stored) and prefer_previous):
-                        tag, stored, use_prior = old_tag, old_stored, True
-                        if paired_frame:
-                            last_frame = paired_frame
-            _emit_flat_tail(tail, out, use_prior, prior_bytes if use_prior else refined_bytes)
+                if len(previous) > manifest_budget():
+                    continue
+                old_tag, old_stored, old_plain = _flat_envelope(meta, previous, True, True)
+                cost = len(old_stored) + extra
+                # Keep the existing tie rules. A mixed layout must win outright.
+                prefer_previous = not old_plain if old_plain != plain else (not prior or paired_frame)
+                if cost < best_cost or (cost == best_cost and trial == "prior" and prefer_previous):
+                    tag, stored = old_tag, old_stored
+                    layout, expected, best_cost = trial, extent, cost
+            if paired_frame and _restore_prior(layout, previous_packet[0]):
+                last_frame = paired_frame
+            _emit_flat_tail(tail, out, layout, expected)
             out.writelines(last_frame)
         _emit_manifest(out, tag, stored)
     return total

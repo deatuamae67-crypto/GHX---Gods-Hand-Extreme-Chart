@@ -15,7 +15,7 @@ import ghx_edit
 import validate_ghx
 from native_conformance import rows as fixture_rows
 from test_automatic import (FRACTIONAL_CASES, TAP_CASES, bound_offset_chart, check_bound_envelopes,
-                            final_frame_chart, fractional_chords, irregular_taps, offset_chart,
+                            check_mixed_layouts, final_frame_chart, fractional_chords, irregular_taps, offset_chart,
                             sparse_chords, two_block_size)
 from test_ieee import exact_tokens, make_rows, forced as force_ieee
 import ghx_ieee
@@ -231,6 +231,15 @@ def main():
                 subprocess.run([args.encoder_test.resolve(),"--encode","8",fixture,initial],
                                check=True,timeout=60)
                 assert len(packet)<=initial.stat().st_size
+        def automatic_sizes(raw):
+            fixture.write_bytes(raw)
+            result=subprocess.check_output([args.encoder_test.resolve(),"--automatic-sizes",fixture],timeout=60)
+            return tuple(map(int,result.split()))
+
+        def pack_mixed(source,target,width):
+            run("pack",source,target,"--block-size",width,"--workers",3)
+
+        check_mixed_layouts(root/"mixed.json",root/"mixed.ghx",pack_mixed,automatic_sizes)
         # Compare with this native library's level-9 frame. A smaller
         # first packet can make the complete file larger.
         shifted=root/"offsets.json"
