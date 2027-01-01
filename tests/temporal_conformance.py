@@ -55,6 +55,26 @@ def main():
         paged_fixture=Path(tmp)/"paged-api.ghx"
         ghx_paged.convert(indexed_fixture,paged_fixture,page_rows=2)
         subprocess.run([str(args.api_test.resolve()),str(path),str(indexed_fixture),str(paged_fixture)],check=True,timeout=60)
+        # A duplicate straddles the first sample, with a different section
+        # number and a sustain extending beyond the last timestamp.
+        short = Path(tmp) / "short.ghx"
+        for n in (8, 9, 127, 128, 129):
+            notes = [(int(i >= 8), b"[3.50,7,500]" if i in (7, 8) else b"[%d,0,0]" % i)
+                     for i in range(n)]
+            write(short, [notes])
+            indexed = Path(tmp) / f"indexed-{n}.ghx"
+            ghx.add_index(short, indexed)
+            subprocess.run([str(args.api_test.resolve()), "--short", str(indexed), str(n)],
+                           check=True, timeout=60)
+        # 9, 128 and 127 rows. Equal holds straddle both a sample and a block
+        # boundary. The last copy belongs to a different section.
+        notes = [(int(i >= 9), b"[3.50,7,500]" if 7 <= i <= 9 else b"[%d,0,0]" % i)
+                 for i in range(264)]
+        write(short, [notes[:9], notes[9:137], notes[137:]])
+        parts = Path(tmp) / "short-parts.ghx"
+        ghx.add_index(short, parts)
+        subprocess.run([str(args.api_test.resolve()), "--short-parts", str(parts)],
+                       check=True, timeout=60)
         # Several 128-record cache groups in one block. The third group
         # goes backwards, and a sustain crosses all the other groups.
         wide=Path(tmp)/"many-rows.ghx"

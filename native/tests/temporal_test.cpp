@@ -22,6 +22,68 @@ void expect_note(ghx::TemporalReader& reader,std::uint64_t id,unsigned section,s
 }
 int main(int argc,char** argv) {
     try {
+        if(argc==4 && std::string(argv[1])=="--short"){
+            ghx::TemporalReader reader(argv[2]);
+            const auto n=std::stoull(argv[3]);
+            check(reader.notes()==n,"wrong short fixture count");
+            const auto before=reader.stats();
+            check(before.cached_blocks==1 && reader.has_ordinal_index(),"missing short block");
+            for(auto i=n;i>0;){
+                --i;
+                auto json=(i==7 || i==8)?"[3.50,7,500]":"["+std::to_string(i)+",0,0]";
+                expect_note(reader,i,i>=8,json);
+            }
+            check(reader.stats().hits-before.hits==n &&
+                  reader.stats().decoded_blocks==before.decoded_blocks,"short ordinal cache miss");
+            check(reader.query("0","200")==n && reader.stats().query_records==(n>8?0:n),
+                  "unexpected single block summary");
+            check(reader.query("300","301",{},2,ghx::QueryMode::overlaps)==(n>8?2:1),"lost short hold");
+            if(n>8){
+                ghx::StreamingOptions options;
+                options.cache_bytes=before.cached_bytes-1;
+                ghx::TemporalReader limited(argv[2],options);
+                check(limited.stats().cached_blocks==1 && limited.stats().cached_bytes<=options.cache_bytes,
+                      "summary displaced short block");
+                expect_note(limited,8,1,"[3.50,7,500]");
+                check(limited.query("0","200")==n && limited.stats().query_records==n,
+                      "short summary exceeded cache budget");
+            }
+            return 0;
+        }
+        if(argc==3 && std::string(argv[1])=="--short-parts"){
+            ghx::TemporalReader reader(argv[2]);
+            const auto full=reader.stats();
+            check(reader.notes()==264 && reader.blocks()==3 && full.cached_blocks==3,
+                  "missing short blocks");
+            auto visit=[](ghx::TemporalReader& r){
+                auto before=r.stats();
+                for(unsigned i=264;i>0;){
+                    --i;
+                    auto json=(i>=7 && i<=9)?"[3.50,7,500]":"["+std::to_string(i)+",0,0]";
+                    expect_note(r,i,i>=9,json);
+                }
+                check(r.stats().hits-before.hits==264 && r.stats().decoded_blocks==before.decoded_blocks,
+                      "short blocks did not stay resident");
+            };
+            visit(reader);
+            check(reader.query("0","300")==264 && reader.stats().query_records==0,
+                  "missing multi-block summaries");
+            check(reader.query("300","301",{},3,ghx::QueryMode::overlaps)==3,"lost repeated hold");
+            // A smaller budget must drop a summary before it drops a block.
+            ghx::StreamingOptions options;
+            options.cache_bytes=full.cached_bytes-1;
+            ghx::TemporalReader limited(argv[2],options);
+            check(limited.stats().cached_blocks==3 && limited.stats().cached_bytes<=options.cache_bytes,
+                  "short summaries displaced a block");
+            visit(limited);
+            check(limited.query("0","300")==264 && limited.stats().query_records>0,
+                  "expected a short block without a summary");
+            limited.clear_cache();
+            check(limited.stats().cached_bytes==0 && limited.query("0","300")==264,
+                  "short block reload failed");
+            visit(limited);
+            return 0;
+        }
         if(argc==3 && std::string(argv[1])=="--repeated"){
             ghx::TemporalReader reader(argv[2]);
             check(reader.query("0","1")==260,"partial repeated-group count");
