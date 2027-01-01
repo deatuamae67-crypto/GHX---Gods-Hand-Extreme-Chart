@@ -13,8 +13,22 @@ def unpack(x):
     return z.ZstdDecompressor().decompress(x, allow_extra_data=False)
 
 def read(path):
+    if path.suffix.lower()=='.zip':
+        from zipfile import ZipFile
+        with ZipFile(path) as pack:
+            entries=[e for e in pack.infolist() if e.filename.lower().endswith('-layered.ghx')]
+            require(len(entries)==1 and entries[0].file_size<=32<<20)
+            with pack.open(entries[0]) as stream:
+                yield from parse(stream)
+        return
+    yield from loose(path)
+
+def loose(path):
     require(path.stat().st_size <= 32<<20)
     with path.open('rb') as f:
+        yield from parse(f)
+
+def parse(f):
         require(f.read(8)==b'GHXL0001')
         n,=struct.unpack('<I',f.read(4))
         require(0<n<=1048576)
@@ -74,5 +88,5 @@ class Index:
 if __name__=='__main__':
     ix=Index(Path(sys.argv[1]) if len(sys.argv)>1 else Path(__file__).with_name('abode-of-the-dead-layered.ghx'))
     print('Total',ix.total,'\nPeak NPS',ix.peak())
-    for i in [0,17649,17650,ix.total-1]:print(ix.at(i))
+    for i in sorted({i for i in [0,17649,17650,ix.total-1] if 0<=i<ix.total}):print(ix.at(i))
     for end in ix.ends[:-1]:ix.at(end-1);ix.at(end)
