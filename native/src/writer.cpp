@@ -249,9 +249,18 @@ public:
         check(!std::ferror(f_.get()),"page spool read failed");return got;
     }
 };
-enum class FlatLayout { refined, prior, original_time };
+enum class FlatLayout { refined, prior, original_time, original_short_time };
+U flat_word(V field){
+    U value=0;
+    for(unsigned i=0;i<4;++i)value|=U(static_cast<unsigned char>(field[i]))<<(8*i);
+    return value;
+}
+bool short_frame(V frame){
+    return flat_word(frame.substr(8))<=detail::short_rows;
+}
 bool restore_prior(FlatLayout layout,V frame){
-    return layout==FlatLayout::prior || (layout==FlatLayout::original_time && frame[4]==24);
+    return layout==FlatLayout::prior || (frame[4]==24 &&
+        (layout==FlatLayout::original_time || (layout==FlatLayout::original_short_time && short_frame(frame))));
 }
 // One sequential scratch stream for all layouts. Each entry holds the
 // alternative payload length (zero for a shared frame), the refined BLK1
@@ -261,7 +270,7 @@ struct FlatTail {
     static constexpr std::size_t header=52, length_at=16;
     S buffer;
     std::unique_ptr<Spool> disk;
-    U bytes=0,prior_bytes=0,refined_bytes=0,time_saved=0;
+    U bytes=0,prior_bytes=0,refined_bytes=0,time_saved=0,short_saved=0;
     void put(V data){
         check(data.size()<=std::numeric_limits<U>::max()-bytes,"flat suffix overflow");
         if(!disk && buffer.size()+data.size()>(2u<<20)){
@@ -278,7 +287,10 @@ struct FlatTail {
         put(frame);
         if(!alternative.empty()){
             put(alternative.substr(header));
-            if(frame[4]==24)time_saved+=alternative.size()-frame.size();
+            if(frame[4]==24){
+                time_saved+=alternative.size()-frame.size();
+                if(short_frame(frame))short_saved+=alternative.size()-frame.size();
+            }
         }
         prior_bytes+=alternative.empty()?frame.size():alternative.size();
         refined_bytes+=frame.size();
@@ -304,15 +316,10 @@ struct FlatTail {
                 n-=chunk.size();
             }
         };
-        auto length=[](V field){
-            U value=0;
-            for(unsigned i=0;i<4;++i)value|=U(static_cast<unsigned char>(field[i]))<<(8*i);
-            return value;
-        };
         while(remaining){
             auto entry=take(4+header);
             auto frame=entry.substr(4);
-            auto old=length(entry),refined=length(frame.substr(length_at));
+            auto old=flat_word(entry),refined=flat_word(frame.substr(length_at));
             check(refined && refined<=max_block && old<=max_block,"invalid flat payload length");
             const bool replace=old && restore_prior(layout,frame);
             if(replace){
@@ -324,13 +331,15 @@ struct FlatTail {
             transfer(old,replace);
             emitted+=header+(replace?old:refined);
         }
-        const auto expected=layout==FlatLayout::prior?prior_bytes:
-            refined_bytes+(layout==FlatLayout::original_time?time_saved:0);
+        auto expected=refined_bytes;
+        if(layout==FlatLayout::prior)expected=prior_bytes;
+        if(layout==FlatLayout::original_time)expected+=time_saved;
+        if(layout==FlatLayout::original_short_time)expected+=short_saved;
         check(emitted==expected,"flat suffix size mismatch");
     }
 };
 struct FlatChoice {
-    S prior_offsets,mixed_offsets;
+    S prior_offsets,mixed_offsets,short_offsets;
     FlatTail tail;
     S last,last_prior;
     bool paired=false;
@@ -816,10 +825,22 @@ struct Writer::Impl {
         auto offset=position;
         if(choice){
             const bool earlier_time=choice->tail.time_saved!=0;
+            const bool earlier_short=choice->tail.short_saved!=0;
             choice->stage(std::move(result.bytes),std::move(result.prior));
             const auto& tail=choice->tail;
             check(tail.prior_bytes<=std::numeric_limits<U>::max()-position,"flat offset overflow");
             offset+=tail.refined_bytes;
+            // Until both short and long ID 24 frames move an offset, the
+            // long-only layout matches either all refinements or ID 8 alone.
+            if(tail.short_saved && tail.short_saved<tail.time_saved){
+                auto& table=choice->short_offsets;
+                if(table.empty()){
+                    const auto& id8=choice->mixed_offsets.empty()?choice->prior_offsets:choice->mixed_offsets;
+                    table=earlier_short?id8:offsets;
+                }
+                table+=',';
+                table+=std::to_string(offset+tail.short_saved);
+            }
             // Until both codecs have shifted an offset, the ID 8-only
             // layout shares its prefix with one of the two existing tables.
             if(tail.time_saved && tail.time_saved<tail.prior_bytes-tail.refined_bytes){
@@ -1086,6 +1107,7 @@ U Writer::finish(V skeleton) {
             };
             consider(FlatLayout::prior,choice.prior_offsets,choice.tail.prior_bytes-choice.tail.refined_bytes);
             consider(FlatLayout::original_time,choice.mixed_offsets,choice.tail.time_saved);
+            consider(FlatLayout::original_short_time,choice.short_offsets,choice.tail.short_saved);
             if(choice.paired && restore_prior(selected,choice.last))choice.last=std::move(choice.last_prior);
             choice.tail.emit(selected,[&](V bytes){p.write(bytes);});
             p.write(choice.last);

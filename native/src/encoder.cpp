@@ -434,7 +434,7 @@ std::vector<S> binary_candidates(const std::vector<V>& tokens,bool patched=false
     if(style==1)extra.push_back(char(scales[0]));
     else if(style==2){BinaryBits bits{extra};for(auto s:scales)bits.put(s,4);bits.finish();}
     std::vector<S> result;
-    const bool large=field && tokens.size()>4096;
+    const bool large=field && tokens.size()>detail::short_rows;
     for(unsigned order=0;order<4;++order) {
         // Also try absolute holds. XOR can turn an isolated hold into two exceptions.
         if(large && order!=(field==1?1u:3u) && !(field==3 && order==0))continue;
@@ -446,15 +446,19 @@ std::vector<S> binary_candidates(const std::vector<V>& tokens,bool patched=false
         // Keep the normal search unchanged. A whole-byte stride can expose
         // matches hidden by changing bit widths or separate byte planes.
         // The first chunk may need extra bytes for the absolute timestamp.
-        if(aligned_time && large && field==1 && scale && order==1){
-            const auto middle=residuals.begin()+128;
-            auto width=(bit_width(*std::max_element(middle,residuals.end()))+7)/8;
+        if(aligned_time && field==1 && scale && order==1){
+            // A single, possibly partial chunk determines its own width.
+            const auto first_count=std::min<std::size_t>(128,residuals.size());
+            const auto middle=residuals.begin()+first_count;
+            const auto start=middle==residuals.end()?residuals.begin():middle;
+            auto width=(bit_width(*std::max_element(start,residuals.end()))+7)/8;
             auto first=std::max(width,(bit_width(*std::max_element(residuals.begin(),middle))+7)/8);
             if(width>=2){
                 S out;
                 for(auto b:{scale,style,order,0u})out.push_back(char(b));
                 var(out,factor);out+=extra;
-                const auto size=out.size()+(values.size()+127)/128+128*first+(values.size()-128)*width;
+                const auto size=out.size()+(values.size()+127)/128+
+                                first_count*first+(values.size()-first_count)*width;
                 if(size<=(1u<<20)){
                     out.reserve(size);
                     S local;
@@ -810,8 +814,13 @@ S binary_encode(V raw,V filtered,unsigned max_mode=1,bool high=false,bool compac
                         best={21,std::move(compacted)};
                 }
             }
-            if(quick && i==1 && (mode!=1 || (best.codec!=7 && best.codec!=21) || best.payload.size()<1024))
-                quick->aligned_time.clear();
+            if(quick && i==1 && !quick->aligned_time.empty()){
+                // Short charts can also replace an ordinary time column.
+                const bool eligible=count<=detail::short_rows
+                    ? (best.codec==1 || best.codec==7 || best.codec==21) && best.payload.size()>=128
+                    : mode==1 && (best.codec==7 || best.codec==21) && best.payload.size()>=1024;
+                if(!eligible)quick->aligned_time.clear();
+            }
             // One deeper match search for short or highly repetitive lanes.
             // Skip long, noisy streams where the search is expensive.
             if(quick && i==2 && length<=(256u<<10) && best.payload.size()>=32 &&
@@ -1126,7 +1135,7 @@ EncodedBlock detail::automatic_block(V raw,S* prior) {
             const auto rows=read32(data,0);
             S binary;
             auto prefer_binary=[&](std::size_t n){
-                const auto margin=rows>4096 && columns.codec!=21?n/20:0;
+                const auto margin=rows>detail::short_rows && columns.codec!=21?n/20:0;
                 return n && n+margin<columns.payload.size();
             };
             if(columns.payload.size()>data.size()/64){

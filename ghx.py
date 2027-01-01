@@ -360,7 +360,7 @@ def _automatic(raw, *, prior=None):
             binary = b""
 
             def prefer_binary(n):
-                margin = n // 20 if rows > 4096 and best[0] != 21 else 0
+                margin = n // 20 if rows > ghx_binary.SHORT_ROWS and best[0] != 21 else 0
                 return 0 < n and n + margin < len(best[1])
 
             if len(best[1]) > len(data) // 64:
@@ -372,9 +372,11 @@ def _automatic(raw, *, prior=None):
                 elif len(best[1]) > len(data) // 8:
                     best = shorter(best, 21, b"\1" + prefix + compact(data, preset=3))
                 if len(raw) <= AUTO_BLOCK and rows <= 131072 and len(best[1]) > 96:
+                    # The short-block refinement uses Zstandard only.
+                    align = aligned_time if zstd is not None or rows > ghx_binary.SHORT_ROWS else None
                     directory = ghx_binary.encode(raw, data, column, patched=True, quick=True,
                                                   refine_time=refine_time, refine_lane=refine_lane,
-                                                  aligned_time=aligned_time)
+                                                  aligned_time=align)
                     binary = ghx_binary.compact_directory(directory)
             # Preserve the level-19 trial if the original directory lost.
             # Compare the refined directory against the strongest challenger.
@@ -902,8 +904,10 @@ def _flat_envelope(meta, raw, compressed, automatic):
     return tag, stored, False
 
 
-def _restore_prior(layout, codec):
-    return layout == "prior" or (layout == "original_time" and codec == 24)
+def _restore_prior(layout, codec, rows):
+    return layout == "prior" or (codec == 24 and (
+        layout == "original_time" or
+        (layout == "original_short_time" and rows <= ghx_binary.SHORT_ROWS)))
 
 
 def _emit_flat_tail(scratch, out, layout, expected):
@@ -917,7 +921,7 @@ def _emit_flat_tail(scratch, out, layout, expected):
         magic, codec, reserved, rows, raw_size, size, checksum = BLOCK.unpack(header)
         if not 0 < size <= MAX_BLOCK or old_size > MAX_BLOCK:
             fail("invalid flat suffix extent")
-        replace = old_size != 0 and _restore_prior(layout, codec)
+        replace = old_size != 0 and _restore_prior(layout, codec, rows)
         if replace:
             header = BLOCK.pack(magic, codec, reserved, rows, raw_size, old_size, checksum)
         out.write(header)
@@ -959,9 +963,10 @@ def pack(source, destination, profile="auto", block_size=None, indexed=None,
     window = ghx_segment.WindowCache(encode, adaptive, reuse_identical_blocks)
     with open(source, encoding="utf-8") as src, atomic_output(destination) as out, ExitStack() as scratch:
         out.write(HEADER.pack(b"GHX1", 2 if indexed else 1))
-        tail = prior_offsets = mixed_offsets = None
-        prior_bytes = refined_bytes = time_saved = 0
+        tail = prior_offsets = mixed_offsets = short_offsets = None
+        prior_bytes = refined_bytes = time_saved = short_saved = 0
         first_codec = None
+        first_time_short = False
         previous_packet = last_frame = paired_frame = None
 
         def omit_index(error):
@@ -980,6 +985,7 @@ def pack(source, destination, profile="auto", block_size=None, indexed=None,
         def flush(final=False):
             nonlocal count, bounds, tail, prior_offsets, prior_bytes, refined_bytes
             nonlocal mixed_offsets, time_saved, first_codec
+            nonlocal short_offsets, short_saved, first_time_short
             nonlocal previous_packet, last_frame, paired_frame
             if not count:
                 return
@@ -1000,6 +1006,13 @@ def pack(source, destination, profile="auto", block_size=None, indexed=None,
                     offsets.append(out.tell())
                     out.writelines(frame(stored))
                 else:
+                    # Preserve the layout that only aligns long ID 24 blocks.
+                    # Copy its prefix before extending the other tables.
+                    if 0 < short_saved < time_saved:
+                        if short_offsets is None:
+                            prefix = (mixed_offsets or prior_offsets) if first_time_short else offsets
+                            short_offsets = prefix.copy()
+                        short_offsets.append(out.tell() + refined_bytes + short_saved)
                     # The pre-alignment writer refined ID 8 alone. Its offsets
                     # match an existing table until both codecs move a block.
                     if 0 < time_saved < prior_bytes - refined_bytes:
@@ -1012,10 +1025,10 @@ def pack(source, destination, profile="auto", block_size=None, indexed=None,
                     # adjacent identical packets paired for the native cache.
                     if final:
                         last_frame = frame(stored)
-                        if prior and (codec, prior[0]) == previous_packet:
+                        if prior and (codec, rows, prior[0]) == previous_packet:
                             paired_frame = frame(prior[0])
                     else:
-                        previous_packet = (codec, prior[0]) if prior else None
+                        previous_packet = (codec, rows, prior[0]) if prior else None
                         # One BLK1 header and payload per physical frame.
                         # Only a different prior payload needs extra space.
                         old_size = len(prior[0]) if prior else 0
@@ -1024,6 +1037,10 @@ def pack(source, destination, profile="auto", block_size=None, indexed=None,
                         if prior:
                             tail.write(prior[0])
                             if codec == 24:
+                                if not time_saved:
+                                    first_time_short = rows <= ghx_binary.SHORT_ROWS
+                                if rows <= ghx_binary.SHORT_ROWS:
+                                    short_saved += old_size - len(stored)
                                 time_saved += old_size - len(stored)
                         prior_bytes += BLOCK.size + (old_size or len(stored))
                         refined_bytes += BLOCK.size + len(stored)
@@ -1069,11 +1086,12 @@ def pack(source, destination, profile="auto", block_size=None, indexed=None,
             # complete suffixes, including each compressed offset table.
             layout, expected, best_cost = "refined", refined_bytes, len(stored)
             for trial, table, extent in (("prior", prior_offsets, prior_bytes),
-                                         ("original_time", mixed_offsets, refined_bytes + time_saved)):
+                                         ("original_time", mixed_offsets, refined_bytes + time_saved),
+                                         ("original_short_time", short_offsets, refined_bytes + short_saved)):
                 if table is None:
                     continue
                 extra = extent - refined_bytes
-                if paired_frame and _restore_prior(trial, previous_packet[0]):
+                if paired_frame and _restore_prior(trial, *previous_packet[:2]):
                     extra += len(paired_frame[1]) - len(last_frame[1])
                 if extra >= best_cost:
                     continue
@@ -1088,7 +1106,7 @@ def pack(source, destination, profile="auto", block_size=None, indexed=None,
                 if cost < best_cost or (cost == best_cost and trial == "prior" and prefer_previous):
                     tag, stored = old_tag, old_stored
                     layout, expected, best_cost = trial, extent, cost
-            if paired_frame and _restore_prior(layout, previous_packet[0]):
+            if paired_frame and _restore_prior(layout, *previous_packet[:2]):
                 last_frame = paired_frame
             _emit_flat_tail(tail, out, layout, expected)
             out.writelines(last_frame)

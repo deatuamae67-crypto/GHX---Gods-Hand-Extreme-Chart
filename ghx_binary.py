@@ -6,6 +6,7 @@ import ghx_columns as c
 LIMIT=c.LIMIT
 SUB=(0,1,2,3,7,9,12,13)
 CHUNK=128
+SHORT_ROWS = 4096
 MASK=(1<<64)-1
 
 
@@ -97,7 +98,7 @@ def numeric_candidates(tokens,patched=False,*,field=0,aligned_time=None):
     for v in values:factor=gcd(factor,abs(v))
     factor=factor or 1
     values=[v//factor for v in values]
-    large = field and len(tokens) > 4096
+    large = field and len(tokens) > SHORT_ROWS
     for order in range(4):
         if large and order != (1 if field == 1 else 3) and not (field == 3 and order == 0):
             continue
@@ -108,14 +109,16 @@ def numeric_candidates(tokens,patched=False,*,field=0,aligned_time=None):
             res.append(r);gap=v-prev;prev=v
         # A fixed whole-byte stride exposes matches across chunk boundaries.
         # The absolute start can widen the first chunk independently.
-        if aligned_time is not None and large and field == 1 and scale and order == 1:
-            width = (max(res[CHUNK:]).bit_length() + 7) // 8
+        if aligned_time is not None and field == 1 and scale and order == 1:
+            # A single, possibly partial chunk determines its own width.
+            first_count = min(len(res), CHUNK)
+            width = (max(res[CHUNK:] or res).bit_length() + 7) // 8
             first = max(width, (max(res[:CHUNK]).bit_length() + 7) // 8)
             aligned = bytearray([scale, style, order, 0])
             c.put(aligned, factor)
             aligned += extra
             chunks = (len(res) + CHUNK - 1) // CHUNK
-            size = len(aligned) + chunks + first * CHUNK + (len(res) - CHUNK) * width
+            size = len(aligned) + chunks + first * first_count + (len(res) - first_count) * width
             if width >= 2 and size <= 1 << 20:
                 # One large gap can pad almost every row. On short streams
                 # keep a second layout only from the first narrower chunk.
@@ -288,8 +291,15 @@ def encode(raw,filtered,choose,ieee_candidates=None,entropy_candidates=None,patc
         mode,codec,data,packed=best
         if i==1 and refine_time is not None:
             codec,packed=refine_time(data,codec,packed)
-        if i == 1 and aligned_time and (mode != 1 or codec not in (7, 21) or len(packed) < 1024):
-            aligned_time.clear()
+        if i == 1 and aligned_time:
+            # Short charts can also start with an ordinary time column.
+            # The aligned candidate comes from the original decimal tokens.
+            if count <= SHORT_ROWS:
+                eligible = codec in (1, 7, 21) and len(packed) >= 128
+            else:
+                eligible = mode == 1 and codec in (7, 21) and len(packed) >= 1024
+            if not eligible:
+                aligned_time.clear()
         if i==2 and refine_lane is not None:
             codec,packed=refine_lane(data,codec,packed)
         head.extend((mode,codec));c.put(head,len(data));c.put(head,len(packed))

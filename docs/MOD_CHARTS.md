@@ -311,6 +311,48 @@ The Python writer saved the same 120 bytes (548,831 → 548,711) and the same 4,
 
 As a control we rebuilt the [original 40 synthetic inputs](#exact-decimal-time-bounds) and matched their fingerprint. All three native writers produced byte-identical files totalling 16,235,781 bytes. Both readers checked another 3,755,055 shuffled positions in 78 blocks without a miss or an extra decode. With 12 pairs, verified opening and resident lookup measured 1,042.270 → 1,046.357 ms and 88.885 → 89.016 ns against main, and 882.953 → 874.834 ms and 113.125 → 109.972 ns against `193bfc8`.
 
+## Short fractional timestamp blocks
+
+We compared automatic GHX1 against [main after PR 26](https://github.com/deatuamae67-crypto/GHX---Gods-Hand-Extreme-Chart/commit/752b21d90c11cd2af78b5d2ec872ee98d1ccc106). The [pack list at `fe900c3`](https://github.com/deatuamae67-crypto/Gods-Hand-of-Principality-And-Demise/blob/fe900c3ff47818f746345b42b4f5fa88b50216f2/modpacks/packs.txt) still named the same 14 folders and pinned PulseForge revision. The 139 small and 16 large sources matched their Git blob IDs and [both sample fingerprints](#keeping-the-final-frame). The 8,702,284-byte source with 379,502 notes remained unavailable to both builds. No mod charts are included.
+
+The 155 complete native files saved **9,822 bytes (1.790%)**. Total bits divided by 4,580,658 records fell from **0.9583 to 0.9411**. The 60 smaller files saved 3 to 1,406 bytes apiece. All other 95 were byte-identical. Across all 126 charts of at most 4,096 records, sizes fell from 146,174 to 136,352 bytes. Python saved the same 9,822 bytes across the real sample (548,711 → 538,889).
+
+Only the timestamp stream and its ID 24 directory fields changed in the 60 affected blocks. Before alignment, 46 used fixed-point data with raw LZMA2, eight used ordinary columns with raw LZMA2 and six used fixed-point data with DEFLATE. The new streams had 124,366 bytes before compression, up from 105,738. Whole-byte deltas let Zstandard find matches across rows. The [short-block search](AUTOMATIC.md#how-a-block-is-selected) costs up to two additional level-19 trials, each below 35 KiB of uncompressed data per worker, plus the original directory, compressed candidates and compressor workspace. Each note still has its own delta, including zero.
+
+We also found a lookup discontinuity. A one-block chart of 128 records could require reading 127 preceding lengths while a 129-record chart with summaries needed at most seven. With room in the cache the native reader now uses the same eight-row samples for single-block charts from 9 to 128 records. Up to eight rows already meet that bound. The size of the ordinal directory and the bytes on disk are unaffected. The reader skips the extra summary on multi-block charts and when the remaining budget is too small. See [resident O(1) access and fallback costs](AUTOMATIC.md#looking-up-individual-notes).
+
+### Matched measurements
+
+We used [the same Linux toolchain](#byte-aligned-fractional-timestamps). For packing, we alternated four single-worker CLI pairs per input and summed per-file median process CPU seconds. The packing measurements used the final encoder and writer before the lookup change. We checked their object files and every output against the final build. For playback, two processes pinned to the same CPU alternated their own readers and files. After two warm-up pairs we timed 12 pairs of fresh, fully verified opens with the OS cache available, followed by 100,000 `visit_note` calls per open (`mt19937_64` seeded with 437 per chart, modulo note count). Each chart used both orders equally. Open time sums per-chart median thread CPU times. Position time is the median of the per-chart medians. Subsets overlap.
+
+| Inputs | Complete bytes | Pack CPU (s) | Verified open (ms) | Resident position (ns) |
+|---|---:|---:|---:|---:|
+| 155 real | 548,677 → 538,855 | 55.898 → 54.899 | 1,480.583 → 1,395.131 | 64.861 → 63.789 |
+| 60 smaller real files | 79,976 → 70,154 | 4.154 → 4.344 | 27.626 → 26.297 | 61.234 → 61.061 |
+| 10 real with 9–128 records | 5,346 → 5,287 | 0.191 → 0.216 | 2.326 → 2.305 | 308.376 → 64.771 |
+| 40 short synthetic | 111,090 → 110,636 | 2.095 → 2.311 | 25.814 → 25.812 | 74.999 → 65.407 |
+| 12 synthetic with 9–128 records | 6,120 → 6,120 | 0.261 → 0.265 | 2.483 → 2.302 | 383.822 → 66.939 |
+| 5 mixed offset cases (24 pairs) | 13,097 → 13,095 | 2.734 → 2.895 | 35.002 → 35.837 | 70.371 → 72.548 |
+
+The 10 real single-block charts with 9–128 notes gained 277 to 292 bytes of cache charge each, **2,785 bytes** across all 155 (144,847,312 → 144,850,097). Median resident lookup on those ten fell by 79.0%. Repeating the same position sequence five times per open in 12 reversed pairs measured 270.363 → 59.952 ns on that subset. The 12 corresponding synthetic cases cost 307 to 322 extra bytes each and measured 330.115 → 59.062 ns over 24 reversed pairs. Only one of the ten real files also shrank, from 692 to 633 bytes.
+
+In 24 reversed pairs the real sample measured 1,262.564 → 1,260.291 ms for verified opening and 62.769 → 62.871 ns per position. Opening the ten smallest eligible charts took 2.483 → 2.624 ms (+5.67%) while lookup fell from 326.404 to 64.797 ns. On the 60 smaller files verified opening fell 1.54% and lookup rose 1.17%. The 40 short synthetic cases measured −1.74% and −7.32% respectively. In the first real comparison the 86 files with neither a byte change nor an extra summary also opened 5.80% faster, so we cannot attribute the aggregate open-time difference to the new code. The gain that repeated was resident lookup on short single-block charts. On the five offset cases the first run measured +2.39% for verified opening and +3.09% for lookup. With the file order reversed and 48 pairs of 500,000 visits, the differences were +0.54% and −0.40%.
+
+Packing the 60 changed real files took 4.56% more CPU. The full real sample varied from +1.18% in a preliminary run with identical output to −1.79% here. The 40 short synthetic cases cost 10.31% more to pack, including +32.97% on the three that shrank. The writer now compares [one extra offset table](AUTOMATIC.md#counting-the-compressed-offsets) when both short and long ID 24 improvements shift later offsets. In an earlier trial, reducing a short packet by one byte could increase the complete file size. Three of five mixed archives grew by one to four bytes. Keeping the earlier long-only timestamp choice restored all three. Two others saved one byte each. This comparison groups earlier packets and does not search every subset. Nine further combinations with ID 8 matched the smallest of the four priced layouts in both writers.
+
+### Synthetic inputs and checks
+
+For the 40 short cases use [`fractional_chart`](../tests/test_automatic.py) with 94, 127, 128, 129, 255, 513, 1,536, 4,095, 4,096 and 4,097 rows, including a duplicate across empty sections. Reset `random.Random(437)` and the integer coefficient 27182818284590452 for each file. Use ten fractional digits, lane `i % 4`, zero sustain and each of the following updates before emitting row `i` from zero.
+
+- Add `150000000100 + 7 * rng.randrange(17)` and subtract `10**14` at `i == rows // 2`.
+- Add `123456789012 + 19 * rng.randrange(23)`.
+- Add `123456789012 + rng.randrange(10**10)`.
+- Only at multiples of four, add `123456789012` plus `rng.randrange(10**10)` at multiples of 12 or `i % 3` otherwise.
+
+The [source fingerprint](#selection) was `ea5d162d86589498b63e26b30282a4d590d0993d8a3ac2846117cfab67bfe848`. Only the second pattern at 1,536, 4,095 and 4,096 rows shrank, by 454 bytes in total in both writers. The other 37 were identical. Without Zstandard, Python matched main byte for byte on these 40 inputs and the 60 real charts that shrank with Zstandard. The [original 40 synthetic controls](#exact-decimal-time-bounds) matched their source fingerprint. All 16,235,781 archive bytes were unchanged. In 12 pairs, verified opening took 1,198.943 → 1,221.287 ms (+1.86%) and resident positioning took 206.813 → 195.999 ns. Two controls gained one summary each.
+
+We checked metadata, section numbers and every record in order against the sources, compared the native record streams and ran the independent validator. One and four native workers produced identical bytes on the real sample and both sets of 40 synthetic inputs. Across those inputs and the five offset cases, both readers matched **8,440,351** shuffled positions against the sequential records in 341 blocks with zero misses and no extra decodes.
+
 ## Section headers in the GHXD manifest
 
 Against [main after PR 22](https://github.com/deatuamae67-crypto/GHX---Gods-Hand-Extreme-Chart/commit/f7576714d8f5963d9363d7b72ac5e5060ee6083a), the [additional DEFLATE trial](AUTOMATIC.md#metadata-compatibility) saved **1,343 bytes (0.206%)** on complete native files. The 54 smaller archives retained byte-identical physical blocks, offsets and expanded manifests. The other 102 files were identical throughout. Stored manifest payloads went from 57,517 to 56,174 bytes. A separate comparison of the Python writers went from 651,580 to 650,250 bytes, with 56 smaller files and 100 identical files.

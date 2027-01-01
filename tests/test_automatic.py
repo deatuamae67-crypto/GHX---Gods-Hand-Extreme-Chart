@@ -58,17 +58,43 @@ def fractional_notes(count, period):
     return notes
 
 
-def fractional_chart(notes):
+def short_time_notes(count, choices):
+    rng = random.Random(437)
+    value = 27182818284590452
+    notes = []
+    for i in range(count):
+        value += 123456789012 + 239487613 * (1 + rng.randrange(choices))
+        if i % 31 == 30:
+            value -= 10**12
+        whole, fraction = divmod(value, 10**10)
+        notes.append(f"[{whole}.{fraction:010},{i % 4},0]")
+    return notes
+
+
+def fractional_chart(notes, *, prefix=(), suffix=(), title="test"):
     split = len(notes) // 3
     notes[split] = notes[split - 1]
-    return ('{"song":{"song":"test","bpm":120,"notes":[{"sectionNotes":[' +
-            ",".join(notes[:split]) + ']},{},{"sectionNotes":[]},{"mustHitSection":true,"sectionNotes":[' +
-            ",".join(notes[split:]) + ']}]}}')
+    return ('{"song":{"song":' + json.dumps(title) + ',"bpm":120,"notes":[{"sectionNotes":[' +
+            ",".join([*prefix, *notes[:split]]) + ']},{},{"sectionNotes":[]},{"mustHitSection":true,"sectionNotes":[' +
+            ",".join([*notes[split:], *suffix]) + ']}]}}')
 
 
 def fractional_cases():
     for rows, period in FRACTIONAL_CASES:
         yield str(period), rows, fractional_chart(fractional_notes(rows, period))
+
+    for rows in (127, 128, 129):
+        yield f"short-{rows}", rows, fractional_chart(short_time_notes(rows, 24))
+
+    # This one starts with an ordinary time column on Zstandard 1.5.7.
+    rng = random.Random(437)
+    value = 27182818284590452
+    notes = []
+    for i in range(4096):
+        value += 123456789012 + 19 * rng.randrange(23)
+        whole, fraction = divmod(value, 10**10)
+        notes.append(f"[{whole}.{fraction:010},{i % 4},0]")
+    yield "short-limit", len(notes), fractional_chart(notes)
 
     # Most deltas fit in two bytes. A backwards jump needs three and
     # the first absolute timestamp needs four. Retain trailing zeroes.
@@ -127,6 +153,47 @@ def check_mixed_layouts(source, target, pack, packet_sizes):
                 return offsets[2] + last + out.tell()
 
             assert target.stat().st_size == min(cost(()), cost((8, 24)), cost((24,)))
+
+
+def check_short_offsets(source, target, pack, packet_sizes):
+    # A one-byte saving on the short block can grow the compressed offsets
+    # enough to lose overall. Keep the aligned long block in that case.
+    long_notes = fractional_notes(9203, 32)
+    width = sum(ghx.RECORD.size + len(note) for note in long_notes)
+    spacer = '[3,1,0,"' + 'x' * (width - 60) + '"]'
+    for rows, choices, title, first in ((128, 3, "[8,280,419,2366] 0", True),
+                                        (129, 16, "[8,1947,2363] 113", False),
+                                        (128, 3, "test", False)):
+        text = fractional_chart(short_time_notes(rows, choices), title=title,
+                                prefix=() if first else long_notes,
+                                suffix=[spacer, *long_notes, spacer] if first else [spacer])
+        source.write_text(text, encoding="utf-8")
+        target.unlink(missing_ok=True)
+        pack(source, target, width)
+        count = len(long_notes) + rows + (2 if first else 1)
+        assert ghx.verify(target, source) == validate_ghx.validate(target)["actual_notes"] == count
+        with ghx.Reader(target) as reader:
+            sizes = []
+            for i in range(len(reader.offsets)):
+                codec, n, raw_size, _, packet = reader.block_payload(i)
+                if codec == 24:
+                    actual, small, old = packet_sizes(ghx.decompress(codec, packet, raw_size))
+                    assert actual == codec
+                    sizes.append((n, small, old or small))
+                else:
+                    sizes.append((n, len(packet), len(packet)))
+            assert [n for n, *_ in sizes] == ([128, 2, 9202, 1] if first else [9203, rows, 1])
+
+            def cost(restore_up_to):
+                offsets = [ghx.HEADER.size]
+                for n, small, old in sizes:
+                    offsets.append(offsets[-1] + ghx.BLOCK.size + (old if n <= restore_up_to else small))
+                meta = dict(reader.manifest, blocks=offsets[:-1])
+                out = io.BytesIO()
+                ghx.write_manifest(out, ghx.encode_json(meta).encode(), True, dictionary=True)
+                return offsets[-1] + out.tell()
+
+            assert target.stat().st_size == min(cost(0), cost(4096), cost(count))
 
 
 def offset_chart(period):
@@ -415,6 +482,19 @@ class AutomaticTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     ghx_binary.expand_numeric(bad, len(tokens), True)
 
+    def test_short_time_chunk_boundaries(self):
+        # A lone value reduces to one after factoring and needs no trial.
+        self.assertFalse(self._aligned_trials([b"123456.78"]))
+        for rows in (127, 128, 129, 4095, 4096, 4097):
+            tokens = [b"123456.78", b"123456.78", b"0.10", b"100.01"] * (rows // 4 + 1)
+            tokens = tokens[:rows]
+            expected = b"".join(bytes([13, len(t)]) + t for t in tokens)
+            streams = self._aligned_trials(tokens)
+            self.assertTrue(streams)
+            for stream in streams:
+                self.assertEqual(ghx_binary.expand_numeric(stream, rows, True), expected)
+        self.assertFalse(self._aligned_trials([b"0.01", b"0.02"] * 64))
+
     def test_local_widths_only_for_distinct_short_streams(self):
         trial = self._aligned_trials
         # Exactly 64 KiB with two bytes per row and 255 chunk widths.
@@ -629,21 +709,25 @@ class AutomaticTests(unittest.TestCase):
             ghx.pack(source, target, block_size=width)
 
         check_mixed_layouts(self.source, self.output, pack, packet_sizes)
+        check_short_offsets(self.source, self.output, pack, packet_sizes)
 
     def test_shared_tail_replays_all_layouts_across_a_spill(self):
         # A shared payload crosses the copy buffer boundary. Neither of the
         # surrounding alternative packets can bleed into it on replay.
-        pairs = [(24, b"a", b"alpha"), (8, b"x" * 65537, b""), (8, b"b", b"beta")]
+        pairs = [(24, 4096, b"a", b"alpha"), (8, 1, b"x" * 65537, b""),
+                 (24, 4097, b"c", b"gamma"), (8, 1, b"b", b"beta")]
 
-        def frame(codec, payload):
-            return ghx.BLOCK.pack(b"BLK1", codec, bytes(3), 1, 100000, len(payload), bytes(32)) + payload
+        def frame(codec, rows, payload):
+            return ghx.BLOCK.pack(b"BLK1", codec, bytes(3), rows, 100000, len(payload), bytes(32)) + payload
 
         with tempfile.SpooledTemporaryFile(max_size=128) as scratch:
-            for codec, packet, old in pairs:
-                scratch.write(struct.pack("<I", len(old)) + frame(codec, packet) + old)
-            for layout, restore in (("prior", (8, 24)), ("refined", ()), ("original_time", (24,))):
+            for codec, rows, packet, old in pairs:
+                scratch.write(struct.pack("<I", len(old)) + frame(codec, rows, packet) + old)
+            for layout, restore in (("prior", (0, 2, 3)), ("refined", ()),
+                                    ("original_time", (0, 2)), ("original_short_time", (0,))):
                 out = io.BytesIO()
-                expected = b"".join(frame(c, old if c in restore and old else p) for c, p, old in pairs)
+                expected = b"".join(frame(c, n, old if i in restore else p)
+                                    for i, (c, n, p, old) in enumerate(pairs))
                 ghx._emit_flat_tail(scratch, out, layout, len(expected))
                 self.assertEqual(out.getvalue(), expected)
             scratch.truncate(scratch.tell() - 1)

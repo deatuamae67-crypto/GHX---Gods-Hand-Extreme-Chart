@@ -262,9 +262,11 @@ struct DecodedBlock {
             if(!decimal || group.end<c)group.end=std::move(c);
         }
     }
-    std::size_t summarize(std::size_t budget) {
+    std::size_t summarize(std::size_t budget,bool single_block) {
         const auto count=static_cast<std::size_t>((rows+width-1)/width);
-        if(count<2 || count>budget/sizeof(RangeGroup))return 0;
+        // Even a single group provides ordinal samples at rows 8, 16, ...
+        // Only add it when it cannot displace another block from the cache.
+        if(rows<=RangeGroup::step || (count==1 && !single_block) || count>budget/sizeof(RangeGroup))return 0;
         std::vector<RangeGroup> result;
         result.reserve(count);
         if(result.capacity()>budget/sizeof(RangeGroup))return 0;
@@ -621,7 +623,7 @@ struct TemporalReader::Impl {
         // bookkeeping allowance. In-flight allocations are transient.
         auto charge=data->bytes->capacity()+sizeof(std::string)+sizeof(DecodedBlock)+sizeof(Cached)+128;
         if(charge>options.cache_bytes)return 0;
-        return charge+data->summarize(options.cache_bytes-charge);
+        return charge+data->summarize(options.cache_bytes-charge,reader.blocks()==1);
     }
     // Only the owner of the in-flight load can publish its result.
     void insert(std::size_t id,const Block& data,std::size_t charge) {
