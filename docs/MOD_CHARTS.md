@@ -319,7 +319,7 @@ The 155 complete native files saved **9,822 bytes (1.790%)**. Total bits divided
 
 Only the timestamp stream and its ID 24 directory fields changed in the 60 affected blocks. Before alignment, 46 used fixed-point data with raw LZMA2, eight used ordinary columns with raw LZMA2 and six used fixed-point data with DEFLATE. The new streams had 124,366 bytes before compression, up from 105,738. Whole-byte deltas let Zstandard find matches across rows. The [short-block search](AUTOMATIC.md#how-a-block-is-selected) costs up to two additional level-19 trials, each below 35 KiB of uncompressed data per worker, plus the original directory, compressed candidates and compressor workspace. Each note still has its own delta, including zero.
 
-We also found a lookup discontinuity. A one-block chart of 128 records could require reading 127 preceding lengths while a 129-record chart with summaries needed at most seven. With room in the cache the native reader now uses the same eight-row samples for single-block charts from 9 to 128 records. Up to eight rows already meet that bound. The size of the ordinal directory and the bytes on disk are unaffected. The reader skips the extra summary on multi-block charts and when the remaining budget is too small. See [resident O(1) access and fallback costs](AUTOMATIC.md#looking-up-individual-notes).
+We also found a lookup discontinuity. A one-block chart of 128 records could require reading 127 preceding lengths while a 129-record chart with summaries needed at most seven. With room in the cache the native reader uses the same eight-row samples for single-block charts from 9 to 128 records. Up to eight rows already meet that bound. The size of the ordinal directory and the bytes on disk are unaffected. See [the multi-block follow-up](#short-blocks-in-resident-multi-block-charts) and [resident O(1) access and fallback costs](AUTOMATIC.md#looking-up-individual-notes).
 
 ### Matched measurements
 
@@ -352,6 +352,29 @@ For the 40 short cases use [`fractional_chart`](../tests/test_automatic.py) with
 The [source fingerprint](#selection) was `ea5d162d86589498b63e26b30282a4d590d0993d8a3ac2846117cfab67bfe848`. Only the second pattern at 1,536, 4,095 and 4,096 rows shrank, by 454 bytes in total in both writers. The other 37 were identical. Without Zstandard, Python matched main byte for byte on these 40 inputs and the 60 real charts that shrank with Zstandard. The [original 40 synthetic controls](#exact-decimal-time-bounds) matched their source fingerprint. All 16,235,781 archive bytes were unchanged. In 12 pairs, verified opening took 1,198.943 → 1,221.287 ms (+1.86%) and resident positioning took 206.813 → 195.999 ns. Two controls gained one summary each.
 
 We checked metadata, section numbers and every record in order against the sources, compared the native record streams and ran the independent validator. One and four native workers produced identical bytes on the real sample and both sets of 40 synthetic inputs. Across those inputs and the five offset cases, both readers matched **8,440,351** shuffled positions against the sequential records in 341 blocks with zero misses and no extra decodes.
+
+### Short blocks in resident multi-block charts
+
+The [first short-block reader](https://github.com/deatuamae67-crypto/GHX---Gods-Hand-Extreme-Chart/commit/1c2d969d776b409a0115726081af41be598cb6dc) still scanned up to 127 preceding lengths in a short block when another block was present. Waiting for all blocks to fit before sampling avoids displacing any of them. A first trial parsed the timestamps twice and raised verified opening time by 18% on the 18 synthetic multi-block inputs with up to 128 rows per block. The retained version reuses verified extrema and scans only lengths.
+
+We checked the [pack list at 7084dcf](https://github.com/deatuamae67-crypto/Gods-Hand-of-Principality-And-Demise/blob/7084dcf028924373e0ba045d1dad3d8cb71b22f2/modpacks/packs.txt) and reproduced the [139-source fingerprint](#selection). We ran native automatic GHX1 at the default block size and repeated the 126 inputs of at most 4,096 notes with a 4,096-byte block target to exercise short tails. This smaller target increased total storage. The default stays at 2 MiB.
+
+The table compares [main at e50089e](https://github.com/deatuamae67-crypto/GHX---Gods-Hand-Extreme-Chart/commit/e50089e468871d0eeb59731d5a189ced2d4fc9e5) with the full PR. Each row uses the same inputs and block target on both sides. The 80-chart subset has at least two blocks and at least one with 9 through 128 records.
+
+| Inputs | Complete bytes | Verified open (ms) | Resident lookup (ns) |
+|---|---:|---:|---:|
+| 139 real, default | 276,005 → 266,183 | 108.027 → 106.812 | 36.701 → 36.166 |
+| 126 real, 4 KiB | 196,811 → 190,878 | 26.033 → 26.678 | 54.274 → 43.429 |
+| 80 of those 126 | 137,424 → 133,269 | 17.426 → 17.796 | 63.340 → 44.307 |
+| 49 synthetic | 98,039 → 97,831 | 91.613 → 93.272 | 46.821 → 41.179 |
+
+To isolate the reader change we also compared against `1c2d969`. All 314 archives were byte-identical to that revision. Across the 80 charts the 87 new summaries consumed 24,204 extra cache bytes in total, with the same ordinal directory size. Lookup fell from 65.002 to 44.914 ns and from 62.756 to 44.962 ns in reverse file order. Verified opening went from 17.930 to 18.044 ms and from 18.042 to 17.696 ms. On the 139 default real inputs no additional multi-block summaries applied. Against main, opening the 126 smaller-target archives cost 2.48% and 3.94% more in the two runs. Their lookup improved by 19.98% and 18.81%.
+
+We used GCC 14.2 at `-O3` on Linux. For each file two processes on one CPU alternated two warm-up pairs and 12 timed pairs, balancing order. Each fresh verified open was followed by 30,000 cached visits. A per-file `mt19937_64(437)` shuffled all ordinals for a separate audit before drawing positions modulo the note count. Open time sums per-file median thread CPU times. Lookup reports the median of the per-file medians. Both readers checked every shuffled section and note byte string against sequential decoding, with no misses or extra decodes. Across the 314 cases we verified 711,859 records in 645 blocks against the sources, checked metadata and the independent validator, and compared one and four workers on all 150 multi-block cases. Compared with main, 149 files shrank and 165 were identical.
+
+On all 101 cases with eligible short blocks in multi-block files we repeated starts and sustain-overlap queries at five cache budgets. They returned the same counts with full storage, one byte less, just enough for the original blocks and summaries, one byte below that and zero. The first three budgets retained every block. The independent Python pack comparison on the 126 real inputs at 4 KiB went from 196,920 to 190,986 bytes. The Python synthetic totals matched the native ones.
+
+The synthetic controls use [short_time_notes](../tests/test_automatic.py) with five choices. The 13 single-block inputs use `fractional_chart` with 8, 9, 65, 94, 127, 128, 129, 255, 513, 1,536, 4,095, 4,096 and 4,097 rows. For 8, 9, 63, 94, 127, 128, 129, 255, 1,024 and 4,096 rows we also used two or five explicit copies in one section and five across a section break, with a duplicate at one third of each group and the block target set to one group's framed length. Six more default inputs fill the first 2 MiB block with string-extended notes. The pairs of block row counts are (8, 9), (9, 128), (127, 127), (128, 128), (129, 128) and (128, 129).
 
 ## Section headers in the GHXD manifest
 

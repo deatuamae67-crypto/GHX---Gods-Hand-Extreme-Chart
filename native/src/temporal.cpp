@@ -194,6 +194,7 @@ U get32(V s,std::size_t p) {
     U n=0; for(unsigned i=0;i<4;++i) n|=U(static_cast<unsigned char>(s[p+i]))<<(8*i);
     return n;
 }
+struct Bounds { Time min,max,end; };
 // Keep exact bounds for small runs of consecutive records in a decoded
 // cache entry. Both ordered and unsorted queries retain physical order.
 struct RangeGroup {
@@ -204,6 +205,14 @@ struct RangeGroup {
     // already known, so only rows 8, 16, ..., 120 need a sample.
     std::array<std::uint32_t,width/step-1> samples{};
     bool same_as_previous=false;
+    V next_record(V raw,std::size_t& p,std::size_t row) {
+        if(row && row%step==0)samples[row/step-1]=static_cast<std::uint32_t>(p-offset);
+        auto size=get32(raw,p+4);p+=8;
+        check(size<=raw.size()-p,"invalid cached record length");
+        auto note=raw.substr(p,static_cast<std::size_t>(size));
+        p+=static_cast<std::size_t>(size);
+        return note;
+    }
 };
 struct DecodedBlock {
     std::shared_ptr<const std::string> bytes;
@@ -222,12 +231,7 @@ struct DecodedBlock {
         Tap first{},last{};
         bool decimal=false;
         for(std::size_t j=0;j<width && p<raw.size();++j){
-            if(j && j%RangeGroup::step==0)
-                group.samples[j/RangeGroup::step-1]=static_cast<std::uint32_t>(p-group.offset);
-            auto size=get32(raw,p+4);p+=8;
-            check(size<=raw.size()-p,"invalid cached record length");
-            auto fields=timing_tokens(raw.substr(p,static_cast<std::size_t>(size)));
-            p+=static_cast<std::size_t>(size);
+            auto fields=timing_tokens(group.next_record(raw,p,j));
             U stamp,hold;
             if(short_integer(fields.first,stamp) && short_integer(fields.second,hold)){
                 low=std::min(low,stamp);
@@ -262,11 +266,11 @@ struct DecodedBlock {
             if(!decimal || group.end<c)group.end=std::move(c);
         }
     }
-    std::size_t summarize(std::size_t budget,bool single_block) {
+    std::size_t summarize(std::size_t budget,bool allow_short,const Bounds* verified=nullptr) {
         const auto count=static_cast<std::size_t>((rows+width-1)/width);
         // Even a single group provides ordinal samples at rows 8, 16, ...
         // Only add it when it cannot displace another block from the cache.
-        if(rows<=RangeGroup::step || (count==1 && !single_block) || count>budget/sizeof(RangeGroup))return 0;
+        if(rows<=RangeGroup::step || (count==1 && !allow_short) || count>budget/sizeof(RangeGroup))return 0;
         std::vector<RangeGroup> result;
         result.reserve(count);
         if(result.capacity()>budget/sizeof(RangeGroup))return 0;
@@ -277,7 +281,14 @@ struct DecodedBlock {
             // Each full group has exactly 128 framed rows. Equal bytes
             // allow reusing extrema and relative offsets across groups.
             const auto prior_size=i?p-result.back().offset:0;
-            if(i && rows-i*width>=width &&
+            if(count==1 && verified){
+                // This entire block is one group. Only the record offsets
+                // are missing after the initial bounds verification.
+                group.low=verified->min;
+                group.high=verified->max;
+                group.end=verified->end;
+                for(std::size_t j=0;j<rows;++j)group.next_record(raw,p,j);
+            }else if(i && rows-i*width>=width &&
                raw.substr(p,prior_size)==raw.substr(result.back().offset,prior_size)){
                 group.low=result.back().low;
                 group.high=result.back().high;
@@ -355,7 +366,6 @@ void compare_temporal_bounds(const std::array<std::string,3>& a,const std::array
     for(unsigned i=0;i<3;++i)check(equal(Time::parse(a[i]),Time::parse(b[i])),"embedded temporal bounds mismatch");
 }
 struct TemporalReader::Impl {
-    struct Bounds { Time min,max,end; };
     struct Cached { std::size_t id,charge; Block data; };
     std::filesystem::path path;
     StreamingOptions options;
@@ -401,7 +411,18 @@ struct TemporalReader::Impl {
                     while(slots[id].end<=k*stride)++id;
                     anchors.push_back(id);
                 }
-                for(auto it=cache.begin();it!=cache.end();++it)slots[it->id].cached=it;
+                // Defer short summaries until every block is resident. Spending
+                // spare bytes earlier could displace a later block from the cache.
+                const bool all_resident=cache.size()>1 && cache.size()==slots.size();
+                for(auto it=cache.begin();it!=cache.end();++it){
+                    slots[it->id].cached=it;
+                    if(all_resident && it->data->rows<=stride){
+                        const auto spare=options.cache_bytes-stat.cached_bytes;
+                        const auto extra=it->data->summarize(spare,true,&bounds[it->id]);
+                        it->charge+=extra;
+                        stat.cached_bytes+=extra;
+                    }
+                }
                 stat.ordinal_index_bytes=used+anchors.capacity()*sizeof(std::size_t);
                 return;
             }

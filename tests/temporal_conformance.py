@@ -66,6 +66,15 @@ def main():
             ghx.add_index(short, indexed)
             subprocess.run([str(args.api_test.resolve()), "--short", str(indexed), str(n)],
                            check=True, timeout=60)
+        # 9, 128 and 127 rows. Equal holds straddle both a sample and a block
+        # boundary. The last copy belongs to a different section.
+        notes = [(int(i >= 9), b"[3.50,7,500]" if 7 <= i <= 9 else b"[%d,0,0]" % i)
+                 for i in range(264)]
+        write(short, [notes[:9], notes[9:137], notes[137:]])
+        parts = Path(tmp) / "short-parts.ghx"
+        ghx.add_index(short, parts)
+        subprocess.run([str(args.api_test.resolve()), "--short-parts", str(parts)],
+                       check=True, timeout=60)
         # Several 128-record cache groups in one block. The third group
         # goes backwards, and a sustain crosses all the other groups.
         wide=Path(tmp)/"many-rows.ghx"
