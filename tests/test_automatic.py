@@ -489,10 +489,16 @@ class AutomaticTests(unittest.TestCase):
             tokens = [b"123456.78", b"123456.78", b"0.10", b"100.01"] * (rows // 4 + 1)
             tokens = tokens[:rows]
             expected = b"".join(bytes([13, len(t)]) + t for t in tokens)
-            streams = self._aligned_trials(tokens)
-            self.assertTrue(streams)
-            for stream in streams:
-                self.assertEqual(ghx_binary.expand_numeric(stream, rows, True), expected)
+            # Every chunk starts with a 25-bit zigzag delta. Even a single
+            # trailing row needs a four-byte stride and its own width tag.
+            stream, = self._aligned_trials(tokens)
+            self.assertEqual(stream[:6], bytes([2, 1, 1, 0, 1, 2]))
+            pos = 6
+            for start in range(0, rows, 128):
+                self.assertEqual(stream[pos], 32)
+                pos += 1 + 4 * min(128, rows - start)
+            self.assertEqual(pos, len(stream))
+            self.assertEqual(ghx_binary.expand_numeric(stream, rows, True), expected)
         self.assertFalse(self._aligned_trials([b"0.01", b"0.02"] * 64))
 
     def test_local_widths_only_for_distinct_short_streams(self):

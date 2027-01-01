@@ -64,7 +64,8 @@ def main():
             write(short, [notes])
             indexed = Path(tmp) / f"indexed-{n}.ghx"
             ghx.add_index(short, indexed)
-            subprocess.run([str(args.api_test.resolve()), "--short", str(indexed)], check=True, timeout=60)
+            subprocess.run([str(args.api_test.resolve()), "--short", str(indexed), str(n)],
+                           check=True, timeout=60)
         # Several 128-record cache groups in one block. The third group
         # goes backwards, and a sustain crosses all the other groups.
         wide=Path(tmp)/"many-rows.ghx"

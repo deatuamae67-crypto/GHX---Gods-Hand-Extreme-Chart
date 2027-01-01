@@ -22,12 +22,14 @@ void expect_note(ghx::TemporalReader& reader,std::uint64_t id,unsigned section,s
 }
 int main(int argc,char** argv) {
     try {
-        if(argc==3 && std::string(argv[1])=="--short"){
+        if(argc==4 && std::string(argv[1])=="--short"){
             ghx::TemporalReader reader(argv[2]);
+            const auto n=std::stoull(argv[3]);
+            check(reader.notes()==n,"wrong short fixture count");
             const auto before=reader.stats();
-            const auto n=reader.notes();
             check(before.cached_blocks==1 && reader.has_ordinal_index(),"missing short block");
-            for(auto i=n;i-->0;){
+            for(auto i=n;i>0;){
+                --i;
                 auto json=(i==7 || i==8)?"[3.50,7,500]":"["+std::to_string(i)+",0,0]";
                 expect_note(reader,i,i>=8,json);
             }
