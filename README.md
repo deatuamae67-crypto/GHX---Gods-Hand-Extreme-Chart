@@ -6,6 +6,20 @@ Experimental standalone lossless FNF chart container for [God's Hand of Principa
 
 GHX preserves one explicit serialized note record per original note, including identical duplicates and ordering. Generic compression exploits byte redundancy. The chart schema contains no note multipliers, count-as-N notes, or procedural generators.
 
+## Layered charts and IUTK measurements
+
+[Reader and CLI](tools/ghxl/GHXL.md) · [Exact statistics](tools/ghxl/measurements.json)
+
+| Sample | Chart bytes | Notes | Peak NPS | Distinct times |
+|---|---:|---:|---:|---:|
+| Abode GHXL 2585 | 9,774,801 | 1.17705e778 | 2.81128e777 | 13,119 |
+| Abode GHXL 2048 | 9,389,318 | 3.23170e616 | 3.23169e616 | 13,119 |
+| IUTK v3 | 121 | 17,856 | 17,856 | 1 |
+| IUTK v4 | 35 | 17,856 | 17,856 | 1 |
+| IUTK v5 single page | 149 | 17,856 | 17,856 | 1 |
+
+The three IUTK examples contain eight counted cells each. GHXL counts were verified structurally from nested frames. These are sample measurements, not leaderboard claims. The Python tooling is separate from the GHX1 codec.
+
 ## Pack a playable chart
 
 Use one command. GHX chooses the representation of each block, writes exact bounds for seeking and compresses the manifest when that saves bytes. Both CLIs normally write GHX1 revision 2. Exceptional numbers outside the time index limits can still be stored in revision 1.

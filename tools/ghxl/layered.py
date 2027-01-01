@@ -33,7 +33,8 @@ def parse(f):
         n,=struct.unpack('<I',f.read(4))
         require(0<n<=1048576)
         meta=json.loads(f.read(n))
-        prev=work=0
+        prev=work=cached=0
+        cache={}
         while head:=f.read(17):
             s,w,d,n,t=struct.unpack('<HBHId',head)
             work+=d
@@ -41,6 +42,11 @@ def parse(f):
             prev=s
             x=f.read(n)
             require(len(x)==n and (w==1 or (w==16 and d==1)))
+            key=(d,x)
+            if d>1 and key in cache:
+                lane,count=cache[key]
+                yield s,t,lane,0,0,0,count
+                continue
             copies=1
             for _ in range(d-1):
                 y=unpack(x)
@@ -54,6 +60,9 @@ def parse(f):
                 copies*=q
             raw=unpack(x)
             if w==1 and raw[0]<8 and raw==raw[:1]*len(raw):
+                if d>1 and cached+n<=8<<20 and len(cache)<4096:
+                    cache[key]=(raw[0],copies*len(raw))
+                    cached+=n
                 yield s,t,raw[0],0,0,0,copies*len(raw)
             elif w==1:
                 require(d==1)
@@ -62,7 +71,7 @@ def parse(f):
                     yield s,t,byte&7,0,0,0,1
             else:
                 for t,l,h,y,a,r in struct.iter_unpack('<dBfBBB',raw):
-                    require(0<=t<1e12 and l<8 and 0<=h<1e12 and y<=len(meta['types']) and a<=1 and not r)
+                    require(0<=t<1e12 and l<256 and 0<=h<1e12 and y<=len(meta['types']) and a<=1 and not r)
                     yield s,t,l,h,y,a,1
 
 class Index:
@@ -90,3 +99,4 @@ if __name__=='__main__':
     print('Total',ix.total,'\nPeak NPS',ix.peak())
     for i in sorted({i for i in [0,17649,17650,ix.total-1] if 0<=i<ix.total}):print(ix.at(i))
     for end in ix.ends[:-1]:ix.at(end-1);ix.at(end)
+
