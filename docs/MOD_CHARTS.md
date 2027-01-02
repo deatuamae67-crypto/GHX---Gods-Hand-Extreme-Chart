@@ -397,6 +397,28 @@ We used Linux, GCC 14.2 at `-O3` and Zstandard 1.5.7. Pack times sum per-file me
 
 Across all 323 cases, 766,587 records and 654 blocks, both native readers decoded both writers' archives from each revision. We checked each ordered record against the source, including decimal tokens and section indices, checked the section skeleton and ran the independent validator. Native output matched with one and four workers. Every shuffled ordinal returned exactly one matching row, with no extra decodes, misses or evictions. All 150 multi-block cases were byte-identical across revisions.
 
+### Regression checks at the single-block limit
+
+The [native writer test](../tests/native_writer_conformance.py) checks the two timestamp changes separately. The 4,097-row case still passed when we disabled just the uniform stride in a local test build. That omission lost 233 bytes across 12 real files. The new 512- and 1,024-row cases are below the ordinary-column cutoff. At least one must beat the isolated encoder when the complete chart fits exactly. Reducing the target by one byte must move just the final note into a second block and keep the first packet within the existing offset choices. The test rejected both the disabled stride and a second build that enabled it on non-final blocks.
+
+We repeated the comparison against `0e198d0` using [the pack list at 9857883](https://github.com/deatuamae67-crypto/Gods-Hand-of-Principality-And-Demise/blob/98578839ebf1da2fab1ffae6d5595440eb71be04/modpacks/packs.txt). Both [source fingerprints](#selection) matched. The default real sample now includes the 17 large charts, giving 4,960,160 notes in 156 files. All 69 blocks of those 17 used the existing multi-block path. Their complete archives remained byte-identical at 296,436 bytes in total. Both native writers rejected the invalid two-field input without publishing a file.
+
+| Inputs | Complete bytes | Pack CPU (ms) | Verified open (ms) | Cached position (ns) |
+|---|---:|---:|---:|---:|
+| 156 real | 562,619 → 561,511 | 31,242.7 → 31,380.0 | 850.964 → 848.287 | 41.577 → 42.097 |
+| 73 synthetic | 165,538 → 164,896 | 3,945.9 → 4,113.5 | 143.255 → 142.396 | 47.792 → 49.602 |
+| 30 at the exact framed size | 72,141 → 70,391 | 1,567.9 → 1,722.5 | 18.356 → 18.392 | 41.454 → 41.422 |
+| Same 30 with one byte less | 74,517 → 74,517 | 1,545.9 → 1,549.5 | 16.402 → 17.059 | 42.414 → 41.412 |
+| Same 30 with one byte more | 72,141 → 70,391 | 1,557.6 → 1,726.2 | 17.007 → 16.921 | 40.654 → 40.477 |
+
+The last three rows repeat inputs from the first two. We took the 13 real and two synthetic wins from the earlier run plus 15 synthetic cases at and one row either side of 256, 512, 1,024, 4,096 and 9,351. The first three groups use the new test pattern. The 4,096 group also subtracts 1,458,990 every 223 rows including row zero. The last group starts at `10**15`, adds `173 + 3 * rng.randrange(23)` per row, adds one more if divisible by ten and prints one fractional digit. Each input resets `Random(437)` and uses the same lane and section pattern. At 9,351 rows the uniform stream reaches exactly 65,536 bytes including tags and is excluded.
+
+We used the preceding timing method with six packing pairs for changed files and four for the rest. No file grew. The 13 smaller real files took 719.7 → 772.1 ms to pack. Verified opening for all real files ranged from 3.11% faster to 2.87% slower across the three passes. The large files alone gave 152.35 → 169.55 ns per cached position despite identical bytes. Repeating with the same baseline reader on both sides and 100,000 visits per open gave 97.29 → 96.09 ns on those files and 39.09 → 39.12 ns on all 156. Cache and ordinal storage charges matched in every case.
+
+Extra compression can be expensive even when it loses. At 9,350 rows packing took 43.16 → 68.48 ms with no size change. We also tested a possible shortcut that would skip a uniform stream more than twice as long as the shared layout. Ten additional synthetic counterexamples would lose 1,871 bytes of savings, so the encoder retains the existing 64 KiB limit.
+
+Both native readers matched the source sections and ordered record bytes in all 319 cases. We checked the chart skeletons, independent decoding and one versus four workers on the branch. All 85 multi-block outputs matched the baseline. Shuffled visits covered 5,361,380 positions per revision including the repeated inputs. For the 22 distinct smaller files, five cache budgets from zero through full residency also matched source-based decimal start and sustain-overlap queries.
+
 ## Section headers in the GHXD manifest
 
 Against [main after PR 22](https://github.com/deatuamae67-crypto/GHX---Gods-Hand-Extreme-Chart/commit/f7576714d8f5963d9363d7b72ac5e5060ee6083a), the [additional DEFLATE trial](AUTOMATIC.md#metadata-compatibility) saved **1,343 bytes (0.206%)** on complete native files. The 54 smaller archives retained byte-identical physical blocks, offsets and expanded manifests. The other 102 files were identical throughout. Stored manifest payloads went from 57,517 to 56,174 bytes. A separate comparison of the Python writers went from 651,580 to 650,250 bytes, with 56 smaller files and 100 identical files.
