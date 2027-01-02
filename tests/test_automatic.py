@@ -95,6 +95,9 @@ def fractional_cases():
         whole, fraction = divmod(value, 10**10)
         notes.append(f"[{whole}.{fraction:010},{i % 4},0]")
     yield "short-limit", len(notes), fractional_chart(notes)
+    # Cross the row limit with a backwards jump and a different lane.
+    notes.append("[2750000.1234567890,3,0]")
+    yield "limit-plus", len(notes), fractional_chart(notes)
 
     # Most deltas fit in two bytes. A backwards jump needs three and
     # the first absolute timestamp needs four. Retain trailing zeroes.
@@ -453,10 +456,53 @@ class AutomaticTests(unittest.TestCase):
                              b"".join(bytes([13, len(t)]) + t for t in tokens))
 
     @staticmethod
-    def _aligned_trials(tokens):
+    def _aligned_trials(tokens, *, single_block=False):
         aligned = []
-        list(ghx_binary.numeric_candidates(tokens, patched=True, field=1, aligned_time=aligned))
+        list(ghx_binary.numeric_candidates(tokens, patched=True, field=1, aligned_time=aligned,
+                                           single_block=single_block))
         return aligned
+
+    def test_single_block_stride_includes_header_and_partial_chunk(self):
+        # 5 header bytes + 74 width tags + 9351 seven-byte deltas = 64 KiB.
+        pair = [b"100000000000000.1", b"100000000000020.1"]
+        tokens = pair * 4675
+        shared, = self._aligned_trials(tokens)
+        original, uniform = self._aligned_trials(tokens, single_block=True)
+        self.assertEqual(original, shared)
+        self.assertEqual(len(uniform), (64 << 10) - 7)
+        self.assertEqual(uniform[5], 56)
+        self.assertEqual(shared[6 + 128 * 7], 16)
+        self.assertEqual(uniform[6 + 128 * 7], 56)
+        expected = b"".join(bytes([13, len(t)]) + t for t in tokens)
+        self.assertEqual(ghx_binary.expand_numeric(uniform, len(tokens), True), expected)
+        for case in (tokens + pair[:1], tokens[:128], [b"0.1", b"250"] * 129):
+            self.assertEqual(self._aligned_trials(case, single_block=True), self._aligned_trials(case))
+
+    def test_single_block_ordinary_time_gate(self):
+        # Force an ordinary winner independently of the installed codecs.
+        note = b"[12345.67,1,0]"
+        other = b"[12367.89,2,0]"
+        record = ghx.RECORD.pack(0, len(note))
+        raw = (record + note + record + other) * 2048 + record + note
+        filtered = ghx_columns.transform(raw)
+        _, sections, times, *_ = ghx_columns.HEAD.unpack_from(filtered)
+        start = ghx_columns.HEAD.size + sections
+        stamp = filtered[start:start + times]
+
+        def trials(single, codec, size):
+            def choose(data):
+                return (codec, bytes(size)) if data == stamp else (0, data)
+            aligned = []
+            ghx_binary.encode(raw, filtered, choose, quick=True, aligned_time=aligned, single_block=single)
+            return aligned
+
+        self.assertFalse(trials(False, 21, 1024))
+        self.assertFalse(trials(True, 7, 1023))
+        self.assertFalse(trials(True, 1, 1024))
+        self.assertTrue(trials(True, 21, 1024))
+        self.assertTrue(trials(True, 7, 1024))
+        with patch.object(ghx, "zstd", None):
+            self.assertEqual(ghx._automatic(raw, single_block=True), ghx._automatic(raw))
 
     def test_fractional_delta_widths_and_limits(self):
         trial = self._aligned_trials
@@ -540,12 +586,13 @@ class AutomaticTests(unittest.TestCase):
                 raw = validate_ghx.decode(codec, stored, size)
             with patch.object(ghx_binary, "encode", side_effect=without_alignment):
                 old_codec, old = ghx._automatic(raw)
+            self.assertLessEqual(len(stored), len(ghx._automatic(raw)[1]))
             prior = []
             compact = ghx_binary.compact_directory
             with patch.object(ghx_binary, "compact_directory", wraps=compact) as calls:
-                self.assertEqual(ghx._automatic(raw, prior=prior), (old_codec, stored))
+                self.assertEqual(ghx._automatic(raw, prior=prior, single_block=True), (old_codec, stored))
             replaced = [c for c in calls.call_args_list if "time_packet" in c.kwargs]
-            self.assertIn(len(replaced), (1, 2))
+            self.assertIn(len(replaced), (1, 2, 3))
             lengths, candidates = [], []
             for trial in replaced:
                 sub, length, _ = trial.kwargs["time_packet"]
@@ -556,10 +603,13 @@ class AutomaticTests(unittest.TestCase):
                 self.assertEqual(validate_ghx.decode(codec, candidate, size), raw)
                 candidates.append(candidate)
             if label == "gap":
-                self.assertEqual(lengths, [29009, 19665])
-            if len(lengths) == 2:
+                self.assertEqual(lengths, [29009, 19665, 38481])
+            if len(lengths) > 1:
+                self.assertLess(max(lengths), 64 << 10)
+                self.assertEqual(len(set(lengths)), len(lengths))
+            if len(lengths) == 3:
                 self.assertLess(lengths[1], lengths[0])
-                self.assertLess(lengths[0], 64 << 10)
+                self.assertGreater(lengths[2], lengths[0])
             candidate = min(candidates, key=len)
             margin = len(candidate) // 20 if lengths[0] >= 64 << 10 else 0
             if len(candidate) + margin < len(old):

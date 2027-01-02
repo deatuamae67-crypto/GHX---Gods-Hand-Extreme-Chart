@@ -16,7 +16,7 @@ import validate_ghx
 from native_conformance import rows as fixture_rows
 from test_automatic import (TAP_CASES, bound_offset_chart, check_bound_envelopes,
                             check_mixed_layouts, check_short_offsets, final_frame_chart, fractional_cases,
-                            irregular_taps, offset_chart,
+                            fractional_chart, irregular_taps, offset_chart,
                             sparse_chords, two_block_size)
 from test_ieee import exact_tokens, make_rows, forced as force_ieee
 import ghx_ieee
@@ -25,6 +25,43 @@ import ghx_cross
 from test_context import forced as force_context, fixture_rows as context_rows, forced_plane as context_plane
 from test_cross import fixture_rows as cross_rows, choose as cross_choose
 from test_entropy import forced as force_entropy, forced_models
+
+
+def check_single_block_stride(root, run, automatic_sizes):
+    # The origin needs four bytes and every later gap fits in three.
+    # Below 4,096 rows only the uniform stride can beat the isolated
+    # encoder. Allow different Zstandard versions to favour either size.
+    savings = []
+    for rows in (512, 1024):
+        rng = random.Random(437)
+        value = 10_000_000
+        notes = []
+        for i in range(rows):
+            value += 61_587 + 17 * rng.randrange(24)
+            whole, fraction = divmod(value, 100)
+            notes.append(f"[{whole}.{fraction:02},{(i+i//8)%4},0]")
+        source = root / f"stride-{rows}.json"
+        source.write_text(fractional_chart(notes), encoding="utf-8")
+        # Count framed bytes after fractional_chart inserts the duplicate.
+        width = sum(ghx.RECORD.size + len(note) for note in notes)
+        for limit in (width, width - 1):
+            target = root / f"stride-{rows}-{limit}.ghx"
+            run("pack", source, target, "--block-size", limit, "--workers", 4)
+            assert ghx.verify(target, source) == validate_ghx.validate(target)["actual_notes"] == rows
+            with ghx.Reader(target) as reader:
+                codec, count, size, _, packet = reader.block_payload(0)
+                base_codec, base_size, prior = automatic_sizes(ghx.decompress(codec, packet, size))
+                assert codec == base_codec
+                if limit == width:
+                    assert (len(reader.offsets), count, size) == (1, rows, width)
+                    assert len(packet) <= base_size
+                    savings.append(base_size - len(packet))
+                else:
+                    # The last note spilled. The first block must retain
+                    # one of the packets used for multi-block offset pricing.
+                    assert (len(reader.offsets), count) == (2, rows - 1)
+                    assert len(packet) in (base_size, prior)
+    assert any(savings), ("missing single-block timestamp stride", savings)
 
 
 def check_shared_spill(binary, root):
@@ -203,6 +240,12 @@ def main():
             assert len(reader.offsets)==1 and reader.block_payload(0)[0]==8
         assert ghx.verify(packed_sparse,sparse)==len(chords)
         assert validate_ghx.validate(packed_sparse)["actual_notes"]==len(chords)
+        def automatic_sizes(raw):
+            fixture.write_bytes(raw)
+            result=subprocess.check_output([args.encoder_test.resolve(),"--automatic-sizes",fixture],timeout=60)
+            return tuple(map(int,result.split()))
+
+        check_single_block_stride(root, run, automatic_sizes)
         # Compare every original section and decimal token across readers,
         # including a duplicate on opposite sides of empty sections.
         for label,rows,chords_json in fractional_cases():
@@ -214,7 +257,18 @@ def main():
             with ghx.Reader(target) as reader:
                 codec,n,size,_,packet=reader.block_payload(0)
                 assert (codec,n)==(24,rows)
-                assert run("records",target)==ghx.decompress(codec,packet,size)
+                raw=ghx.decompress(codec,packet,size)
+                assert run("records",target)==raw
+                # The isolated encoder cannot assume this is the only frame.
+                base_codec,base_size,_=automatic_sizes(raw)
+                assert codec==base_codec and len(packet)<=base_size
+                # This 4,097-row case must beat the isolated packet. Equality
+                # would let a writer that never enables the trial pass.
+                if label=="limit-plus":
+                    assert len(packet)<base_size, (label,len(packet),base_size)
+            parallel=target.with_suffix(".parallel.ghx")
+            run("pack",chords_path,parallel,"--workers",4)
+            assert parallel.read_bytes()==target.read_bytes()
         # Exercise both outcomes of the extra trial on Zstandard 1.5.7.
         # Other library versions may produce different frames.
         for rows,period in TAP_CASES:
@@ -232,11 +286,6 @@ def main():
                 subprocess.run([args.encoder_test.resolve(),"--encode","8",fixture,initial],
                                check=True,timeout=60)
                 assert len(packet)<=initial.stat().st_size
-        def automatic_sizes(raw):
-            fixture.write_bytes(raw)
-            result=subprocess.check_output([args.encoder_test.resolve(),"--automatic-sizes",fixture],timeout=60)
-            return tuple(map(int,result.split()))
-
         def pack_mixed(source,target,width):
             run("pack",source,target,"--block-size",width,"--workers",3)
 

@@ -267,7 +267,7 @@ AUTO_BLOCK = 2 << 20
 PROFILES = ("auto", "fast", "balanced", "legacy-max", "max", "v02-absolute", "v03-absolute", "v04-absolute", "v11-absolute", "v12-absolute", "v13-absolute", "v14-absolute", "v20-absolute", "v21-absolute", "v22-absolute", "v23-absolute", "v25-absolute", "v26-absolute", "v38-absolute", "absolute")
 
 
-def _automatic(raw, *, prior=None):
+def _automatic(raw, *, prior=None, single_block=False):
     """Bounded competition among existing GHX1 codecs, with direct decode on close ties."""
     if not 0 < len(raw) <= MAX_BLOCK:
         fail("invalid raw block size")
@@ -376,7 +376,7 @@ def _automatic(raw, *, prior=None):
                     align = aligned_time if zstd is not None or rows > ghx_binary.SHORT_ROWS else None
                     directory = ghx_binary.encode(raw, data, column, patched=True, quick=True,
                                                   refine_time=refine_time, refine_lane=refine_lane,
-                                                  aligned_time=align)
+                                                  aligned_time=align, single_block=single_block and zstd is not None)
                     binary = ghx_binary.compact_directory(directory)
             # Preserve the level-19 trial if the original directory lost.
             # Compare the refined directory against the strongest challenger.
@@ -401,7 +401,7 @@ def _automatic(raw, *, prior=None):
             # decoder and charge LZMA2 a margin on the complete directory.
             if best[0] == 24 and aligned_time:
                 winner = None
-                # Only Zstandard gets a second, narrower layout. Keep
+                # Only Zstandard gets alternative short layouts. Keep
                 # the original stride on ties and run LZMA2 at most once.
                 streams = aligned_time if zstd is not None else aligned_time[:1]
                 for stream in streams:
@@ -953,8 +953,9 @@ def pack(source, destination, profile="auto", block_size=None, indexed=None,
     temporal, bounds = [], ghx_index.Bounds()
     count = total = 0
     prior = []
+    flat_auto = profile == "auto" and compressed_manifest and not adaptive
     def encode(data):
-        if profile != "auto" or not compressed_manifest or adaptive:
+        if not flat_auto:
             return compress(data, profile)
         # A fixed window has one part. A cache hit reuses both packets.
         prior.clear()
@@ -990,7 +991,12 @@ def pack(source, destination, profile="auto", block_size=None, indexed=None,
             if not count:
                 return
             data = bytes(raw)
-            parts=window.choose(data,count)
+            # A sole frame cannot move another offset or be reused later.
+            if final and count == total and flat_auto:
+                codec, stored = _automatic(data, single_block=True)
+                parts = [(data, count, codec, stored)]
+            else:
+                parts = window.choose(data, count)
             for part,rows,codec,stored in parts:
                 # Only a smaller non-final frame can move a later offset.
                 if prior and tail is None and not final:

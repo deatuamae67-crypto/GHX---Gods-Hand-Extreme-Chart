@@ -36,12 +36,15 @@ struct Result {
     std::array<S,3> bounds;
     S prior{};
 };
-Result encode(V raw,U rows,WriterOptions options) {
-    S prior;
-    const bool compare=options.profile==CompressionProfile::automatic && options.compressed_manifest &&
+bool flat_automatic(const WriterOptions& options) {
+    return options.profile==CompressionProfile::automatic && options.compressed_manifest &&
         !options.page_rows && !options.compact_blocks && !options.adaptive_blocks && !options.checkpoint_commit;
+}
+Result encode(V raw,U rows,WriterOptions options,bool single_block=false) {
+    S prior;
     auto encoded=options.checkpoint_encoder?options.checkpoint_encoder(raw,rows):
-                 compare?detail::automatic_block(raw,&prior):encode_block(raw,options.profile);
+                 flat_automatic(options)?detail::automatic_block(raw,single_block?nullptr:&prior,single_block):
+                 encode_block(raw,options.profile);
     if(options.models){auto candidate=encode_trained(raw,*options.models);
         if(!candidate.empty() && candidate.size()<encoded.payload.size())encoded={27,std::move(candidate)};
     }
@@ -881,7 +884,7 @@ struct Writer::Impl {
         if(options.checkpoint_commit)commit_window(pending.front().checkpoint_raw,pending.front().rows,result);
         pending.pop_front();for(auto& r:result)publish(std::move(r));
     }
-    void flush() {
+    void flush(bool final=false) {
         if(!rows) return;
         auto count=rows;rows=0;
         S data;data.swap(raw);
@@ -903,6 +906,11 @@ struct Writer::Impl {
                 pending.push_back(Pending{std::move(task),std::move(data),count});
                 if(pending.size()>=options.workers)drain();
             }
+            return;
+        }
+        // A sole frame has no later offset to move or other window to reuse it.
+        if(final && count==total && flat_automatic(options) && !options.models && !options.checkpoint_encoder){
+            publish(encode(data,count,options,true));
             return;
         }
         const bool hit=options.reuse_identical_blocks && count==cached_rows && data==cached_raw;
@@ -1006,7 +1014,7 @@ U Writer::finish(V skeleton) {
     try {
         check(!skeleton.empty() && skeleton.size()<=limits::manifest_bytes(),"invalid skeleton length");
         if(p.section_spool)check(!p.total || p.previous<p.section_spool->count,"missing final section skeleton");
-        p.flush();while(!p.pending.empty()) p.drain();
+        p.flush(true);while(!p.pending.empty()) p.drain();
         if(p.spool) {
             // Flush last page before computing the directory start.
             p.spool->flush();
