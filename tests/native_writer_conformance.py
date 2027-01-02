@@ -224,6 +224,10 @@ def main():
                 # The isolated encoder cannot assume this is the only frame.
                 base_codec,base_size,_=automatic_sizes(raw)
                 assert codec==base_codec and len(packet)<=base_size
+                # This 4,097-row case must beat the isolated packet. Equality
+                # would let a writer that never enables the trial pass.
+                if label=="limit-plus":
+                    assert len(packet)<base_size, (label,len(packet),base_size)
             parallel=target.with_suffix(".parallel.ghx")
             run("pack",chords_path,parallel,"--workers",4)
             assert parallel.read_bytes()==target.read_bytes()
