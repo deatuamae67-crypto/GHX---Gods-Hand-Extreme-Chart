@@ -394,7 +394,7 @@ S patched_chunk(const std::vector<U>& values,std::size_t start,std::size_t count
     return out;
 }
 std::vector<S> binary_candidates(const std::vector<V>& tokens,bool patched=false,unsigned field=0,
-                                 std::vector<S>* aligned_time=nullptr) {
+                                 std::vector<S>* aligned_time=nullptr,bool single_block=false) {
     constexpr I limit=1000000000000000000LL;
     std::vector<I> values;
     std::vector<unsigned> scales;
@@ -461,7 +461,14 @@ std::vector<S> binary_candidates(const std::vector<V>& tokens,bool patched=false
                                 first_count*first+(values.size()-first_count)*width;
                 if(size<=(1u<<20)){
                     out.reserve(size);
-                    S local;
+                    S local,uniform;
+                    // Matching the origin's stride can carry Zstandard matches
+                    // across the first boundary. Count the header and width tags.
+                    const auto full_size=size+(values.size()-first_count)*(first-width);
+                    if(single_block && first>width && full_size<(64u<<10)){
+                        uniform=out;
+                        uniform.reserve(full_size);
+                    }
                     for(std::size_t i=0;i<residuals.size();i+=128){
                         const auto end=std::min(i+128,residuals.size());
                         const auto stride=i?width:first;
@@ -477,10 +484,12 @@ std::vector<S> binary_candidates(const std::vector<V>& tokens,bool patched=false
                             if(local.empty() && narrow<stride)local=out;
                             if(!local.empty())append_chunk(local,narrow);
                         }
+                        if(!uniform.empty())append_chunk(uniform,first);
                         append_chunk(out,stride);
                     }
                     aligned_time->push_back(std::move(out));
                     if(!local.empty())aligned_time->push_back(std::move(local));
+                    if(!uniform.empty())aligned_time->push_back(std::move(uniform));
                 }
             }
         }
@@ -756,6 +765,7 @@ EncodedBlock auto_column(V data) {
 struct AutomaticSearch {
     std::size_t lane_savings=0;
     std::vector<S> aligned_time;
+    bool single_block=false;
 };
 S binary_encode(V raw,V filtered,unsigned max_mode=1,bool high=false,bool compact=false,bool patched=false,AutomaticSearch* quick=nullptr) {
     auto choose_high=[&](V input,CompressionProfile profile,bool advanced){
@@ -789,7 +799,8 @@ S binary_encode(V raw,V filtered,unsigned max_mode=1,bool high=false,bool compac
         if(i>=1 && i<=3) {
             V selected=data;
             auto candidates=binary_candidates(tokens[i-1],patched,quick?i:0,
-                                              quick && i==1?&quick->aligned_time:nullptr);
+                                              quick && i==1?&quick->aligned_time:nullptr,
+                                              quick && quick->single_block);
             std::stable_sort(candidates.begin(),candidates.end(),[](const S& a,const S& b){return a.size()<b.size();});
             // Test the four smallest transformed streams and a byte-plane candidate.
             bool plane=false,patch_seen=false;
@@ -815,10 +826,12 @@ S binary_encode(V raw,V filtered,unsigned max_mode=1,bool high=false,bool compac
                 }
             }
             if(quick && i==1 && !quick->aligned_time.empty()){
-                // Short charts can also replace an ordinary time column.
+                // Allow an ordinary column past the row cutoff only when
+                // the entire aligned stream still fits the Zstandard trial.
+                const bool small_stream=quick->single_block && quick->aligned_time.front().size()<(64u<<10);
                 const bool eligible=count<=detail::short_rows
                     ? (best.codec==1 || best.codec==7 || best.codec==21) && best.payload.size()>=128
-                    : mode==1 && (best.codec==7 || best.codec==21) && best.payload.size()>=1024;
+                    : (mode==1 || small_stream) && (best.codec==7 || best.codec==21) && best.payload.size()>=1024;
                 if(!eligible)quick->aligned_time.clear();
             }
             // One deeper match search for short or highly repetitive lanes.
@@ -1104,12 +1117,13 @@ std::string encode_trained(V raw,const ModelBank& models){
 }
 // One deterministic policy. Compare complete payloads, including mode
 // tags, lengths and directories. Prefer direct decoding on very close ties.
-EncodedBlock detail::automatic_block(V raw,S* prior) {
+EncodedBlock detail::automatic_block(V raw,S* prior,bool single_block) {
     check(!raw.empty() && raw.size()<=max_block,"invalid raw block size");
     if(prior)prior->clear();
     EncodedBlock direct{0,S(raw)},columns{};
     S filtered,directory;
     AutomaticSearch search;
+    search.single_block=single_block;
     auto offer=[](EncodedBlock& best,unsigned codec,S bytes) {
         if(!bytes.empty() && (best.payload.empty() || bytes.size()<best.payload.size()))
             best={codec,std::move(bytes)};

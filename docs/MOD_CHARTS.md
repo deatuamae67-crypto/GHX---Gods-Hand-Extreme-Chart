@@ -376,6 +376,27 @@ On all 101 cases with eligible short blocks in multi-block files we repeated sta
 
 The synthetic controls use [short_time_notes](../tests/test_automatic.py) with five choices. The 13 single-block inputs use `fractional_chart` with 8, 9, 65, 94, 127, 128, 129, 255, 513, 1,536, 4,095, 4,096 and 4,097 rows. For 8, 9, 63, 94, 127, 128, 129, 255, 1,024 and 4,096 rows we also used two or five explicit copies in one section and five across a section break, with a duplicate at one third of each group and the block target set to one group's framed length. Six more default inputs fill the first 2 MiB block with string-extended notes. The pairs of block row counts are (8, 9), (9, 128), (127, 127), (128, 128), (129, 128) and (128, 129).
 
+### Timestamp strides in single-block files
+
+We compared [main at 0e198d0](https://github.com/deatuamae67-crypto/GHX---Gods-Hand-Extreme-Chart/commit/0e198d02591a6de12e447bb3664f7e4d8cb06aaf) with the [automatic single-block search](AUTOMATIC.md#how-a-block-is-selected). The [God's Hand pack list at 4abb1a6](https://github.com/deatuamae67-crypto/Gods-Hand-of-Principality-And-Demise/blob/4abb1a685b1b0d726a36fa160b9f50d71cbb4b39/modpacks/packs.txt) still points to the same 14 folders and PulseForge revision. The 139 valid sources matched the [fingerprint above](#selection). We repeated the 126 inputs of up to 4,096 notes with a 4 KiB block target. The 58 synthetic inputs combine the [49 controls](#short-blocks-in-resident-multi-block-charts) with all nine [fractional_cases](../tests/test_automatic.py), including the backwards jump at row 4,097.
+
+| Inputs | Complete bytes | Pack CPU (ms) | Verified open (ms) | Cached position (ns) |
+|---|---:|---:|---:|---:|
+| 139 real, default | 266,183 → 265,075 | 8,539.4 → 8,762.5 | 108.809 → 108.773 | 37.148 → 37.062 |
+| 13 that shrank | 22,586 → 21,478 | 571.2 → 598.0 | 3.798 → 3.713 | 36.642 → 36.825 |
+| 126 real, 4 KiB | 190,878 → 190,878 | 4,658.0 → 4,669.7 | 27.636 → 27.545 | 44.355 → 44.501 |
+| 58 synthetic | 124,828 → 124,623 | 2,827.8 → 2,975.6 | 100.626 → 99.560 | 42.029 → 41.924 |
+
+Twelve real inputs saved 233 bytes by keeping the first chunk's width throughout. One 4,680-row file went from 6,137 to 5,262 bytes. Its ordinary raw LZMA2 time packet took 4,911 bytes. The fixed-point Zstandard packet used 4,035 bytes plus one extra byte in the directory. All other real files were byte-identical. The Python writer saved the same 1,108 bytes (266,206 → 265,098) and matched the synthetic totals. No archive grew.
+
+Packing the default real sample used 2.61% more CPU time. The 4,680-row file cost 96.6 → 111.5 ms. The two synthetic wins cost 48.6 → 66.2 ms for 195 bytes saved at 4,097 rows, and 136.5 → 173.1 ms for 10 bytes at 9,203 rows (period 12). The uniform stream adds less than 64 KiB of input plus temporary copies and codec workspace. An eligible ordinary column above 4,096 rows can now pay for up to three level-19 trials, including the shared and local widths. The writer compares complete ID 24 directories and decodes the winner. The sole offset stays at byte 8. The other four streams and stored manifest bytes matched for every changed file.
+
+The reader and ordinal index are unchanged. The default sample's total open time varied from 1.81% faster to 1.43% slower across three runs. On the 13 smaller archives the open totals fell in all three runs, although some files took longer. For example, the 649-row file took 0.434 → 0.449 ms. Another 48 pairs on the 13 with 100,000 visits per open gave 3.836 → 3.730 ms and 37.085 → 37.238 ns. We draw no general speedup conclusion. The resident index and cache used the same bytes on each side.
+
+We used Linux, GCC 14.2 at `-O3` and Zstandard 1.5.7. Pack times sum per-file median process CPU times from alternating single-worker CLI pairs (12 pairs for changed files, four otherwise). We ran the [resident benchmark above](#short-blocks-in-resident-multi-block-charts) three times, reversing file order on the second pass and reshuffling on the third. Each pass used two warm-up pairs and 12 timed pairs per input on one CPU, with 30,000 cached visits after each fresh verified open. The table takes the median of the three per-file medians, then sums open times and takes the median lookup time across each group.
+
+Across all 323 cases, 766,587 records and 654 blocks, both native readers decoded both writers' archives from each revision. We checked each ordered record against the source, including decimal tokens and section indices, checked the section skeleton and ran the independent validator. Native output matched with one and four workers. Every shuffled ordinal returned exactly one matching row, with no extra decodes, misses or evictions. All 150 multi-block cases were byte-identical across revisions.
+
 ## Section headers in the GHXD manifest
 
 Against [main after PR 22](https://github.com/deatuamae67-crypto/GHX---Gods-Hand-Extreme-Chart/commit/f7576714d8f5963d9363d7b72ac5e5060ee6083a), the [additional DEFLATE trial](AUTOMATIC.md#metadata-compatibility) saved **1,343 bytes (0.206%)** on complete native files. The 54 smaller archives retained byte-identical physical blocks, offsets and expanded manifests. The other 102 files were identical throughout. Stored manifest payloads went from 57,517 to 56,174 bytes. A separate comparison of the Python writers went from 651,580 to 650,250 bytes, with 56 smaller files and 100 identical files.

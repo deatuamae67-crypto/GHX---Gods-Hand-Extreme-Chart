@@ -77,7 +77,7 @@ def unpatch(cur,count,width):
     return values
 
 
-def numeric_candidates(tokens,patched=False,*,field=0,aligned_time=None):
+def numeric_candidates(tokens,patched=False,*,field=0,aligned_time=None,single_block=False):
     parsed=[c.fixed_token(t) for t in tokens]
     if any(v is None for v in parsed):return
     scale=max(s for s,n in parsed)
@@ -123,6 +123,10 @@ def numeric_candidates(tokens,patched=False,*,field=0,aligned_time=None):
                 # One large gap can pad almost every row. On short streams
                 # keep a second layout only from the first narrower chunk.
                 local = None
+                # Preserving the first stride can expose matches across the
+                # first boundary. Include the header and all chunk widths.
+                full_size = size + (len(res) - first_count) * (first - width)
+                uniform = aligned.copy() if single_block and first > width and full_size < 64 << 10 else None
                 for i in range(0, len(res), CHUNK):
                     chunk = res[i:i+CHUNK]
                     stride = width if i else first
@@ -134,12 +138,18 @@ def numeric_candidates(tokens,patched=False,*,field=0,aligned_time=None):
                             local.append(8 * narrow)
                             for x in chunk:
                                 local.extend(x.to_bytes(narrow, "little"))
+                    if uniform is not None:
+                        uniform.append(8 * first)
+                        for x in chunk:
+                            uniform.extend(x.to_bytes(first, "little"))
                     aligned.append(8 * stride)
                     for x in chunk:
                         aligned.extend(x.to_bytes(stride, "little"))
                 aligned_time.append(bytes(aligned))
                 if local is not None:
                     aligned_time.append(bytes(local))
+                if uniform is not None:
+                    aligned_time.append(bytes(uniform))
         for method in range(4 if patched else 3):
             if field and (method == 1 or (method == 3 and (large or field != 1))):
                 continue
@@ -248,7 +258,7 @@ def expand_numeric(data,count,patched=False):
 
 
 def encode(raw,filtered,choose,ieee_candidates=None,entropy_candidates=None,patched=False,*,quick=False,
-           refine_time=None,refine_lane=None,aligned_time=None):
+           refine_time=None,refine_lane=None,aligned_time=None,single_block=False):
     count,*sizes=c.HEAD.unpack_from(filtered)
     tokens=[[] for _ in range(3)]
     p=0
@@ -265,7 +275,7 @@ def encode(raw,filtered,choose,ieee_candidates=None,entropy_candidates=None,patc
             # Try all transforms, but compress only the four shortest plus
             # the best byte-plane candidate; retain original column fallback.
             candidates=sorted(numeric_candidates(tokens[i-1],patched,field=i if quick else 0,
-                                                  aligned_time=aligned_time),key=len)
+                                                  aligned_time=aligned_time,single_block=single_block),key=len)
             # In quick mode the candidate generator already limits the search.
             selected=candidates[:] if quick else candidates[:4]
             plane=next((x for x in candidates if x[3]==2),None)
@@ -297,7 +307,8 @@ def encode(raw,filtered,choose,ieee_candidates=None,entropy_candidates=None,patc
             if count <= SHORT_ROWS:
                 eligible = codec in (1, 7, 21) and len(packed) >= 128
             else:
-                eligible = mode == 1 and codec in (7, 21) and len(packed) >= 1024
+                small_stream = single_block and len(aligned_time[0]) < 64 << 10
+                eligible = (mode == 1 or small_stream) and codec in (7, 21) and len(packed) >= 1024
             if not eligible:
                 aligned_time.clear()
         if i==2 and refine_lane is not None:
